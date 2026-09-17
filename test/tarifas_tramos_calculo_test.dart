@@ -31,7 +31,7 @@ void main() {
     expect(r.desglose['minimoAplicadoRd'], 150);
   });
 
-  test('viaje desde 2 km aplica minimo 175', () {
+  test('viaje desde 2 km aplica minimo 200', () {
     final r = TarifasTramosCalculo.calcular(
       distanciaKm: 2,
       baseRd: 50,
@@ -40,11 +40,11 @@ void main() {
       tramos: tramos,
       claveVehiculo: 'Carro',
     );
-    expect(r.nucleoRd, 175);
-    expect(r.desglose['minimoAplicadoRd'], 175);
+    expect(r.nucleoRd, 200);
+    expect(r.desglose['minimoAplicadoRd'], 200);
   });
 
-  test('viaje 3 km sube al minimo 175 si calculo queda bajo', () {
+  test('viaje 3 km sube al minimo 200 si calculo queda bajo', () {
     final r = TarifasTramosCalculo.calcular(
       distanciaKm: 3,
       baseRd: 50,
@@ -53,8 +53,8 @@ void main() {
       tramos: tramos,
       claveVehiculo: 'Carro',
     );
-    expect(r.nucleoRd, 175);
-    expect(r.desglose['minimoAplicadoRd'], 175);
+    expect(r.nucleoRd, 200);
+    expect(r.desglose['minimoAplicadoRd'], 200);
   });
 
   test('viaje 165 km aplica tramo 140+ sin tope artificial', () {

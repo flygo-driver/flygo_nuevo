@@ -78,8 +78,8 @@ void main() {
       precioDespuesRecargoRd: 0,
     );
     final aplicado = RecargoCondicionesService.aplicar(base: base, precioRd: 380);
-    expect(aplicado.pctTotal, 50);
-    expect(aplicado.precioDespuesRecargoRd, 570);
+    expect(aplicado.pctTotal, 55);
+    expect(aplicado.precioDespuesRecargoRd, 589);
   });
 
   test('urbano por tiempo: recargo multiplicativo lluvia', () {

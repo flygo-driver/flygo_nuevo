@@ -25,8 +25,8 @@ void main() {
       minimoLocalRd: 150,
       claveVehiculo: 'Carro',
     );
-    expect(res.nucleoRd, greaterThan(400));
-    expect(res.nucleoRd, lessThan(500));
+    expect(res.nucleoRd, greaterThan(430));
+    expect(res.nucleoRd, lessThan(560));
     expect(res.desglose['minutosConTrafico'], 30);
     expect(res.desglose['traficoFluido'], isFalse);
     expect(res.desglose['severidadTrafico'], 'fuerte');
@@ -40,8 +40,8 @@ void main() {
       minimoLocalRd: 150,
       claveVehiculo: 'Carro',
     );
-    expect(res.nucleoRd, greaterThan(580));
-    expect(res.nucleoRd, lessThan(720));
+    expect(res.nucleoRd, greaterThan(620));
+    expect(res.nucleoRd, lessThan(820));
   });
 
   test('mismo trayecto domingo sin tapón baja precio', () {
@@ -61,10 +61,10 @@ void main() {
     );
     expect(domingo.nucleoRd, lessThan(pico.nucleoRd));
     expect(domingo.desglose['traficoFluido'], isTrue);
-    expect(domingo.desglose['descuentoTraficoFluidoPct'], 7.0);
+    expect(domingo.desglose['descuentoTraficoFluidoPct'], 5.0);
   });
 
-  test('viaje corto respeta mínimo 175 desde 2 km', () {
+  test('viaje corto respeta mínimo 200 desde 2 km', () {
     final res = TarifaUrbanaTiempo.calcular(
       directions: ruta(km: 2.2, minLibre: 8, minTrafico: 9),
       baseRd: 50,
@@ -72,7 +72,7 @@ void main() {
       minimoLocalRd: 150,
       claveVehiculo: 'Carro',
     );
-    expect(res.nucleoRd, greaterThanOrEqualTo(175));
+    expect(res.nucleoRd, greaterThanOrEqualTo(200));
   });
 
   test('recargo multiplicativo lluvia y hora pico sobre urbano', () {
@@ -89,9 +89,13 @@ void main() {
       precioDespuesRecargoRd: 0,
       modoRecargo: 'multiplicativo',
     );
-    final aplicado = RecargoCondicionesService.aplicar(base: base, precioRd: 424);
-    expect(aplicado.factorMultiplicador, greaterThan(1.19));
-    expect(aplicado.precioDespuesRecargoRd, greaterThan(500));
-    expect(aplicado.precioDespuesRecargoRd, lessThan(540));
+    final aplicado = RecargoCondicionesService.aplicar(
+      base: base,
+      precioRd: 424,
+      enZonaDificil: false,
+    );
+    expect(aplicado.factorMultiplicador, greaterThan(1.25));
+    expect(aplicado.precioDespuesRecargoRd, greaterThan(530));
+    expect(aplicado.precioDespuesRecargoRd, lessThan(650));
   });
 }

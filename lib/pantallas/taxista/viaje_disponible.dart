@@ -598,10 +598,12 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
     List<_OfertaPoolPendiente> nuevas,
   ) async {
     if (!_entradaInicialProcesada || !_appEnForeground) return;
-    // Bola (tab 0): con COMPARTIDOS oculto, suena aunque el taxista esté en AHORA/PROGRAMADOS.
-    final bool tabActivo = _tabLogico == tabIndex ||
-        (tabIndex == 0 && _sinCompartidos);
-    if (!tabActivo) return;
+    // Bola (tab 0): solo si esa pestaña está activa (o sin compartidos).
+    // AHORA y PROGRAMADOS suenan siempre, aunque el taxista esté en otra sub-pestaña.
+    if (tabIndex == 0) {
+      final bool tabActivo = _tabLogico == 0 || _sinCompartidos;
+      if (!tabActivo) return;
+    }
     if (nuevas.isEmpty) return;
     if (!await _taxistaDisponibleParaTimbre(myUid)) return;
 

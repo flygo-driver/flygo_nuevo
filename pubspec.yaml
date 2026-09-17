@@ -1,6 +1,6 @@
 name: flygo_nuevo  # ← NO lo cambies
 description: RAI Driver — app de movilidad para clientes y taxistas.
-version: 1.0.18+46
+version: 1.0.19+47
 publish_to: "none"
 
 environment:
@@ -76,7 +76,6 @@ dev_dependencies:
     sdk: flutter
   flutter_lints: ^2.0.3
   flutter_launcher_icons: ^0.13.1
-  flutter_native_splash: ^2.4.1
   qr: ^3.0.2
   image: ^4.8.0
 

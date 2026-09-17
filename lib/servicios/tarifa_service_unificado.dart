@@ -8,6 +8,8 @@ import '../modelo/tarifas_tramos_config.dart';
 import '../modelo/recargo_condiciones_cotizacion.dart';
 import 'directions_service.dart';
 import 'recargo_condiciones_service.dart';
+import '../modelo/franjas_horarias_tarifa.dart';
+import 'tarifa_demanda_service.dart';
 import 'tarifa_urbana_tiempo.dart';
 import 'tarifas_tramos_calculo.dart';
 
@@ -460,6 +462,8 @@ class TarifaServiceUnificado {
     DirectionsResult? directionsCotizacion,
     double? latOrigenCotizacion,
     double? lonOrigenCotizacion,
+    double? latDestinoCotizacion,
+    double? lonDestinoCotizacion,
     DateTime? momentoRecogidaHoraPico,
   }) async {
     ultimoDesgloseCotizacion = null;
@@ -471,6 +475,9 @@ class TarifaServiceUnificado {
     Map<String, dynamic> desgloseNucleo;
     bool esLargaDistancia = false;
     bool promoSoloLocal = false;
+    String claveVehiculoCotizacion = 'Carro';
+    double baseVehiculoCot = 50;
+    double porKmVehiculoCot = 22;
 
     // ===== TURISMO =====
     if (tipoServicio == 'turismo') {
@@ -510,6 +517,11 @@ class TarifaServiceUnificado {
       final porKm = (config['tarifaKm'] as num).toDouble();
       final minimo = (config['precioMinimo'] as num).toDouble();
       final cobraPeaje = config['cobraPeaje'] ?? true;
+      claveVehiculoCotizacion = TarifasTramosConfig.normalizarClaveVehiculo(
+        vehiculoParaConfig,
+      );
+      baseVehiculoCot = base;
+      porKmVehiculoCot = porKm;
 
       final nucleoRes = TarifasTramosCalculo.calcular(
         distanciaKm: distanciaKm,
@@ -563,6 +575,9 @@ class TarifaServiceUnificado {
       final base = (config['base'] as num).toDouble();
       final porKm = (config['porKm'] as num).toDouble();
       final minimo = (config['minimo'] as num).toDouble();
+      claveVehiculoCotizacion = 'motor';
+      baseVehiculoCot = base;
+      porKmVehiculoCot = porKm;
 
       final nucleoRes = TarifasTramosCalculo.calcular(
         distanciaKm: distanciaKm,
@@ -611,6 +626,10 @@ class TarifaServiceUnificado {
       final double base = t['base']!;
       final double porKm = t['porKm']!;
       final double minimo = t['minimo']!;
+      claveVehiculoCotizacion =
+          claveNorm.isNotEmpty ? claveNorm : tipoVehiculo;
+      baseVehiculoCot = base;
+      porKmVehiculoCot = porKm;
 
       final nucleoRes = TarifasTramosCalculo.calcular(
         distanciaKm: distanciaKm,
@@ -618,7 +637,7 @@ class TarifaServiceUnificado {
         porKmLocal: porKm,
         minimoLocalRd: minimo,
         tramos: tramos,
-        claveVehiculo: claveNorm.isNotEmpty ? claveNorm : tipoVehiculo,
+        claveVehiculo: claveVehiculoCotizacion,
       );
       desgloseNucleo = nucleoRes.desglose;
       esLargaDistancia = desgloseNucleo['esLargaDistancia'] == true;
@@ -659,36 +678,92 @@ class TarifaServiceUnificado {
         tipoServicio == 'turismo';
     final bool recargoTurismoUrbano =
         tipoServicio == 'turismo' && !esLargaDistancia;
-    final bool puedeRecargoUrbano = !esLargaDistancia &&
+    final bool cotizacionRealCliente = aplicarRecargoCondiciones ||
+        recargoTurismoUrbano;
+    final bool puedeDemandaUnificada = !esLargaDistancia &&
         servicioConRecargoDinamico &&
-        latOrigenCotizacion != null &&
+        cotizacionRealCliente &&
+        !forzarTarifaUrbanaLocal;
+    final bool tieneCoordsOrigen = latOrigenCotizacion != null &&
         lonOrigenCotizacion != null &&
         latOrigenCotizacion!.isFinite &&
-        lonOrigenCotizacion!.isFinite &&
-        (aplicarRecargoCondiciones || recargoTurismoUrbano);
-    if (puedeRecargoUrbano) {
-      final baseRecargo = await RecargoCondicionesService.resolver(
-        latOrigen: latOrigenCotizacion!,
-        lonOrigen: lonOrigenCotizacion!,
-        directions: directionsCotizacion,
-        momentoHoraPico: momentoRecogidaHoraPico,
-        incluirRecargoTapon: !usoTarifaUrbanoTiempo,
-        incluirRecargoHoraPico: !usoTarifaUrbanoTiempo,
-        modoMultiplicativoUrbano: usoTarifaUrbanoTiempo,
-      );
-      recargoCondiciones = RecargoCondicionesService.aplicar(
-        base: baseRecargo,
-        precioRd: precioBase,
-      );
-      if (recargoCondiciones.tieneRecargo) {
-        precioBase = recargoCondiciones.precioDespuesRecargoRd;
+        lonOrigenCotizacion!.isFinite;
+
+    if (puedeDemandaUnificada) {
+      final tarifasGen = await _getTarifasGenerales();
+      final Map<String, double> carroRef =
+          tarifaNormalVehiculo('Carro', tarifasGen);
+      final DateTime momentoCotizacion =
+          momentoRecogidaHoraPico ?? DateTime.now();
+
+      RecargoCondicionesCotizacion recargoBase;
+      if (tieneCoordsOrigen) {
+        recargoBase = await RecargoCondicionesService.resolver(
+          latOrigen: latOrigenCotizacion!,
+          lonOrigen: lonOrigenCotizacion!,
+          directions: directionsCotizacion,
+          momentoHoraPico: momentoCotizacion,
+          incluirRecargoTapon: false,
+          incluirRecargoHoraPico: false,
+          modoMultiplicativoUrbano: true,
+        );
+      } else {
+        final momentoRd = FranjasHorariasTarifa.aRd(momentoCotizacion);
+        final int dur = directionsCotizacion?.seconds ?? 0;
+        final int? durTraf = directionsCotizacion?.secondsInTraffic;
+        recargoBase = RecargoCondicionesCotizacion(
+          horaPico: RecargoCondicionesService.esHoraPico(momentoRd),
+          lluvia: false,
+          tapon: RecargoCondicionesService.hayTapon(
+            durationSeconds: dur,
+            durationInTrafficSeconds: durTraf,
+          ),
+          pctHoraPico: 0,
+          pctLluvia: 0,
+          pctTapon: 0,
+          pctTotal: 0,
+          recargoRd: 0,
+          precioAntesRecargoRd: 0,
+          precioDespuesRecargoRd: 0,
+          ratioTrafico: dur > 0
+              ? RecargoCondicionesService.ratioTrafico(
+                  durationSeconds: dur,
+                  durationInTrafficSeconds: durTraf,
+                )
+              : null,
+          cotizadoEn: DateTime.now(),
+          modoRecargo: 'demanda_unificada',
+        );
       }
-      precioBase = _aplicarPisoCondicionesAdversas(
+
+      final demanda = TarifaDemandaService.aplicar(
         precioRd: precioBase,
         distanciaKm: distanciaKm,
-        desgloseNucleo: desgloseNucleo,
-        recargo: recargoCondiciones,
+        claveVehiculo: claveVehiculoCotizacion,
+        recargoBase: recargoBase,
+        latOrigen: latOrigenCotizacion,
+        lonOrigen: lonOrigenCotizacion,
+        latDestino: latDestinoCotizacion,
+        lonDestino: lonDestinoCotizacion,
+        subtipoTurismo: tipoServicio == 'turismo' ? subtipoTurismo : null,
+        momentoRd: momentoCotizacion,
+        baseCarro: carroRef['base']!,
+        porKmCarro: carroRef['porKm']!,
+        baseVehiculo: baseVehiculoCot,
+        porKmVehiculo: porKmVehiculoCot,
+        esLargaDistancia: esLargaDistancia,
+        incluirFactorDistancia: !usoTarifaUrbanoTiempo,
+        urbanoTiempo: usoTarifaUrbanoTiempo,
       );
+
+      if (demanda.desglose['activo'] == true) {
+        desgloseNucleo['tarifaDemanda'] = demanda.desglose;
+        desgloseNucleo['antesTarifaDemandaRd'] = demanda.precioAntesRd;
+        if (demanda.precioRd > precioBase + 0.5) {
+          precioBase = demanda.precioRd;
+        }
+        recargoCondiciones = demanda.recargo;
+      }
     }
 
     await _getConfigPromo();
@@ -807,6 +882,7 @@ class TarifaServiceUnificado {
     required double distanciaKm,
     required Map<String, dynamic> desgloseNucleo,
     required RecargoCondicionesCotizacion recargo,
+    bool enZonaDificil = false,
   }) {
     // Piso solo con lluvia o tapón real; hora pico sola no fuerza mínimo alto.
     final bool condicionesAdversas = recargo.lluvia ||
@@ -821,6 +897,7 @@ class TarifaServiceUnificado {
       km: distanciaKm,
       minimoLocalRd: minimoLocal,
       condicionesAdversas: true,
+      enZonaDificil: enZonaDificil,
     );
     if (precioRd >= piso) return precioRd;
     desgloseNucleo['pisoCondicionesAdversasRd'] =
@@ -870,6 +947,8 @@ class TarifaServiceUnificado {
     DirectionsResult? directionsCotizacion,
     double? latOrigenCotizacion,
     double? lonOrigenCotizacion,
+    double? latDestinoCotizacion,
+    double? lonDestinoCotizacion,
     DateTime? momentoRecogidaHoraPico,
   }) async {
     final r = await calcularPrecioConDesglose(
@@ -886,6 +965,8 @@ class TarifaServiceUnificado {
       directionsCotizacion: directionsCotizacion,
       latOrigenCotizacion: latOrigenCotizacion,
       lonOrigenCotizacion: lonOrigenCotizacion,
+      latDestinoCotizacion: latDestinoCotizacion,
+      lonDestinoCotizacion: lonDestinoCotizacion,
       momentoRecogidaHoraPico: momentoRecogidaHoraPico,
     );
     return r.precio;

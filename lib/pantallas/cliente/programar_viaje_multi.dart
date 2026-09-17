@@ -1655,6 +1655,8 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
         directionsCotizacion: directionsRutaMulti,
         latOrigenCotizacion: _origen!.lat,
         lonOrigenCotizacion: _origen!.lon,
+        latDestinoCotizacion: _destino?.lat,
+        lonDestinoCotizacion: _destino?.lon,
       );
       final double precio = await _aplicarPromoNegocioAliado(precioNominal);
 

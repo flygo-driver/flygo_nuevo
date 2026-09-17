@@ -198,24 +198,41 @@ abstract final class RecargoCondicionesService {
   static double factorMultiplicativoUrbano({
     required bool lluvia,
     required bool horaPico,
+    required bool tapon,
+    required double? ratioTrafico,
+    required bool enZonaDificil,
   }) {
     var factor = 1.0;
     if (lluvia) factor *= TarifasDinamicasConfig.factorLluvia;
     if (horaPico) factor *= TarifasDinamicasConfig.factorHoraPico;
-    if (factor > TarifasDinamicasConfig.factorMaximoUrbano) {
-      factor = TarifasDinamicasConfig.factorMaximoUrbano;
+    final double ratio = ratioTrafico ?? 1.0;
+    if (tapon || ratio >= TarifasDinamicasConfig.ratioTaponModerado) {
+      factor *= TarifasDinamicasConfig.factorTaponMultiplicativo;
     }
+    if (enZonaDificil &&
+        ratio >= TarifasDinamicasConfig.ratioPorMinutoLeve) {
+      factor *= TarifasDinamicasConfig.factorPeriferiaTrafico;
+    }
+    final double tope = enZonaDificil
+        ? TarifasDinamicasConfig.factorMaximoUrbanoConZona
+        : TarifasDinamicasConfig.factorMaximoUrbano;
+    if (factor > tope) factor = tope;
     return factor;
   }
 
   static RecargoCondicionesCotizacion aplicar({
     required RecargoCondicionesCotizacion base,
     required double precioRd,
+    bool enZonaDificil = false,
   }) {
     if (!precioRd.isFinite || precioRd <= 0) return base;
 
     if (base.modoRecargo == 'multiplicativo') {
-      return _aplicarMultiplicativo(base: base, precioRd: precioRd);
+      return _aplicarMultiplicativo(
+        base: base,
+        precioRd: precioRd,
+        enZonaDificil: enZonaDificil,
+      );
     }
     return _aplicarAditivo(base: base, precioRd: precioRd);
   }
@@ -223,10 +240,14 @@ abstract final class RecargoCondicionesService {
   static RecargoCondicionesCotizacion _aplicarMultiplicativo({
     required RecargoCondicionesCotizacion base,
     required double precioRd,
+    required bool enZonaDificil,
   }) {
     final factor = factorMultiplicativoUrbano(
       lluvia: base.lluvia,
       horaPico: base.horaPico,
+      tapon: base.tapon,
+      ratioTrafico: base.ratioTrafico,
+      enZonaDificil: enZonaDificil,
     );
     if (factor <= 1.0001) {
       return RecargoCondicionesCotizacion(

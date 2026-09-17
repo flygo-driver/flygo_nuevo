@@ -1225,6 +1225,8 @@ class _ProgramarViajeState extends State<ProgramarViaje>
     DirectionsResult? directions,
     double? latOrigen,
     double? lonOrigen,
+    double? latDestinoCot,
+    double? lonDestinoCot,
   }) async {
     final servicio = TarifaServiceUnificado();
     await servicio.recargar();
@@ -1240,6 +1242,8 @@ class _ProgramarViajeState extends State<ProgramarViaje>
 
     final double? latCot = latOrigen ?? latCliente;
     final double? lonCot = lonOrigen ?? lonCliente;
+    final double? latDestCot = latDestinoCot ?? latDestino;
+    final double? lonDestCot = lonDestinoCot ?? lonDestino;
     final DateTime? momentoPico =
         widget.modoAhora ? null : fechaHora.toLocal();
 
@@ -1249,6 +1253,8 @@ class _ProgramarViajeState extends State<ProgramarViaje>
           'directionsCotizacion': directions ?? _ultimaDirectionsCotizacion,
           'latOrigenCotizacion': latCot,
           'lonOrigenCotizacion': lonCot,
+          'latDestinoCotizacion': latDestCot,
+          'lonDestinoCotizacion': lonDestCot,
           'momentoRecogidaHoraPico': momentoPico,
         };
         if (tipoServicio == 'normal') {
@@ -1263,6 +1269,8 @@ class _ProgramarViajeState extends State<ProgramarViaje>
                 condiciones['directionsCotizacion'] as DirectionsResult?,
             latOrigenCotizacion: latCot,
             lonOrigenCotizacion: lonCot,
+            latDestinoCotizacion: latDestCot,
+            lonDestinoCotizacion: lonDestCot,
             momentoRecogidaHoraPico: momentoPico,
           );
         }
@@ -1277,6 +1285,8 @@ class _ProgramarViajeState extends State<ProgramarViaje>
                 condiciones['directionsCotizacion'] as DirectionsResult?,
             latOrigenCotizacion: latCot,
             lonOrigenCotizacion: lonCot,
+            latDestinoCotizacion: latDestCot,
+            lonDestinoCotizacion: lonDestCot,
             momentoRecogidaHoraPico: momentoPico,
           );
         }
@@ -1293,6 +1303,13 @@ class _ProgramarViajeState extends State<ProgramarViaje>
             peaje: peaje,
             contadorViajes: contadorViajes,
             aplicarRecargoCondiciones: false,
+            directionsCotizacion:
+                condiciones['directionsCotizacion'] as DirectionsResult?,
+            latOrigenCotizacion: latCot,
+            lonOrigenCotizacion: lonCot,
+            latDestinoCotizacion: latDestCot,
+            lonDestinoCotizacion: lonDestCot,
+            momentoRecogidaHoraPico: momentoPico,
           );
         }
         return Future.value((precio: 0.0, desglose: null));

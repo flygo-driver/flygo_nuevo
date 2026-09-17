@@ -8,14 +8,14 @@ void main() {
         ratio: 1.05,
         claveVehiculo: 'Carro',
       ),
-      2.2,
+      2.4,
     );
     expect(
       TarifasDinamicasConfig.porMinutoDesdeRatio(
         ratio: 1.87,
         claveVehiculo: 'Carro',
       ),
-      4.4,
+      5.2,
     );
   });
 
@@ -26,15 +26,16 @@ void main() {
         minimoLocalRd: 175,
         condicionesAdversas: true,
       ),
-      380,
+      400,
     );
     expect(
       TarifasDinamicasConfig.pisoUrbanoCondicionesAdversas(
-        km: 22,
+        km: 25,
         minimoLocalRd: 175,
         condicionesAdversas: true,
+        enZonaDificil: true,
       ),
-      520,
+      850,
     );
   });
 }

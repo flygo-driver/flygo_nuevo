@@ -18,7 +18,7 @@ abstract final class TarifasTramosCalculo {
   /// A partir de esta distancia (km) aplica el mínimo urbano alto (Carro: RD$200).
   static const double kmUmbralMinimoUrbano = 2.0;
 
-  static const double minimoCarroDesde2Km = 175.0;
+  static const double minimoCarroDesde2Km = 200.0;
 
   static double? minimoDesdeUmbralUrbanoPara(String claveVehiculo) {
     final k = TarifasTramosConfig.normalizarClaveVehiculo(claveVehiculo);
