@@ -44,3 +44,8 @@ web/.dart_tool/
 # APK / paquetes de release fuera de build/
 dist/
 
+# Credenciales y artefactos de build
+service-account.json
+*.apk
+*.aab
+
