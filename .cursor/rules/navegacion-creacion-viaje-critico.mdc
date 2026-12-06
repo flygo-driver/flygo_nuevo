@@ -1,0 +1,26 @@
+---
+description: ZONA CRÍTICA — post-confirmación ProgramarViaje y redirección ClienteShell (test obligatorio).
+alwaysApply: true
+---
+
+# Zona crítica — creación de viaje (cliente)
+
+**Estado:** Congelado para producción. Cualquier cambio en flujo post-confirmación o shell debe pasar `test/navegacion_viaje_test.dart` en verde.
+
+## Archivos protegidos
+
+| Área | Archivos |
+|------|----------|
+| Confirmar | `lib/pantallas/cliente/programar_viaje.dart`, `programar_viaje_multi.dart` |
+| Shell / stream | `lib/shell/cliente_shell.dart` |
+| Estado viaje activo | `lib/servicios/active_trip_service.dart` (banderas `clienteCreandoViaje`, blindaje entrada) |
+| Navegación post-crear | `lib/servicios/navigation_service.dart` (`_abrirOverlayViajeEnCursoCliente`, `pushEnTabShell`) |
+| Coordinador | `lib/servicios/cliente_entrada_viaje_curso_coordinator.dart` |
+
+## Regla de negocio
+
+Tras **Confirmar viaje**, el usuario **no** debe volver al Home hasta que Firestore confirme el viaje y el overlay/pantalla de viaje en curso esté armado. El stream de `viajeActivoId` puede emitir `false` de forma transitoria; eso **no** es motivo para reset de pila.
+
+## Desbloqueo
+
+Mismas frases que navegación congelada: `Desbloqueo autorizado`, cambio concreto aprobado, más **test verde** en CI/local.

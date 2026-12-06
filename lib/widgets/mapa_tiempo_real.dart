@@ -13,6 +13,7 @@ import 'package:latlong2/latlong.dart' as ll;
 import 'package:flygo_nuevo/servicios/gps_service.dart';
 import 'package:flygo_nuevo/utils/rai_live_marker_animator.dart';
 import 'package:flygo_nuevo/utils/rai_map_presentation.dart';
+import 'package:flygo_nuevo/utils/rai_polyline_bearing.dart';
 import 'package:flygo_nuevo/widgets/rai_map_vehicle_icons.dart';
 import 'package:flygo_nuevo/widgets/rai_ubicacion_activar_button.dart';
 import 'package:flygo_nuevo/widgets/rai_ubicacion_rol.dart';
@@ -61,6 +62,12 @@ class MapaTiempoReal extends StatefulWidget {
   /// Cuando el taxista navega: encuadra vehículo + este punto (cliente o destino).
   final LatLng? puntoNavegacion;
 
+  /// Reserva de espacio para bottom sheet u otros overlays (encuadre de cámara).
+  final EdgeInsets? googleMapPadding;
+
+  /// Zoom inicial del mapa nativo (sustituye el 12 por defecto si se pasa).
+  final double? initialZoom;
+
   const MapaTiempoReal({
     super.key,
     this.origen,
@@ -82,6 +89,8 @@ class MapaTiempoReal extends StatefulWidget {
     this.suprimirBannerUbicacionLocal = false,
     this.mostrarTrafico = true,
     this.puntoNavegacion,
+    this.googleMapPadding,
+    this.initialZoom,
   });
 
   @override
@@ -95,10 +104,12 @@ class _MapaTiempoRealState extends State<MapaTiempoReal>
   StreamSubscription<Position>? _posSub;
   Timer? _markerRefreshDebounce;
   static const String _kTaxistaAnimId = 'taxista_live';
+  static const String _kYoTaxistaAnimId = 'yo_taxista_live';
   late final RaiLiveMarkerAnimator _taxistaAnim;
 
   static const LatLng _fallback = LatLng(18.4861, -69.9312); // Santo Domingo
   final Set<Marker> _markers = <Marker>{};
+  final Map<String, double> _webMarkerBearings = <String, double>{};
   final Set<Polyline> _polylines = <Polyline>{};
   final Set<Circle> _circles = <Circle>{};
 
@@ -140,7 +151,7 @@ class _MapaTiempoRealState extends State<MapaTiempoReal>
     super.initState();
     _taxistaAnim = RaiLiveMarkerAnimator(
       vsync: this,
-      duration: const Duration(milliseconds: 1100),
+      duration: const Duration(milliseconds: 1200),
       onTick: () {
         if (!mounted) return;
         _scheduleMarkerRefresh();
@@ -189,17 +200,17 @@ class _MapaTiempoRealState extends State<MapaTiempoReal>
       final LatLng? nuevo = widget.ubicacionTaxista;
       if (nuevo != null) {
         if (widget.mostrarTaxista && widget.esCliente) {
-          final double? nuevoBearing =
-              RaiMapVehicleIcons.bearingEntre(_prevVehicleLatLng, nuevo);
-          _taxistaAnim.syncTargets(
-            <String, LatLng>{_kTaxistaAnimId: nuevo},
-            headings: <String, double?>{
-              _kTaxistaAnimId: nuevoBearing ?? _lastBearing,
-            },
+          _syncMarcadorVehiculoAnimado(
+            animId: _kTaxistaAnimId,
+            target: nuevo,
+            anterior: _prevVehicleLatLng,
           );
-          if (nuevoBearing != null) _lastBearing = nuevoBearing;
         } else {
-          final b = RaiMapVehicleIcons.bearingEntre(_prevVehicleLatLng, nuevo);
+          final double? b = RaiMapVehicleIcons.bearingEntre(
+            _prevVehicleLatLng,
+            nuevo,
+            minMetros: 3,
+          );
           if (b != null) _lastBearing = b;
         }
         _prevVehicleLatLng = nuevo;
@@ -210,6 +221,9 @@ class _MapaTiempoRealState extends State<MapaTiempoReal>
         _serviceOn = true;
       }
       _actualizarMarcadores();
+      if (widget.esCliente && widget.mostrarTaxista && _following) {
+        unawaited(_seguirCamaraClienteConductor());
+      }
     }
   }
 
@@ -232,6 +246,52 @@ class _MapaTiempoRealState extends State<MapaTiempoReal>
     _taxistaAnim.dispose();
     _map?.dispose();
     super.dispose();
+  }
+
+  Polyline? _polylineOverlayPorId(String id) {
+    final Set<Polyline>? overlay = widget.overlayPolylines;
+    if (overlay == null) return null;
+    for (final Polyline p in overlay) {
+      if (p.polylineId.value == id) return p;
+    }
+    return null;
+  }
+
+  List<LatLng> _puntosRutaSnapTaxista() {
+    for (final String id
+        in const <String>['ruta', 'ruta_leg_actual', 'pickup']) {
+      final Polyline? p = _polylineOverlayPorId(id);
+      if (p != null && p.points.length >= 2) return p.points;
+    }
+
+    final List<LatLng>? preview = widget.polylinePreviewPoints;
+    if (preview != null && preview.length >= 2) return preview;
+
+    final Set<Polyline>? overlay = widget.overlayPolylines;
+    if (overlay != null) {
+      List<LatLng>? mejor;
+      int mejorLen = 0;
+      for (final Polyline p in overlay) {
+        final String id = p.polylineId.value;
+        if (id.endsWith('_glow')) continue;
+        if (id == 'preview_viaje' ||
+            id == 'preview_origen_destino_live' ||
+            id == 'pickup_live_taxista') {
+          continue;
+        }
+        if (p.points.length >= 2 && p.points.length > mejorLen) {
+          mejorLen = p.points.length;
+          mejor = p.points;
+        }
+      }
+      if (mejor != null) return mejor;
+    }
+
+    for (final Polyline p in _polylines) {
+      if (p.polylineId.value.endsWith('_glow')) continue;
+      if (p.points.length >= 2) return p.points;
+    }
+    return const <LatLng>[];
   }
 
   void _scheduleMarkerRefresh() {
@@ -318,6 +378,7 @@ class _MapaTiempoRealState extends State<MapaTiempoReal>
 
   void _actualizarMarcadores() {
     _markers.clear();
+    _webMarkerBearings.clear();
 
     Marker vehiculoMarker({
       required String id,
@@ -327,11 +388,13 @@ class _MapaTiempoRealState extends State<MapaTiempoReal>
       String title = 'Tu conductor',
     }) {
       final BitmapDescriptor? icon = vistaCliente
-          ? RaiMapVehicleIcons.taxiCliente
+          ? (RaiMapVehicleIcons.taxiClienteAsignado ??
+              RaiMapVehicleIcons.taxiCliente)
           : RaiMapVehicleIcons.taxista;
       final double rot = vistaCliente
           ? RaiMapVehicleIcons.rotationTaxiCliente(bearing)
           : RaiMapVehicleIcons.rotationTaxista(bearing);
+      _webMarkerBearings[id] = bearing;
       return Marker(
         markerId: MarkerId(id),
         position: position,
@@ -404,10 +467,16 @@ class _MapaTiempoRealState extends State<MapaTiempoReal>
     // Vehículo del taxista en GPS en vivo (o posición pasiva del viaje).
     if (_lastLatLng != null &&
         (widget.esTaxista || _usaUbicacionTaxistaPasiva)) {
+      final LatLng yoPos = widget.esTaxista
+          ? _taxistaAnim.position(_kYoTaxistaAnimId, _lastLatLng!)
+          : _lastLatLng!;
+      final double yoBearing = widget.esTaxista
+          ? _taxistaAnim.bearing(_kYoTaxistaAnimId, fallback: _lastBearing)
+          : _lastBearing;
       _markers.add(vehiculoMarker(
         id: 'yo',
-        position: _lastLatLng!,
-        bearing: _lastBearing,
+        position: yoPos,
+        bearing: yoBearing,
         vistaCliente: false,
         title: 'Mi ubicación',
       ));
@@ -503,9 +572,20 @@ class _MapaTiempoRealState extends State<MapaTiempoReal>
     final last = await Geolocator.getLastKnownPosition();
     if (mounted && last != null) {
       final here = LatLng(last.latitude, last.longitude);
+      if (widget.esTaxista) {
+        _syncMarcadorVehiculoAnimado(
+          animId: _kYoTaxistaAnimId,
+          target: here,
+          anterior: null,
+          headingGps:
+              last.heading.isFinite && last.heading >= 0 ? last.heading : null,
+        );
+      }
       _lastLatLng = here;
       _actualizarMarcadores();
-      if (last.heading.isFinite) _lastBearing = last.heading;
+      if (!widget.esTaxista && last.heading.isFinite) {
+        _lastBearing = last.heading;
+      }
     }
 
     _posSub = Geolocator.getPositionStream(
@@ -518,49 +598,226 @@ class _MapaTiempoRealState extends State<MapaTiempoReal>
     });
   }
 
-  void _onPosicionLive(Position pos) {
-    final here = LatLng(pos.latitude, pos.longitude);
-    final b = RaiMapVehicleIcons.resolverBearing(
-      actual: here,
-      anterior: _prevVehicleLatLng ?? _lastLatLng,
-      headingGps: pos.heading.isFinite && pos.speed > 0.5 ? pos.heading : null,
+  void _syncMarcadorVehiculoAnimado({
+    required String animId,
+    required LatLng target,
+    LatLng? anterior,
+    double? headingGps,
+  }) {
+    final List<LatLng> ruta = _puntosRutaSnapTaxista();
+    final double bearing = RaiMapVehicleIcons.resolverBearing(
+      actual: target,
+      anterior: anterior,
+      headingGps: headingGps,
+      rutaPolyline: ruta.isEmpty ? null : ruta,
       fallback: _lastBearing,
     );
+    _taxistaAnim.syncTargets(
+      <String, LatLng>{animId: target},
+      headings: <String, double?>{animId: bearing},
+    );
+    _lastBearing = bearing;
+  }
+
+  void _onPosicionLive(Position pos) {
+    final here = LatLng(pos.latitude, pos.longitude);
+    final double? headingGps = pos.heading.isFinite && pos.speed > 0.5
+        ? pos.heading
+        : (pos.heading.isFinite && pos.heading >= 0 ? pos.heading : null);
+
+    if (widget.esTaxista) {
+      _syncMarcadorVehiculoAnimado(
+        animId: _kYoTaxistaAnimId,
+        target: here,
+        anterior: _prevVehicleLatLng ?? _lastLatLng,
+        headingGps: headingGps,
+      );
+    } else {
+      final List<LatLng> ruta = _puntosRutaSnapTaxista();
+      final b = RaiMapVehicleIcons.resolverBearing(
+        actual: here,
+        anterior: _prevVehicleLatLng ?? _lastLatLng,
+        headingGps: headingGps,
+        rutaPolyline: ruta.isEmpty ? null : ruta,
+        fallback: _lastBearing,
+      );
+      _lastBearing = b;
+    }
+
     _prevVehicleLatLng = _lastLatLng;
     _lastLatLng = here;
-    _lastBearing = b;
     _scheduleMarkerRefresh();
 
+    final LatLng camHere = widget.esTaxista
+        ? _taxistaAnim.position(_kYoTaxistaAnimId, here)
+        : here;
+
     if (_following && (widget.esTaxista || kIsWeb)) {
-      final LatLng? nav = widget.puntoNavegacion;
-      if (widget.esTaxista && _coordsValid(nav) && _coordsValid(here)) {
-        unawaited(_fitNavigationCamera(<LatLng>[here, nav!]));
+      if (widget.esTaxista) {
+        unawaited(
+          _seguirCamaraNavegacionTaxista(
+            vehicle: camHere,
+            nav: widget.puntoNavegacion,
+          ),
+        );
       } else {
         _animateTo(
-          here,
-          zoom: RaiMapPresentation.followZoomDriver,
-          bearing: widget.esTaxista ? _lastBearing : null,
-          tilt: widget.esTaxista ? 32 : 0,
+          camHere,
+          zoom: RaiMapPresentation.followZoomNavigationPickup,
           followMode: true,
         );
       }
     }
   }
 
+  Future<void> _seguirCamaraNavegacionTaxista({
+    required LatLng vehicle,
+    LatLng? nav,
+  }) async {
+    if (!_mapReady || !_following || !widget.esTaxista) return;
+
+    final List<LatLng> ruta = _puntosRutaSnapTaxista();
+    double bearing =
+        _taxistaAnim.bearing(_kYoTaxistaAnimId, fallback: _lastBearing);
+    LatLng anchor = vehicle;
+    if (ruta.length >= 2) {
+      final RaiPolylineSnap? snap = RaiPolylineBearing.snapAlongRoute(
+        polyline: ruta,
+        position: vehicle,
+      );
+      if (snap != null) {
+        anchor = snap.position;
+        bearing = snap.bearing;
+      }
+    } else if (nav != null && _coordsValid(nav)) {
+      bearing = Geolocator.bearingBetween(
+        vehicle.latitude,
+        vehicle.longitude,
+        nav.latitude,
+        nav.longitude,
+      );
+    }
+
+    final bool haciaDestino = nav != null &&
+        _coordsValid(widget.destino) &&
+        Geolocator.distanceBetween(
+              nav.latitude,
+              nav.longitude,
+              widget.destino!.latitude,
+              widget.destino!.longitude,
+            ) <
+            140;
+
+    final double zoom = haciaDestino
+        ? RaiMapPresentation.followZoomNavigationTrip
+        : RaiMapPresentation.followZoomNavigationPickup;
+    final double tilt = haciaDestino
+        ? RaiMapPresentation.followTiltNavigationTrip
+        : RaiMapPresentation.followTiltNavigationPickup;
+
+    if (kIsWeb) {
+      _animateTo(
+        anchor,
+        zoom: zoom,
+        bearing: bearing,
+        tilt: tilt,
+        followMode: true,
+      );
+      return;
+    }
+
+    final GoogleMapController? c = _map;
+    if (c == null) return;
+
+    final LatLng target = RaiMapPresentation.cameraTargetNavigation(
+      vehicle: anchor,
+      bearingDegrees: bearing,
+      haciaDestino: haciaDestino,
+    );
+
+    _programmaticCameraDepth++;
+    await RaiMapPresentation.animateNavigationFollow(
+      c,
+      target: target,
+      bearing: bearing,
+      tilt: tilt,
+      zoom: zoom,
+    );
+  }
+
   void _seguirVistaClienteAnimada() {
+    unawaited(_seguirCamaraClienteConductor());
+  }
+
+  bool _clienteHaciaDestino() {
+    final LatLng? nav = widget.puntoNavegacion;
+    final LatLng? dest = widget.destino;
+    if (!_coordsValid(nav) || !_coordsValid(dest)) return false;
+    final LatLng n = nav!;
+    final LatLng d = dest!;
+    return Geolocator.distanceBetween(
+          n.latitude,
+          n.longitude,
+          d.latitude,
+          d.longitude,
+        ) <
+        180;
+  }
+
+  Future<void> _seguirCamaraClienteConductor() async {
     if (!_mapReady || !_following) return;
     if (!widget.esCliente || !widget.mostrarTaxista) return;
     final LatLng? taxi = widget.ubicacionTaxista;
     if (!_coordsValid(taxi)) return;
-    final LatLng pos = _taxistaAnim.position(_kTaxistaAnimId, taxi!);
-    final List<LatLng> pts = <LatLng>[pos];
-    if (_coordsValid(widget.origen)) pts.add(widget.origen!);
-    if (_coordsValid(widget.destino)) pts.add(widget.destino!);
-    if (pts.length < 2) {
-      _animateTo(pos, zoom: RaiMapPresentation.followZoomDriver, followMode: true);
+
+    final DateTime now = DateTime.now();
+    if (now.difference(_lastAnim) < const Duration(milliseconds: 200)) {
       return;
     }
-    unawaited(_fitNavigationCamera(pts));
+
+    final LatLng vehicle = _taxistaAnim.position(_kTaxistaAnimId, taxi!);
+    final List<LatLng> ruta = _puntosRutaSnapTaxista();
+    double bearing =
+        _taxistaAnim.bearing(_kTaxistaAnimId, fallback: _lastBearing);
+    LatLng anchor = vehicle;
+    if (ruta.length >= 2) {
+      final RaiPolylineSnap? snap = RaiPolylineBearing.snapAlongRoute(
+        polyline: ruta,
+        position: vehicle,
+      );
+      if (snap != null) {
+        anchor = snap.position;
+        bearing = snap.bearing;
+      }
+    } else if (_coordsValid(widget.puntoNavegacion)) {
+      bearing = Geolocator.bearingBetween(
+        vehicle.latitude,
+        vehicle.longitude,
+        widget.puntoNavegacion!.latitude,
+        widget.puntoNavegacion!.longitude,
+      );
+    }
+
+    final bool haciaDestino = _clienteHaciaDestino();
+    final double zoom = haciaDestino
+        ? RaiMapPresentation.followZoomNavigationTrip
+        : RaiMapPresentation.followZoomNavigationPickup;
+    final double tilt = haciaDestino
+        ? RaiMapPresentation.followTiltNavigationTrip
+        : RaiMapPresentation.followTiltNavigationPickup;
+    final LatLng target = RaiMapPresentation.cameraTargetNavigation(
+      vehicle: anchor,
+      bearingDegrees: bearing,
+      haciaDestino: haciaDestino,
+    );
+
+    await _animateTo(
+      target,
+      zoom: zoom,
+      bearing: bearing,
+      tilt: tilt,
+      followMode: true,
+    );
   }
 
   Future<void> _fitNavigationCamera(List<LatLng> pts) async {
@@ -825,9 +1082,10 @@ class _MapaTiempoRealState extends State<MapaTiempoReal>
   // ====== UI ======
   Widget _mapaPlataforma() {
     if (kIsWeb) return _mapaOsmWeb();
+    final double zoom = widget.initialZoom ?? 12;
     return GoogleMap(
-      initialCameraPosition:
-          const CameraPosition(target: _fallback, zoom: 12),
+      padding: widget.googleMapPadding ?? EdgeInsets.zero,
+      initialCameraPosition: CameraPosition(target: _fallback, zoom: zoom),
       onMapCreated: (ctrl) async {
         _map = ctrl;
         _mapReady = true;
@@ -843,6 +1101,7 @@ class _MapaTiempoRealState extends State<MapaTiempoReal>
       compassEnabled: true,
       zoomControlsEnabled: false,
       rotateGesturesEnabled: true,
+      tiltGesturesEnabled: true,
       markers: {
         ..._markers,
         ...?widget.overlayMarkers,
@@ -908,15 +1167,32 @@ class _MapaTiempoRealState extends State<MapaTiempoReal>
 
     fm.Marker pinOsm(Marker m) {
       final id = m.markerId.value;
-      if ((id == 'yo' || id == 'taxista') && RaiMapVehicleIcons.listo) {
+      if (id.startsWith('pool_') && m.flat && RaiMapVehicleIcons.listo) {
         return fm.Marker(
           point: _ll(m.position),
           width: 58,
           height: 58,
           child: RaiMapVehicleIcons.imagenTaxista(
-            bearing: _lastBearing,
+            bearing: m.rotation,
+            vistaCliente: true,
+            size: 54,
+            ocupado: m.infoWindow.title == 'Ocupado',
+          ),
+        );
+      }
+      if ((id == 'yo' || id == 'taxista') &&
+          RaiMapVehicleIcons.listo &&
+          m.flat) {
+        final double bearing = _webMarkerBearings[id] ?? m.rotation;
+        return fm.Marker(
+          point: _ll(m.position),
+          width: 58,
+          height: 58,
+          child: RaiMapVehicleIcons.imagenTaxista(
+            bearing: bearing,
             vistaCliente: id == 'taxista',
             size: 54,
+            asignado: id == 'taxista',
           ),
         );
       }

@@ -64,6 +64,13 @@ class NavigationService {
       return push<T>(page);
     }
     return navegar().whenComplete(() {
+      if (ActiveTripService.clienteCreandoViaje ||
+          ActiveTripService.clienteBlindajeEntradaViajeEnCurso ||
+          (ActiveTripService.debeMantenerOverlayViajeEnShell &&
+              ActiveTripService.viajeOperativoClienteConocido.isNotEmpty)) {
+        ActiveTripService.restablecerClienteFlujoSolicitudViaje();
+        return;
+      }
       ActiveTripService.salirClienteFlujoSolicitudViaje();
     });
   }
@@ -397,7 +404,7 @@ class NavigationService {
     ActiveTripService.mantenerOverlayViajeEnShell(kOverlayClienteViajeActivo);
     ActiveTripService.notificarRebuildShell();
 
-    for (int intento = 0; intento < 6; intento++) {
+    for (int intento = 0; intento < 8; intento++) {
       NavigatorState? nav = navigatorKey.currentState;
       if (nav == null || !nav.mounted) {
         nav = preNav;
@@ -420,7 +427,7 @@ class NavigationService {
         }
       }
       await Future<void>.delayed(
-        Duration(milliseconds: 80 * (intento + 1)),
+        Duration(milliseconds: 45 * (intento + 1)),
       );
     }
     print('[VIAJE_ACTIVO] clearAndGoViajeEnCursoCliente sin navigator montado');
@@ -444,17 +451,23 @@ class NavigationService {
   }) async {
     final DateTime nowUtc = DateTime.now().toUtc();
     final DateTime pickupUtc = fechaHoraPickup.toUtc();
-    final bool viajeInmediato = forzarViajeInmediato ||
-        TripPublishWindows.esProgramadoRecogidaCasiInmediata(pickupUtc, nowUtc) ||
-        TripPublishWindows.esAhoraPorFechaPickup(
-          pickupUtc,
-          DateTime.now(),
-        );
 
     final NavigatorState? raiz =
         preNavRaiz ?? navigatorKey.currentState ?? preNav;
 
     ActiveTripService.cancelarForzarInicioClienteShell();
+
+    final bool viajeInmediato = forzarViajeInmediato ||
+        TripPublishWindows.esProgramadoRecogidaCasiInmediata(pickupUtc, nowUtc);
+
+    if (viajeInmediato) {
+      ActiveTripService.restablecerClienteFlujoSolicitudViaje();
+      ActiveTripService.registrarViajeOperativoCliente(viajeId);
+    } else if (abrirEnCursoAlConfirmar) {
+      // Compat. llamadas antiguas: no sembrar overlay en reservas lejanas.
+      ActiveTripService.liberarReservaProgramadaLejanaEnHome(viajeId: viajeId);
+    }
+
     unawaited(ActiveTripService.prepararModeloViajePegadoCliente(
       FirebaseAuth.instance.currentUser?.uid ?? '',
     ));
@@ -473,12 +486,12 @@ class NavigationService {
     }
 
     ActiveTripService.liberarReservaProgramadaLejanaEnHome();
-    ActiveTripService.registrarViajeOperativoCliente(viajeId);
-    ActiveTripService.restablecerClienteFlujoSolicitudViaje();
+    ActiveTripService.prepararOverlayViajeOperativoCliente(viajeId);
 
     await _abrirOverlayViajeEnCursoCliente(
-      preNav: raiz,
-      forzarReabrir: abrirEnCursoAlConfirmar,
+      preNav: preNav ?? raiz,
+      preNavRaiz: raiz,
+      forzarReabrir: true,
     );
   }
 
@@ -501,16 +514,41 @@ class NavigationService {
 
   static Future<void> _abrirOverlayViajeEnCursoCliente({
     NavigatorState? preNav,
+    NavigatorState? preNavRaiz,
     bool forzarReabrir = false,
   }) async {
-    if (forzarReabrir) {
-      ClienteShellNavBridge.popAllTabRoutes();
-      ShellTabController.clienteIrAInicio();
+    ActiveTripService.restablecerClienteFlujoSolicitudViaje();
+    final NavigatorState? raiz =
+        preNavRaiz ?? navigatorKey.currentState ?? preNav;
+
+    /// Tras confirmar en [ProgramarViaje]: overlay ya sembrado — no remontar shell
+    /// (pushAndRemoveUntil se sentía como «cámara lenta» 1–2s).
+    final bool shellClienteMontado = ClienteShellNavBridge.canPushOnInicioTab;
+    if (forzarReabrir &&
+        shellClienteMontado &&
+        (ActiveTripService.debeMantenerOverlayViajeEnShell ||
+            ActiveTripService.clienteBlindajeEntradaViajeEnCurso)) {
+      ActiveTripService.mantenerOverlayViajeEnShell(kOverlayClienteViajeActivo);
+      ClienteShellNavBridge.mostrarViajeEnCursoEnShell();
+      ActiveTripService.notificarRebuildShell();
+      print(
+        '[VIAJE_ACTIVO] _abrirOverlayViajeEnCursoCliente → bridge rápido (sin remontar)',
+      );
+    } else {
+      await clearAndGoViajeEnCursoCliente(
+        preNav: raiz,
+        forzarReabrir: forzarReabrir,
+      );
     }
-    await clearAndGoViajeEnCursoCliente(
-      preNav: preNav,
-      forzarReabrir: forzarReabrir,
-    );
+    if (forzarReabrir) {
+      ShellTabController.clienteIrAInicio();
+      final NavigatorState? tabNav = preNav;
+      if (tabNav != null && tabNav.mounted && tabNav.canPop()) {
+        tabNav.popUntil((Route<dynamic> route) => route.isFirst);
+      }
+      ClienteShellNavBridge.popAllTabRoutes();
+    }
+    ActiveTripService.notificarRebuildShell();
   }
 
   /// Tras aceptar viaje en pool: pantalla completa [ViajeEnCursoTaxista].
@@ -546,7 +584,7 @@ class NavigationService {
     ActiveTripService.bloquearShellTaxistaTrasAceptar(const Duration(minutes: 3));
     ActiveTripService.notificarRebuildShell();
 
-    for (int intento = 0; intento < 6; intento++) {
+    for (int intento = 0; intento < 8; intento++) {
       NavigatorState? nav = navigatorKey.currentState;
       if (nav == null || !nav.mounted) {
         nav = preNav;
@@ -780,7 +818,7 @@ class NavigationService {
 
     ShellTabController.clienteIndex.value = 0;
 
-    for (int intento = 0; intento < 6; intento++) {
+    for (int intento = 0; intento < 8; intento++) {
       NavigatorState? nav = navigatorKey.currentState;
       if ((nav == null || !nav.mounted) &&
           context != null &&
@@ -931,7 +969,7 @@ class NavigationService {
       } catch (_) {}
     }
 
-    for (int intento = 0; intento < 6; intento++) {
+    for (int intento = 0; intento < 8; intento++) {
       NavigatorState? nav = navigatorKey.currentState;
       if ((nav == null || !nav.mounted) &&
           context != null &&

@@ -1,6 +1,7 @@
 // lib/pantallas/admin/admin_tarifas.dart
 
 import 'package:flutter/material.dart';
+import 'package:flygo_nuevo/pantallas/admin/admin_tarifas_dinamicas_panel.dart';
 import 'package:flygo_nuevo/pantallas/admin/admin_tarifas_tramos_panel.dart';
 import 'package:flygo_nuevo/servicios/tarifa_service_unificado.dart';
 import 'package:flygo_nuevo/servicios/admin_config_service.dart';
@@ -726,6 +727,8 @@ class _AdminTarifasState extends State<AdminTarifas> {
                     ],
                   ),
                 ),
+                const AdminTarifasDinamicasPanel(embedded: true),
+                const SizedBox(height: 20),
                 const AdminTarifasTramosPanel(embedded: true),
                 const SizedBox(height: 24),
                 Divider(

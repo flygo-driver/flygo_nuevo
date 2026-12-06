@@ -4,6 +4,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 // ✅ Eliminado import no utilizado de turismo_catalogo_rd.dart
 
 import '../modelo/tarifas_dinamicas_config.dart';
+import 'tarifas_dinamicas_config_service.dart';
 import '../modelo/tarifas_tramos_config.dart';
 import '../modelo/recargo_condiciones_cotizacion.dart';
 import 'directions_service.dart';
@@ -28,6 +29,7 @@ class TarifaServiceUnificado {
   DateTime? _lastFetchTurismo;
   DateTime? _lastFetchTramos;
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _promoConfigSub;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _tramosConfigSub;
 
   /// Último desglose de cotización (solo lectura; se resetea en cada cálculo).
   Map<String, dynamic>? ultimoDesgloseCotizacion;
@@ -180,6 +182,65 @@ class TarifaServiceUnificado {
     return _recargarPromo();
   }
 
+  /// Limpia caché en memoria (no toca listeners).
+  void invalidarCacheTarifas() {
+    _cacheGeneral = null;
+    _cacheTurismo = null;
+    _lastFetchGeneral = null;
+    _lastFetchTurismo = null;
+    _cacheTramos = null;
+    _lastFetchTramos = null;
+  }
+
+  /// Invalida y vuelve a leer servidor (tramos, general, turismo, promo).
+  Future<void> recargarConfiguracionTarifas() async {
+    _ensureTramosConfigListener();
+    invalidarCacheTarifas();
+    await recargar();
+    await TarifasDinamicasConfigService.ensureStarted();
+  }
+
+  /// Siempre servidor antes de cotizar — sin ventana de 5 min.
+  Future<void> prepararConfigParaCotizacion() async {
+    _ensureTramosConfigListener();
+    _cacheTramos = null;
+    _lastFetchTramos = null;
+    _cacheGeneral = null;
+    _lastFetchGeneral = null;
+    await Future.wait([
+      _recargarTramos(),
+      _recargarGenerales(),
+      TarifasDinamicasConfigService.refrescarDesdeServidor(),
+    ]);
+  }
+
+  static bool _esLargaParaCotizacion({
+    required double distanciaKm,
+    required TarifasTramosConfig tramos,
+    required Map<String, dynamic> desgloseNucleo,
+  }) {
+    return desgloseNucleo['esLargaDistancia'] == true ||
+        TarifasTramosConfig.esLargaDistanciaKm(distanciaKm, tramos.tramosKm);
+  }
+
+  /// Resumen corto para snack debug (Programar Viaje).
+  String resumenDebugConfigTarifas() {
+    final t = _cacheTramos ?? TarifasTramosConfig.defaultsPrueba();
+    final carro = t.porVehiculo['Carro'];
+    final modo = ultimoDesgloseCotizacion?['modo']?.toString() ?? '—';
+    final origen = ultimoDesgloseCotizacion?['nucleoOrigen']?.toString();
+    final td = ultimoDesgloseCotizacion?['tarifaDemanda'];
+    final surge = td is Map ? td['factorSurgeLarga'] : null;
+    final nucleo = ultimoDesgloseCotizacion?['nucleoRd'];
+    final km = ultimoDesgloseCotizacion?['distanciaCotizadaKm'];
+    final activoCalculo = ultimoDesgloseCotizacion?['tramosActivoEnCalculo'];
+    return 'tramos activo=${t.activo} calc=$activoCalculo Carro=$carro | '
+        'km=$km modo=$modo${origen != null ? ' ($origen)' : ''} | '
+        'núcleo=$nucleo | surge=$surge | total=${ultimoDesgloseCotizacion?['totalRd']}';
+  }
+
+  TarifasTramosConfig? get tramosConfigEnMemoria => _cacheTramos;
+
   Future<void> recargar() async {
     await Future.wait([
       _recargarGenerales(),
@@ -187,6 +248,33 @@ class TarifaServiceUnificado {
       _recargarPromo(),
       _recargarTramos(),
     ]);
+  }
+
+  void _ensureTramosConfigListener() {
+    if (_tramosConfigSub != null) return;
+    _tramosConfigSub = FirebaseFirestore.instance
+        .collection('config')
+        .doc('tarifas_tramos')
+        .snapshots()
+        .listen(
+      (doc) {
+        final raw = doc.data();
+        if (!doc.exists || raw == null || raw.isEmpty) {
+          _cacheTramos = TarifasTramosConfig.defaultsPrueba();
+        } else {
+          _cacheTramos = _parseTramosConfig(raw);
+        }
+        _lastFetchTramos = DateTime.now();
+      },
+      onError: (_) {},
+    );
+  }
+
+  TarifasTramosConfig _parseTramosConfig(Map<String, dynamic> data) {
+    final parsed = TarifasTramosConfig.fromFirestore(data);
+    return parsed.fusionadoConDefaultsNacional(
+      forzarActivo: parsed.activo,
+    );
   }
 
   Future<Map<String, dynamic>> _recargarGenerales() async {
@@ -264,8 +352,11 @@ class TarifaServiceUnificado {
     return _cachePromo!;
   }
 
-  Future<TarifasTramosConfig> _getTarifasTramos() async {
-    if (_cacheTramos != null &&
+  Future<TarifasTramosConfig> _getTarifasTramos({
+    bool forzarServidor = false,
+  }) async {
+    if (!forzarServidor &&
+        _cacheTramos != null &&
         _lastFetchTramos != null &&
         DateTime.now().difference(_lastFetchTramos!) < _cacheDuration) {
       return _cacheTramos!;
@@ -274,6 +365,7 @@ class TarifaServiceUnificado {
   }
 
   Future<TarifasTramosConfig> _recargarTramos() async {
+    _ensureTramosConfigListener();
     try {
       final doc = await FirebaseFirestore.instance
           .collection('config')
@@ -284,19 +376,7 @@ class TarifaServiceUnificado {
       if (!doc.exists || data == null || data.isEmpty) {
         _cacheTramos = TarifasTramosConfig.defaultsPrueba();
       } else {
-        final parsed = TarifasTramosConfig.fromFirestore(data);
-        if (parsed.porVehiculo.isEmpty) {
-          _cacheTramos = TarifasTramosConfig(
-            activo: parsed.activo,
-            tramosKm: parsed.tramosKm,
-            minimoLargaDistanciaRd: parsed.minimoLargaDistanciaRd,
-            promoAplicaSoloTramoLocal: parsed.promoAplicaSoloTramoLocal,
-            distanciaMaximaCotizableKm: parsed.distanciaMaximaCotizableKm,
-            porVehiculo: TarifasTramosConfig.defaultsPrueba().porVehiculo,
-          );
-        } else {
-          _cacheTramos = parsed;
-        }
+        _cacheTramos = _parseTramosConfig(data);
       }
     } catch (_) {
       _cacheTramos = TarifasTramosConfig.defaultsPrueba();
@@ -377,7 +457,7 @@ class TarifaServiceUnificado {
     final TarifasTramosConfig tramos =
         _instance._cacheTramos ?? TarifasTramosConfig.defaultsPrueba();
     final Map<String, double> t = tarifaNormalVehiculo('Carro', tarifas);
-    final TarifaNucleoResult r = TarifasTramosCalculo.calcular(
+    final TarifaNucleoResult r = TarifasTramosCalculo.calcularConAntifalloInterurbano(
       distanciaKm: km,
       baseRd: t['base']!,
       porKmLocal: t['porKm']!,
@@ -467,10 +547,15 @@ class TarifaServiceUnificado {
     DateTime? momentoRecogidaHoraPico,
   }) async {
     ultimoDesgloseCotizacion = null;
-    final TarifasTramosConfig tramosRaw = await _getTarifasTramos();
+    if (!forzarTarifaUrbanaLocal) {
+      await prepararConfigParaCotizacion();
+    }
+    final TarifasTramosConfig tramosRaw = forzarTarifaUrbanaLocal
+        ? await _getTarifasTramos(forzarServidor: true)
+        : (_cacheTramos ?? await _getTarifasTramos(forzarServidor: true));
     final TarifasTramosConfig tramos = forzarTarifaUrbanaLocal
         ? TarifasTramosConfig.inactiva()
-        : tramosRaw;
+        : tramosRaw.fusionadoConDefaultsNacional(forzarActivo: tramosRaw.activo);
     double precioBase;
     Map<String, dynamic> desgloseNucleo;
     bool esLargaDistancia = false;
@@ -478,6 +563,7 @@ class TarifaServiceUnificado {
     String claveVehiculoCotizacion = 'Carro';
     double baseVehiculoCot = 50;
     double porKmVehiculoCot = 22;
+    double minimoVehiculoCot = 150;
 
     // ===== TURISMO =====
     if (tipoServicio == 'turismo') {
@@ -523,7 +609,7 @@ class TarifaServiceUnificado {
       baseVehiculoCot = base;
       porKmVehiculoCot = porKm;
 
-      final nucleoRes = TarifasTramosCalculo.calcular(
+      final nucleoRes = TarifasTramosCalculo.calcularConAntifalloInterurbano(
         distanciaKm: distanciaKm,
         baseRd: base,
         porKmLocal: porKm,
@@ -532,13 +618,20 @@ class TarifaServiceUnificado {
         claveVehiculo: vehiculoParaConfig,
       );
       desgloseNucleo = nucleoRes.desglose;
-      esLargaDistancia = desgloseNucleo['esLargaDistancia'] == true;
+      esLargaDistancia = _esLargaParaCotizacion(
+        distanciaKm: distanciaKm,
+        tramos: tramos,
+        desgloseNucleo: desgloseNucleo,
+      );
+      desgloseNucleo['esLargaDistancia'] = esLargaDistancia;
       promoSoloLocal = tramos.promoAplicaSoloTramoLocal;
 
       var nucleoTrayecto = nucleoRes.nucleoRd;
       final urbanoTurismo = _nucleoUrbanoConTrafico(
         directions: directionsCotizacion,
         esLargaDistancia: esLargaDistancia,
+        distanciaKm: distanciaKm,
+        tramosKm: tramos.tramosKm,
         baseRd: base,
         porKmLocal: porKm,
         minimoLocalRd: minimo,
@@ -578,8 +671,9 @@ class TarifaServiceUnificado {
       claveVehiculoCotizacion = 'motor';
       baseVehiculoCot = base;
       porKmVehiculoCot = porKm;
+      minimoVehiculoCot = minimo;
 
-      final nucleoRes = TarifasTramosCalculo.calcular(
+      final nucleoRes = TarifasTramosCalculo.calcularConAntifalloInterurbano(
         distanciaKm: distanciaKm,
         baseRd: base,
         porKmLocal: porKm,
@@ -588,12 +682,19 @@ class TarifaServiceUnificado {
         claveVehiculo: 'motor',
       );
       desgloseNucleo = nucleoRes.desglose;
-      esLargaDistancia = desgloseNucleo['esLargaDistancia'] == true;
+      esLargaDistancia = _esLargaParaCotizacion(
+        distanciaKm: distanciaKm,
+        tramos: tramos,
+        desgloseNucleo: desgloseNucleo,
+      );
+      desgloseNucleo['esLargaDistancia'] = esLargaDistancia;
       promoSoloLocal = tramos.promoAplicaSoloTramoLocal;
       precioBase = nucleoRes.nucleoRd;
       final urbanoMotor = _nucleoUrbanoConTrafico(
         directions: directionsCotizacion,
         esLargaDistancia: esLargaDistancia,
+        distanciaKm: distanciaKm,
+        tramosKm: tramos.tramosKm,
         baseRd: base,
         porKmLocal: porKm,
         minimoLocalRd: minimo,
@@ -630,8 +731,9 @@ class TarifaServiceUnificado {
           claveNorm.isNotEmpty ? claveNorm : tipoVehiculo;
       baseVehiculoCot = base;
       porKmVehiculoCot = porKm;
+      minimoVehiculoCot = minimo;
 
-      final nucleoRes = TarifasTramosCalculo.calcular(
+      final nucleoRes = TarifasTramosCalculo.calcularConAntifalloInterurbano(
         distanciaKm: distanciaKm,
         baseRd: base,
         porKmLocal: porKm,
@@ -640,12 +742,19 @@ class TarifaServiceUnificado {
         claveVehiculo: claveVehiculoCotizacion,
       );
       desgloseNucleo = nucleoRes.desglose;
-      esLargaDistancia = desgloseNucleo['esLargaDistancia'] == true;
+      esLargaDistancia = _esLargaParaCotizacion(
+        distanciaKm: distanciaKm,
+        tramos: tramos,
+        desgloseNucleo: desgloseNucleo,
+      );
+      desgloseNucleo['esLargaDistancia'] = esLargaDistancia;
       promoSoloLocal = tramos.promoAplicaSoloTramoLocal;
       precioBase = nucleoRes.nucleoRd;
       final urbanoNormal = _nucleoUrbanoConTrafico(
         directions: directionsCotizacion,
         esLargaDistancia: esLargaDistancia,
+        distanciaKm: distanciaKm,
+        tramosKm: tramos.tramosKm,
         baseRd: base,
         porKmLocal: porKm,
         minimoLocalRd: minimo,
@@ -665,6 +774,10 @@ class TarifaServiceUnificado {
       throw ArgumentError('Tipo de servicio no válido: $tipoServicio');
     }
 
+    esLargaDistancia = esLargaDistancia ||
+        TarifasTramosConfig.esLargaDistanciaKm(distanciaKm, tramos.tramosKm);
+    desgloseNucleo['esLargaDistancia'] = esLargaDistancia;
+
     final double antesIdaVuelta = precioBase;
     if (idaVuelta && tipoServicio != 'turismo') {
       precioBase *= 1.8;
@@ -680,10 +793,11 @@ class TarifaServiceUnificado {
         tipoServicio == 'turismo' && !esLargaDistancia;
     final bool cotizacionRealCliente = aplicarRecargoCondiciones ||
         recargoTurismoUrbano;
-    final bool puedeDemandaUnificada = !esLargaDistancia &&
-        servicioConRecargoDinamico &&
+    await TarifasDinamicasConfigService.ensureStarted();
+    final bool puedeDemandaUnificada = servicioConRecargoDinamico &&
         cotizacionRealCliente &&
-        !forzarTarifaUrbanaLocal;
+        !forzarTarifaUrbanaLocal &&
+        TarifasDinamicasConfigService.demandaAutomaticaActiva;
     final bool tieneCoordsOrigen = latOrigenCotizacion != null &&
         lonOrigenCotizacion != null &&
         latOrigenCotizacion!.isFinite &&
@@ -736,6 +850,56 @@ class TarifaServiceUnificado {
         );
       }
 
+      final double? minimoUrbanoUmbral =
+          TarifasTramosCalculo.minimoDesdeUmbralUrbanoPara(
+        claveVehiculoCotizacion,
+      );
+      final double minimoDemandaPiso =
+          TarifasTramosCalculo.resolverMinimoAplicado(
+        km: distanciaKm,
+        minimoLocalRd: minimoVehiculoCot,
+        minimoLargaDistanciaRd: minimoVehiculoCot,
+        umbralLargaKm: double.infinity,
+        minimoDesdeUmbralUrbano: minimoUrbanoUmbral,
+      );
+
+      double? precioTopeCarroLarga;
+      if (tipoServicio == 'motor' &&
+          esLargaDistancia &&
+          tramos.activo &&
+          servicioConRecargoDinamico) {
+        final carroMin =
+            tarifaNormalVehiculo('Carro', tarifasGen)['minimo'] ?? 180;
+        final nucleoCarro = TarifasTramosCalculo.calcularConAntifalloInterurbano(
+          distanciaKm: distanciaKm,
+          baseRd: carroRef['base']!,
+          porKmLocal: carroRef['porKm']!,
+          minimoLocalRd: carroMin,
+          tramos: tramos,
+          claveVehiculo: 'Carro',
+        );
+        final demandaCarro = TarifaDemandaService.aplicar(
+          precioRd: nucleoCarro.nucleoRd,
+          distanciaKm: distanciaKm,
+          claveVehiculo: 'Carro',
+          recargoBase: recargoBase,
+          latOrigen: latOrigenCotizacion,
+          lonOrigen: lonOrigenCotizacion,
+          latDestino: latDestinoCotizacion,
+          lonDestino: lonDestinoCotizacion,
+          momentoRd: momentoCotizacion,
+          baseCarro: carroRef['base']!,
+          porKmCarro: carroRef['porKm']!,
+          baseVehiculo: carroRef['base']!,
+          porKmVehiculo: carroRef['porKm']!,
+          esLargaDistancia: true,
+          incluirFactorDistancia: !usoTarifaUrbanoTiempo,
+          urbanoTiempo: usoTarifaUrbanoTiempo,
+          minimoLocalRd: carroMin,
+        );
+        precioTopeCarroLarga = demandaCarro.precioRd;
+      }
+
       final demanda = TarifaDemandaService.aplicar(
         precioRd: precioBase,
         distanciaKm: distanciaKm,
@@ -754,6 +918,8 @@ class TarifaServiceUnificado {
         esLargaDistancia: esLargaDistancia,
         incluirFactorDistancia: !usoTarifaUrbanoTiempo,
         urbanoTiempo: usoTarifaUrbanoTiempo,
+        minimoLocalRd: minimoDemandaPiso,
+        precioReferenciaCarroLargaRd: precioTopeCarroLarga,
       );
 
       if (demanda.desglose['activo'] == true) {
@@ -775,6 +941,10 @@ class TarifaServiceUnificado {
         : _aplicarDescuento(precioBase, contadorViajes);
 
     final desglose = Map<String, dynamic>.from(desgloseNucleo)
+      ..['distanciaCotizadaKm'] =
+          double.parse(distanciaKm.toStringAsFixed(2))
+      ..['tramosActivoEnCalculo'] = tramos.activo
+      ..['modoNucleo'] = desgloseNucleo['modo']?.toString()
       ..['tipoServicio'] = tipoServicio
       ..['idaVuelta'] = idaVuelta
       ..['peajeRd'] = peaje > 0 ? double.parse(peaje.toStringAsFixed(2)) : 0.0
@@ -909,6 +1079,8 @@ class TarifaServiceUnificado {
   ({double precio, Map<String, dynamic> desglose}) _nucleoUrbanoConTrafico({
     required DirectionsResult? directions,
     required bool esLargaDistancia,
+    required double distanciaKm,
+    required List<double> tramosKm,
     required double baseRd,
     required double porKmLocal,
     required double minimoLocalRd,
@@ -916,7 +1088,14 @@ class TarifaServiceUnificado {
     required double precioKm,
     required Map<String, dynamic> desgloseKm,
   }) {
-    if (esLargaDistancia ||
+    final double kmTrayecto = distanciaKm.isFinite && distanciaKm > 0
+        ? distanciaKm
+        : ((desgloseKm['distanciaKm'] as num?)?.toDouble() ??
+            directions?.km ??
+            0);
+    final bool interurbano = esLargaDistancia ||
+        TarifasTramosConfig.esLargaDistanciaKm(kmTrayecto, tramosKm);
+    if (interurbano ||
         directions == null ||
         directions.km <= 0 ||
         directions.seconds <= 0) {
@@ -1071,7 +1250,7 @@ class TarifaServiceUnificado {
     final config =
         fallbackPorVehiculo[key] ?? fallbackPorVehiculo['carro']!;
 
-    final nucleoRes = TarifasTramosCalculo.calcular(
+    final nucleoRes = TarifasTramosCalculo.calcularConAntifalloInterurbano(
       distanciaKm: distanciaKm,
       baseRd: config['base']!,
       porKmLocal: config['km']!,

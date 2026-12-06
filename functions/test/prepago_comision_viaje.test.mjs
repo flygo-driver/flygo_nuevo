@@ -87,7 +87,7 @@ test("prepago parcial permitido: no bloquea aunque comisión > saldo", () => {
   );
 });
 
-test("turismo: aceptar sin prepago completo (cobro al finalizar viaje)", () => {
+test("turismo efectivo: exige prepago como taxi/motor", () => {
   const viaje = { tipoServicio: "turismo", metodoPago: "Efectivo", precio: 2000 };
   const bille = {
     primerViajeComisionGratisConsumido: true,
@@ -100,7 +100,7 @@ test("turismo: aceptar sin prepago completo (cobro al finalizar viaje)", () => {
       viajeData: viaje,
       globalComisionPct: 18,
     }),
-    false,
+    true,
   );
 });
 

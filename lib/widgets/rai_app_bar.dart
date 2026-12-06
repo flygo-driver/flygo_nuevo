@@ -22,6 +22,9 @@ class RaiAppBar extends StatelessWidget implements PreferredSizeWidget {
   /// P. ej. [TabBar] en la pantalla principal del taxista.
   final PreferredSizeWidget? bottom;
 
+  /// Solo debug (p. ej. recarga tarifas en Programar Viaje).
+  final VoidCallback? onTitleLongPress;
+
   const RaiAppBar({
     super.key,
     required this.title,
@@ -32,6 +35,7 @@ class RaiAppBar extends StatelessWidget implements PreferredSizeWidget {
     this.backWhenCanPop = false,
     this.showBackWhenCanPop = false,
     this.bottom,
+    this.onTitleLongPress,
   });
 
   /// Altura de barra superior que respeta letra grande del sistema.
@@ -71,7 +75,7 @@ class RaiAppBar extends StatelessWidget implements PreferredSizeWidget {
         titleWidget = const SizedBox.shrink();
       }
     } else {
-      titleWidget = Text(
+      final text = Text(
         title,
         maxLines: 2,
         overflow: TextOverflow.ellipsis,
@@ -81,6 +85,13 @@ class RaiAppBar extends StatelessWidget implements PreferredSizeWidget {
           fontWeight: FontWeight.bold,
         ),
       );
+      titleWidget = onTitleLongPress == null
+          ? text
+          : GestureDetector(
+              onLongPress: onTitleLongPress,
+              behavior: HitTestBehavior.opaque,
+              child: text,
+            );
     }
 
     Widget? resolvedLeading = leading;

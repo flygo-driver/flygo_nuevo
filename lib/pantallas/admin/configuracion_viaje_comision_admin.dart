@@ -154,7 +154,7 @@ class _ConfiguracionViajeComisionAdminState
                       child: Padding(
                         padding: const EdgeInsets.all(12),
                         child: Text(
-                          'Apertura sugerida: efectivo 10% · transferencia 15% · tarjeta 15%. '
+                          'Apertura sugerida: efectivo, transferencia y tarjeta 15%. '
                           'Podés cambiarlos cuando quieras; viajes ya cerrados conservan su comisión.',
                           style: TextStyle(
                             color: AdminUi.onCard(context),

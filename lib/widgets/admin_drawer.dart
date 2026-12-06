@@ -25,6 +25,7 @@ import 'package:flygo_nuevo/pantallas/admin/admin_corporativo_plantillas.dart';
 import 'package:flygo_nuevo/pantallas/admin/admin_choferes_corporativo.dart';
 import 'package:flygo_nuevo/pantallas/admin/admin_corporativo_mapa.dart';
 import 'package:flygo_nuevo/pantallas/admin/verificar_pagos.dart';
+import 'package:flygo_nuevo/pantallas/admin/admin_retiros_screen.dart';
 
 // ✅ NUEVO - Resumen de Comisiones
 import 'package:flygo_nuevo/pantallas/admin/resumen_comisiones_admin.dart';
@@ -38,6 +39,7 @@ import 'package:flygo_nuevo/pantallas/admin/admin_centro_operaciones.dart';
 import 'package:flygo_nuevo/pantallas/admin/admin_mensajes_operaciones.dart';
 import 'package:flygo_nuevo/pantallas/admin/admin_home.dart';
 import 'package:flygo_nuevo/pantallas/admin/panel_finanzas.dart';
+import 'package:flygo_nuevo/pantallas/admin/admin_fiscal_dgii_panel.dart';
 import 'package:flygo_nuevo/pantallas/admin/revision_documentos_admin.dart';
 import 'package:flygo_nuevo/pantallas/admin/admin_verificacion_identidad_cliente.dart';
 import 'package:flygo_nuevo/pantallas/admin/gestionar_usuarios_admin.dart';
@@ -47,6 +49,7 @@ import 'package:flygo_nuevo/pantallas/admin/admin_tarifas.dart';
 import 'package:flygo_nuevo/pantallas/admin/configuracion_viaje_comision_admin.dart';
 import 'package:flygo_nuevo/pantallas/admin/admin_comision_incentivos_taxista.dart';
 import 'package:flygo_nuevo/pantallas/admin/incidencias_admin.dart';
+import 'package:flygo_nuevo/pantallas/admin/admin_evidencias_screen.dart';
 import 'package:flygo_nuevo/widgets/rai_header_logo.dart';
 
 class AdminDrawer extends StatelessWidget {
@@ -265,12 +268,34 @@ class AdminDrawer extends StatelessWidget {
           onTap: () => _push(context, const VerificarPagos()),
         ),
         ListTile(
+          leading: Icon(Icons.payments_outlined,
+              color: isLight ? Colors.teal.shade800 : Colors.tealAccent),
+          title: Text('Retiros billetera v2',
+              style: titleStyle.copyWith(fontWeight: FontWeight.w500)),
+          subtitle: Text(
+            'Solicitudes pendientes de pago manual',
+            style: subtleStyle,
+          ),
+          onTap: () => _push(context, const AdminRetirosScreen()),
+        ),
+        ListTile(
           leading: Icon(Icons.account_balance_wallet_outlined,
               color: isLight ? Colors.teal.shade700 : Colors.tealAccent),
           title: Text('Finanzas en vivo',
               style: titleStyle.copyWith(fontWeight: FontWeight.w500)),
           subtitle: Text('Panel financiero agregado', style: subtleStyle),
           onTap: () => _push(context, const PanelFinanzasAdmin()),
+        ),
+        ListTile(
+          leading: Icon(Icons.receipt_long_outlined,
+              color: isLight ? Colors.indigo.shade700 : Colors.indigoAccent),
+          title: Text('Fiscal DGII / Pronosoft',
+              style: titleStyle.copyWith(fontWeight: FontWeight.w500)),
+          subtitle: Text(
+            'e-CF, errores, CSV 607 y notas E34',
+            style: subtleStyle,
+          ),
+          onTap: () => _push(context, const AdminFiscalDgiiPanel()),
         ),
         ListTile(
           leading: Icon(Icons.business_center_outlined,
@@ -358,7 +383,7 @@ class AdminDrawer extends StatelessWidget {
           leading: Icon(Icons.percent, color: iconNeutral),
           title: Text('Comisiones RAI (efectivo / transf. / tarjeta)',
               style: titleStyle.copyWith(fontWeight: FontWeight.w500)),
-          subtitle: Text('10% · 15% · 15% en Firestore', style: subtleStyle),
+          subtitle: Text('15% · 15% · 15% (ajustable)', style: subtleStyle),
           onTap: () =>
               _push(context, const ConfiguracionViajeComisionAdmin()),
         ),
@@ -420,6 +445,16 @@ class AdminDrawer extends StatelessWidget {
             style: subtleStyle,
           ),
           onTap: () => _push(context, const IncidenciasAdminPage()),
+        ),
+        ListTile(
+          leading: Icon(Icons.videocam_outlined, color: iconNeutral),
+          title: Text('Evidencias de seguridad',
+              style: titleStyle.copyWith(fontWeight: FontWeight.w500)),
+          subtitle: Text(
+            'Videos PIN — retención 30 días',
+            style: subtleStyle,
+          ),
+          onTap: () => _push(context, const AdminEvidenciasScreen()),
         ),
         ListTile(
           leading: Icon(Icons.history,

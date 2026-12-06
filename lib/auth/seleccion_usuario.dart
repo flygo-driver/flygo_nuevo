@@ -2,6 +2,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
+import 'package:flygo_nuevo/auth/problemas_entrada_page.dart';
 import 'package:flygo_nuevo/legal/terms_policy_screen.dart';
 import 'package:flygo_nuevo/app_flavor.dart';
 import 'package:flygo_nuevo/servicios/app_flavor_rol_guard.dart';
@@ -432,7 +433,22 @@ class _SeleccionUsuarioState extends State<SeleccionUsuario> {
                       googleSolo: googleSoloUi,
                       modoCorporativo: _esCorporativo,
                     ),
-                    const SizedBox(height: 20),
+                    const SizedBox(height: 12),
+                    Center(
+                      child: TextButton(
+                        onPressed: () {
+                          Navigator.of(context).push<void>(
+                            MaterialPageRoute<void>(
+                              builder: (_) => ProblemasEntradaPage(
+                                entradaRol: rol,
+                              ),
+                            ),
+                          );
+                        },
+                        child: const Text('¿Problemas para entrar?'),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
                     const _RaiLegalFooter(),
                     // Pie: no compite con Pasajero/Conductor (evitar confusión taxi → corp).
                     if (_mostrarLinkEmpresas) _linkEmpresas(),
@@ -463,10 +479,7 @@ class _RaiLegalFooterState extends State<_RaiLegalFooter> {
     final nav = Navigator.of(context);
     nav.push<void>(
       MaterialPageRoute<void>(
-        builder: (_) => TermsPolicyScreen(
-          requireAcceptance: true,
-          onAccepted: () => nav.pop(),
-        ),
+        builder: (_) => const TermsPolicyScreen(),
       ),
     );
   }

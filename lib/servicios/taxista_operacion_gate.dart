@@ -202,6 +202,9 @@ String taxistaMensajeClaimFallido(
     case 'vehiculo-turismo-no-compatible':
       return 'Tu vehículo aprobado no coincide con lo que pidió este viaje turístico. '
           'Revisa tu perfil de chofer turismo.';
+    case 'vehiculo-no-compatible':
+      return 'Este viaje pidió un tipo de vehículo distinto al de tu perfil. '
+          'Solo verás y podrás aceptar viajes de tu misma categoría (carro, jeepeta, minibús, etc.).';
     case 'no-puede-recibir-viajes':
       return 'Tu cuenta no está habilitada para recibir viajes. '
           'Si ya tienes documentos aprobados, contacta administración.';
@@ -264,6 +267,8 @@ String taxistaMensajeReservarSiguienteFallido(
       return poolModoConductor == TaxistaPoolModoConductor.motor
           ? 'Este viaje es de carro/taxi. Tu perfil es de motores.'
           : 'Este viaje es de motores. Tu perfil es vehículo.';
+    case 'vehiculo-no-compatible':
+      return 'Este viaje pidió un tipo de vehículo distinto al de tu perfil.';
     case 'callable-no-disponible':
       return 'No se pudo encolar (servidor). Actualiza la app o intenta en unos segundos.';
     default:

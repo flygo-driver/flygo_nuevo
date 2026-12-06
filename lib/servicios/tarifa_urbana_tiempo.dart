@@ -18,6 +18,9 @@ class TarifaUrbanaTiempoResult {
 abstract final class TarifaUrbanaTiempo {
   TarifaUrbanaTiempo._();
 
+  /// Parte baja del tiempo en ruta (el km ya cubre la distancia; estilo Uber).
+  static const double fraccionMinutosBase = 0.22;
+
   static double porMinutoParaVehiculo(String claveVehiculo, double ratio) {
     return TarifasDinamicasConfig.porMinutoDesdeRatio(
       ratio: ratio,
@@ -48,19 +51,28 @@ abstract final class TarifaUrbanaTiempo {
         minLibre > 0 ? (minTraf / minLibre) : 1.0;
 
     final double subtotalKm = baseRd + (km * porKmLocal);
-    final double porMin = porMinutoParaVehiculo(claveVehiculo, ratio);
-    final double subtotalTiempo = minTraf * porMin;
+    final double minExtra = (minTraf - minLibre).clamp(0.0, 120.0);
+    final double porMinExtra = porMinutoParaVehiculo(claveVehiculo, ratio);
+    final double porMinFluido = porMinutoParaVehiculo(claveVehiculo, 1.0);
+    // Km = precio principal; tiempo = fracción base + minutos EXTRA por tapón real.
+    final double subtotalTiempoBase = minLibre * porMinFluido * fraccionMinutosBase;
+    final double factorExtraFuerte = ratio >= TarifasDinamicasConfig.ratioTaponFuerte
+        ? 1.18
+        : 1.0;
+    final double subtotalTiempoExtra = minExtra * porMinExtra * factorExtraFuerte;
+    final double subtotalTiempo = subtotalTiempoBase + subtotalTiempoExtra;
 
     var nucleo = subtotalKm + subtotalTiempo;
     final double antesDescuento = nucleo;
 
     final bool traficoFluido = ratio.isFinite &&
         ratio > 0 &&
-        ratio < TarifasDinamicasConfig.ratioTraficoFluidoMax;
+        ratio < TarifasDinamicasConfig.ratioTraficoFluidoMax &&
+        minExtra <= 2;
     double descuentoPct = 0;
     if (traficoFluido) {
       descuentoPct = TarifasDinamicasConfig.descuentoTraficoFluidoPct;
-      nucleo *= 1.0 - (descuentoPct / 100.0);
+      nucleo = subtotalKm * (1.0 - descuentoPct / 100.0) + subtotalTiempo;
     }
 
     final minimoUrbano = minimoDesdeUmbralUrbanoRd ??
@@ -77,8 +89,7 @@ abstract final class TarifaUrbanaTiempo {
     final antesMinimo = nucleo;
     if (nucleo < minimoRd) nucleo = minimoRd;
 
-    final int minExtra =
-        (minTraf - minLibre).ceil().clamp(0, 999);
+    final int minExtraEntero = minExtra.ceil().clamp(0, 999);
 
     final String severidadTrafico = traficoFluido
         ? 'fluido'
@@ -98,12 +109,17 @@ abstract final class TarifaUrbanaTiempo {
         'baseRd': double.parse(baseRd.toStringAsFixed(2)),
         'porKm': porKmLocal,
         'subtotalKmRd': double.parse(subtotalKm.toStringAsFixed(2)),
-        'porMinutoTrafico': porMin,
+        'porMinutoTrafico': porMinExtra,
+        'porMinutoFluido': porMinFluido,
         'severidadTrafico': severidadTrafico,
         'minutosSinTrafico': minLibre.ceil(),
         'minutosConTrafico': minTraf.ceil(),
-        'minutosExtraTapon': minExtra,
+        'minutosExtraTapon': minExtraEntero,
         'ratioTrafico': double.parse(ratio.toStringAsFixed(3)),
+        'subtotalTiempoBaseRd':
+            double.parse(subtotalTiempoBase.toStringAsFixed(2)),
+        'subtotalTiempoExtraRd':
+            double.parse(subtotalTiempoExtra.toStringAsFixed(2)),
         'subtotalTiempoRd': double.parse(subtotalTiempo.toStringAsFixed(2)),
         'traficoFluido': traficoFluido,
         'descuentoTraficoFluidoPct':

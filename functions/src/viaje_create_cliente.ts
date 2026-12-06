@@ -5,6 +5,7 @@
 import { FieldValue, GeoPoint, Timestamp, getFirestore } from "firebase-admin/firestore";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 import { aplicarPromoNegocioAliadoEnTrip } from "./negocio_aliado_promo.js";
+import { ensurePinAbordajeClienteEnUsuario } from "./cliente_pin_seguridad.js";
 
 const db = () => getFirestore();
 
@@ -163,6 +164,7 @@ function ventanaPublicacionYAceptacionOk(vd: AnyMap): boolean {
   const acceptMs = tsToMs(vd.acceptAfter);
   const publishMs = tsToMs(vd.publishAt);
   if (acceptMs != null && now < acceptMs) return false;
+  if (vd.programado === true && publishMs == null) return false;
   if (publishMs != null && now < publishMs) return false;
   return true;
 }
@@ -265,6 +267,9 @@ function round6(n: number): number {
   return Math.round(n * 1e6) / 1e6;
 }
 
+/** Paradas intermedias máx. multiparada pool (alineado con Flutter). */
+export const MAX_WAYPOINTS_MULTIPARADA_POOL = 6;
+
 function sanitizeWaypointsServer(raw: unknown[]): AnyMap[] {
   const parsed: AnyMap[] = [];
   for (const item of raw) {
@@ -352,7 +357,12 @@ function assertTripCoordsAndPrecio(trip: AnyMap): void {
   }
 }
 
-function sanitizeTrip(raw: AnyMap, viajeId: string, uid: string): AnyMap {
+function sanitizeTrip(
+  raw: AnyMap,
+  viajeId: string,
+  uid: string,
+  pinCliente: string,
+): AnyMap {
   const uidCliente = trimOrEmpty(raw.uidCliente) || trimOrEmpty(raw.clienteId);
   if (uidCliente !== uid) {
     throw new HttpsError("permission-denied", "Solo podés crear viajes para tu cuenta.");
@@ -407,6 +417,12 @@ function sanitizeTrip(raw: AnyMap, viajeId: string, uid: string): AnyMap {
   const wpsRaw = out.waypoints;
   if (wpsRaw != null && Array.isArray(wpsRaw)) {
     const sanitized = sanitizeWaypointsServer(wpsRaw as unknown[]);
+    if (sanitized.length > MAX_WAYPOINTS_MULTIPARADA_POOL) {
+      throw new HttpsError(
+        "invalid-argument",
+        `Máximo ${MAX_WAYPOINTS_MULTIPARADA_POOL} paradas intermedias en multiparada.`,
+      );
+    }
     if (sanitized.length > 0) {
       out.waypoints = sanitized;
       const extras = (out.extras ?? {}) as AnyMap;
@@ -435,11 +451,48 @@ function sanitizeTrip(raw: AnyMap, viajeId: string, uid: string): AnyMap {
 
   const pin = onlyDigits(out.codigoVerificacion);
   if (pin.length !== 6) {
-    out.codigoVerificacion = String(100000 + Math.floor(Math.random() * 900000));
+    out.codigoVerificacion = pinCliente;
     out.codigoVerificado = false;
   }
 
   return out;
+}
+
+async function buscarViajeOperativoClienteQueBloquea(
+  uid: string,
+  nuevoEsAhora: boolean,
+  excluirViajeId?: string,
+): Promise<string | null> {
+  const excluir = trimOrEmpty(excluirViajeId);
+  const userSnap = await db().collection("usuarios").doc(uid).get();
+  const vid = trimOrEmpty(userSnap.data()?.viajeActivoId);
+  if (vid && vid !== excluir) {
+    const vSnap = await db().collection("viajes").doc(vid).get();
+    if (vSnap.exists) {
+      const vd = (vSnap.data() ?? {}) as AnyMap;
+      if (clienteViajeExistenteBloqueaNuevoPedido(vd, uid, nuevoEsAhora)) {
+        return vid;
+      }
+    }
+  }
+  for (const campo of ["uidCliente", "clienteId"] as const) {
+    const snap = await db()
+      .collection("viajes")
+      .where(campo, "==", uid)
+      .where("completado", "==", false)
+      .limit(12)
+      .get();
+    for (const doc of snap.docs) {
+      if (doc.id === excluir) continue;
+      const vd = (doc.data() ?? {}) as AnyMap;
+      const st = trimOrEmpty(vd.estado).toLowerCase();
+      if (vd.completado === true || esTerminal(st)) continue;
+      if (clienteViajeExistenteBloqueaNuevoPedido(vd, uid, nuevoEsAhora)) {
+        return doc.id;
+      }
+    }
+  }
+  return null;
 }
 
 export const crearViajePendienteCliente = onCall(async (request) => {
@@ -456,8 +509,6 @@ export const crearViajePendienteCliente = onCall(async (request) => {
       throw new HttpsError("invalid-argument", "Faltan datos del viaje.");
     }
 
-    const trip = sanitizeTrip(tripRaw as AnyMap, viajeId, uid);
-    const nuevoEsAhora = trip.esAhora === true;
     const viajeRef = db().collection("viajes").doc(viajeId);
     const userRef = db().collection("usuarios").doc(uid);
 
@@ -465,6 +516,19 @@ export const crearViajePendienteCliente = onCall(async (request) => {
     const userDataPre = (userSnapPre.data() ?? {}) as AnyMap;
     assertClienteAptoParaCrearViaje(userDataPre);
     await assertClienteSinBloqueoTarjetaPendiente(uid, userDataPre);
+
+    const pinCliente = await ensurePinAbordajeClienteEnUsuario(uid, userDataPre);
+    const trip = sanitizeTrip(tripRaw as AnyMap, viajeId, uid, pinCliente);
+    const nuevoEsAhora = trip.esAhora === true;
+
+    const viajeBloqueante = await buscarViajeOperativoClienteQueBloquea(
+      uid,
+      nuevoEsAhora,
+      viajeId,
+    );
+    if (viajeBloqueante) {
+      throw new HttpsError("failed-precondition", MSG_YA_ACTIVO);
+    }
 
     await db().runTransaction(async (tx) => {
       const userSnap = await tx.get(userRef);

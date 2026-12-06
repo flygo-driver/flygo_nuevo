@@ -19,14 +19,15 @@ abstract final class RecargoCondicionesService {
   static int get _picoTardeInicioMin => TarifasDinamicasConfig.picoTardeInicioMin;
   static int get _picoTardeFinMin => TarifasDinamicasConfig.picoTardeFinMin;
 
-  static const double pctHoraPicoDefault = TarifasDinamicasConfig.pctHoraPicoAditivo;
-  static const double pctLluviaDefault = TarifasDinamicasConfig.pctLluviaAditivo;
+  static double get pctHoraPicoDefault =>
+      TarifasDinamicasConfig.pctHoraPicoAditivo;
+  static double get pctLluviaDefault => TarifasDinamicasConfig.pctLluviaAditivo;
 
   /// Recargo tapón progresivo según ratio Google (duration_in_traffic / duration).
-  static const double pctMaximoTotal = TarifasDinamicasConfig.pctMaximoAditivo;
+  static double get pctMaximoTotal => TarifasDinamicasConfig.pctMaximoAditivo;
 
   /// Ratio mínimo para considerar tapón (10% más lento que libre).
-  static const double ratioTaponMinimo = TarifasDinamicasConfig.ratioTaponMinimo;
+  static double get ratioTaponMinimo => TarifasDinamicasConfig.ratioTaponMinimo;
 
   /// % tapón según severidad del tráfico en vivo (Google Directions).
   static double pctTaponDesdeRatio(double ratio) {
@@ -101,8 +102,12 @@ abstract final class RecargoCondicionesService {
       final precip = (current['precipitation'] as num?)?.toDouble() ?? 0.0;
       final rain = (current['rain'] as num?)?.toDouble() ?? 0.0;
       final code = (current['weather_code'] as num?)?.toInt();
-      final lluvia =
-          precip > 0.05 || rain > 0.05 || esCodigoLluvia(code);
+      final bool codigoLluviaActivo = esCodigoLluvia(code);
+      final double umbral = TarifasDinamicasConfig.precipitacionLluviaMm;
+      final lluvia = precip >= umbral ||
+          rain >= umbral ||
+          (codigoLluviaActivo &&
+              (precip >= umbral * 0.5 || rain >= umbral * 0.5));
       return (lluvia: lluvia, precipitacionMm: precip > rain ? precip : rain);
     } catch (e) {
       if (kDebugMode) debugPrint('RecargoCondiciones lluvia: $e');

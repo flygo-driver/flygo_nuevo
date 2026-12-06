@@ -31,6 +31,7 @@ abstract final class PoolTimbreSessionGuard {
 
   static void activarSesionConductor() {
     _conductorSesionActiva = true;
+    NotificationService.I.reanudarTimbrePoolTrasSesionConductor();
     unawaited(PushService.refreshForegroundPresentationOptions());
   }
 

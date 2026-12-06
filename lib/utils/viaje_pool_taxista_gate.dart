@@ -2,7 +2,9 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flygo_nuevo/servicios/asignacion_turismo_repo.dart';
 import 'package:flygo_nuevo/servicios/corporativo_taxista_service.dart';
 import 'package:flygo_nuevo/utils/calculos/estados.dart';
+import 'package:flygo_nuevo/modelo/tarifas_tramos_config.dart';
 import 'package:flygo_nuevo/utils/trip_publish_windows.dart';
+import 'package:flygo_nuevo/utils/vehiculo_solicitado_pool.dart';
 
 /// Modo del pool principal (AHORA / PROGRAMADOS) según registro del conductor.
 abstract final class TaxistaPoolModoConductor {
@@ -57,6 +59,17 @@ class ViajePoolTaxistaGate {
       return 'Solo viajes de motores. Te avisamos cuando llegue uno.';
     }
     return 'Taxi, programados y multiparada. Te avisamos al instante.';
+  }
+
+  /// Subtítulo pool vehículos: solo viajes del mismo tipo que el registro (Carro, Jeepeta, …).
+  static String notaFiltroTipoVehiculoConductor(String tipoVehiculoNorm) {
+    final t = tipoVehiculoNorm.trim();
+    if (t.isEmpty || t == TaxistaPoolModoConductor.motor) return '';
+    final legible = VehiculoSolicitadoPool.etiquetaLegible(
+      TarifasTramosConfig.normalizarClaveVehiculo(t),
+    );
+    if (legible.isEmpty) return '';
+    return 'Tu perfil: $legible. Solo ves viajes que pidieron ese tipo de vehículo.';
   }
 
   static DateTime fechaHoraDeViaje(Map<String, dynamic> data) {
@@ -115,6 +128,7 @@ class ViajePoolTaxistaGate {
     if (rawPublishAt is Timestamp) publishAt = rawPublishAt.toDate();
     if (rawPublishAt is DateTime) publishAt = rawPublishAt;
     if (rawPublishAt is String) publishAt = DateTime.tryParse(rawPublishAt);
+    if (data['programado'] == true && publishAt == null) return false;
     if (publishAt != null && now.isBefore(publishAt)) return false;
     return true;
   }
@@ -141,6 +155,20 @@ class ViajePoolTaxistaGate {
     final String st =
         EstadosViaje.normalizar((data['estado'] ?? '').toString());
     if (data['completado'] == true || EstadosViaje.esTerminal(st)) {
+      return false;
+    }
+    if (data['rechazado'] == true) return false;
+    if (data['activo'] == false && !esReservaProgramadaLejana(data)) {
+      return false;
+    }
+    final String canceladoPor =
+        (data['canceladoPor'] ?? '').toString().trim().toLowerCase();
+    if (canceladoPor.isNotEmpty &&
+        (canceladoPor == 'cliente' ||
+            canceladoPor == 'taxista' ||
+            canceladoPor == 'taxista_forzado' ||
+            canceladoPor == 'sistema_inconsistencia') &&
+        !EstadosViaje.activos.contains(st)) {
       return false;
     }
     if (esReservaProgramadaLejana(data)) {
@@ -192,6 +220,7 @@ class ViajePoolTaxistaGate {
     Map<String, dynamic> data,
     String myUid, {
     String poolModoConductor = TaxistaPoolModoConductor.vehiculo,
+    String? tipoVehiculoConductor,
   }) {
     final String bolaPid =
         (data['bolaPuebloId'] ?? data['bolaId'] ?? '').toString().trim();
@@ -226,6 +255,13 @@ class ViajePoolTaxistaGate {
 
     if (!viajeCoincideModoConductor(data, poolModoConductor)) return false;
 
+    if (!VehiculoSolicitadoPool.conductorPuedeTomarPorVehiculo(
+      viajeData: data,
+      tipoVehiculoConductor: tipoVehiculoConductor,
+    )) {
+      return false;
+    }
+
     return ventanaPublicacionYAceptacionOk(data);
   }
 
@@ -243,6 +279,7 @@ class ViajePoolTaxistaGate {
     Map<String, dynamic> data,
     String myUid, {
     String poolModoConductor = TaxistaPoolModoConductor.vehiculo,
+    String? tipoVehiculoConductor,
   }) {
     final String bolaPid =
         (data['bolaPuebloId'] ?? data['bolaId'] ?? '').toString().trim();
@@ -270,6 +307,12 @@ class ViajePoolTaxistaGate {
     if (!estadoPermiteClaimPool(estadoRaw, estadoNorm)) return false;
     if (reservaAjenaVigenteBloquea(data, myUid)) return false;
     if (!viajeCoincideModoConductor(data, poolModoConductor)) return false;
+    if (!VehiculoSolicitadoPool.conductorPuedeTomarPorVehiculo(
+      viajeData: data,
+      tipoVehiculoConductor: tipoVehiculoConductor,
+    )) {
+      return false;
+    }
     return ventanaPublicacionYAceptacionOk(data);
   }
 
@@ -309,10 +352,15 @@ class ViajePoolTaxistaGate {
   /// Claim pool: turismo_pool (chofer turismo) o coincidencia motor/vehículo normal.
   static bool conductorPuedeClaimViajeEnPool(
     Map<String, dynamic> data,
-    String poolModoConductor,
-  ) {
+    String poolModoConductor, {
+    String? tipoVehiculoConductor,
+  }) {
     if (esTurismoPoolTomable(data)) return true;
-    return viajeCoincideModoConductor(data, poolModoConductor);
+    if (!viajeCoincideModoConductor(data, poolModoConductor)) return false;
+    return VehiculoSolicitadoPool.conductorPuedeTomarPorVehiculo(
+      viajeData: data,
+      tipoVehiculoConductor: tipoVehiculoConductor,
+    );
   }
 
   /// Viaje espejo Bola Ahorro. Negociación → tablero; operación → ViajeEnCurso*.

@@ -3,6 +3,30 @@ import 'package:flygo_nuevo/pantallas/comun/factura_viaje.dart';
 import 'package:flygo_nuevo/utils/metodo_pago_viaje.dart';
 
 void main() {
+  group('MetodoPagoViaje.efectivoCobroConfirmadoPorConductor', () {
+    test('taxista confirmó aunque metodoPago siga en tarjeta (transición)', () {
+      expect(
+        MetodoPagoViaje.efectivoCobroConfirmadoPorConductor(<String, dynamic>{
+          'metodoPago': 'Tarjeta',
+          'metodoPagoAnterior': 'Tarjeta',
+          'pagoEfectivoConfirmadoPorTaxista': true,
+        }),
+        isTrue,
+      );
+    });
+
+    test('estado pagado con cambio tarjeta→efectivo', () {
+      expect(
+        MetodoPagoViaje.efectivoCobroConfirmadoPorConductor(<String, dynamic>{
+          'metodoPago': 'Efectivo',
+          'metodoPagoAnterior': 'tarjeta',
+          'estadoPago': 'pagado',
+        }),
+        isTrue,
+      );
+    });
+  });
+
   group('MetodoPagoViaje.cobroClienteBloqueaApp', () {
     test('efectivo no bloquea aunque cobroClientePendiente quede en true', () {
       expect(

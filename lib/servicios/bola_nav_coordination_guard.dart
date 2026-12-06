@@ -12,12 +12,15 @@ abstract final class BolaNavCoordinationGuard {
   static String _id(String bolaId) => bolaId.trim();
 
   /// Una sola navegación a viaje en curso por bola en la ventana (espejo listo).
-  static bool tryClaimOperativoNav(String bolaId) {
+  /// [force]: tap explícito del usuario (home «Ahorra — abrir») — no bloquear.
+  static bool tryClaimOperativoNav(String bolaId, {bool force = false}) {
     final String id = _id(bolaId);
     if (id.isEmpty) return false;
     final int now = DateTime.now().millisecondsSinceEpoch;
-    final int? hasta = _operativoNavHastaMs[id];
-    if (hasta != null && now < hasta) return false;
+    if (!force) {
+      final int? hasta = _operativoNavHastaMs[id];
+      if (hasta != null && now < hasta) return false;
+    }
     _operativoNavHastaMs[id] =
         now + _ventanaOperativoNav.inMilliseconds;
     return true;

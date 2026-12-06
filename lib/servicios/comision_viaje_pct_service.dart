@@ -11,7 +11,7 @@ class ComisionConfigMetodos {
   final double tarjeta;
 
   const ComisionConfigMetodos({
-    this.efectivo = 10,
+    this.efectivo = 15,
     this.transferencia = 15,
     this.tarjeta = 15,
   });
@@ -24,7 +24,7 @@ class ComisionConfigMetodos {
     }
 
     return ComisionConfigMetodos(
-      efectivo: read('porcentaje', 10),
+      efectivo: read('porcentaje', 15),
       transferencia: read('porcentajeTransferencia', 15),
       tarjeta: read('porcentajeTarjeta', 15),
     );

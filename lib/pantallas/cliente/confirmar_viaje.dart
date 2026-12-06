@@ -1,8 +1,15 @@
 // lib/pantallas/cliente/confirmar_viaje.dart
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 
+import 'package:flygo_nuevo/servicios/active_trip_service.dart';
+import 'package:flygo_nuevo/servicios/cliente_entrada_viaje_curso_coordinator.dart';
 import 'package:flygo_nuevo/servicios/viajes_repo.dart';
+import 'package:flygo_nuevo/widgets/cliente/cliente_rnc_credito_fiscal_field.dart';
+import 'package:flygo_nuevo/servicios/cliente_entrada_viaje_curso_coordinator.dart';
 import 'package:flygo_nuevo/servicios/navigation_service.dart';
 import 'package:flygo_nuevo/utils/formatos_moneda.dart';
 import 'package:flygo_nuevo/servicios/roles_service.dart';
@@ -49,6 +56,7 @@ class _ConfirmarViajePageState extends State<ConfirmarViajePage> {
   late String _tipoVehiculo;
   late bool _idaYVuelta;
   bool _cargando = false;
+  final TextEditingController _rncCreditoFiscalCtrl = TextEditingController();
 
   @override
   void initState() {
@@ -57,6 +65,32 @@ class _ConfirmarViajePageState extends State<ConfirmarViajePage> {
     _metodoPago = widget.metodoPagoInicial;
     _tipoVehiculo = widget.tipoVehiculoInicial;
     _idaYVuelta = widget.idaYVueltaInicial;
+    unawaited(_precargarRncCreditoFiscalPerfil());
+  }
+
+  @override
+  void dispose() {
+    _rncCreditoFiscalCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _precargarRncCreditoFiscalPerfil() async {
+    final String? uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null || uid.isEmpty) return;
+    try {
+      final DocumentSnapshot<Map<String, dynamic>> snap = await FirebaseFirestore
+          .instance
+          .collection('usuarios')
+          .doc(uid)
+          .get();
+      final String? rnc = ClienteRncCreditoFiscalField.paraCrearViajeSinBloquear(
+        (snap.data()?['rnc'] ?? '').toString(),
+      );
+      if (rnc == null || !mounted) return;
+      if (_rncCreditoFiscalCtrl.text.trim().isEmpty) {
+        _rncCreditoFiscalCtrl.text = rnc;
+      }
+    } catch (_) {}
   }
 
   bool _validLatLon(double lat, double lon) =>
@@ -141,9 +175,15 @@ class _ConfirmarViajePageState extends State<ConfirmarViajePage> {
       return;
     }
 
+    final String? rncFiscalParaViaje =
+        ClienteRncCreditoFiscalField.paraCrearViajeSinBloquear(
+      _rncCreditoFiscalCtrl.text,
+    );
+
     setState(() => _cargando = true);
     final ({NavigatorState? tab, NavigatorState? raiz}) nav =
         NavigationService.capturarNavigadoresFormulario(context);
+    ActiveTripService.marcarClienteCreandoViaje();
     try {
       // 1) Asegura doc de usuario con rol por defecto cliente (si no existe)
       await RolesService.ensureUserDoc(u.uid, defaultRol: Roles.cliente);
@@ -166,6 +206,18 @@ class _ConfirmarViajePageState extends State<ConfirmarViajePage> {
 
       // 3) Fecha en UTC para guardar (consistente con ProgramarViaje)
       final DateTime fechaUtc = _fechaHora.toUtc();
+      final DateTime nowUtc = DateTime.now().toUtc();
+      final bool viajeOverlayInmediato =
+          TripPublishWindows.clienteDebeAbrirOverlayTrasConfirmar(
+        pickupUtc: fechaUtc,
+        nowUtc: nowUtc,
+        tabAhora: false,
+      );
+      final bool viajeInmediato =
+          TripPublishWindows.esProgramadoRecogidaCasiInmediata(
+        fechaUtc,
+        nowUtc,
+      );
 
       // 4) Crear viaje pendiente
       final id = await ViajesRepo.crearViajePendiente(
@@ -181,18 +233,27 @@ class _ConfirmarViajePageState extends State<ConfirmarViajePage> {
         metodoPago: _metodoPago,
         tipoVehiculo: _tipoVehiculo,
         idaYVuelta: _idaYVuelta,
+        forzarEsAhora: viajeOverlayInmediato ? true : null,
+        publishAt: viajeOverlayInmediato
+            ? nowUtc
+            : ViajesRepo.poolOpensAtForScheduledPickup(fechaUtc, nowUtc),
+        acceptAfter: viajeOverlayInmediato
+            ? nowUtc
+            : ViajesRepo.poolOpensAtForScheduledPickup(fechaUtc, nowUtc),
+        rncFiscal: rncFiscalParaViaje,
       );
 
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('✅ Viaje confirmado: ${id.substring(0, 6)}…')),
       );
-      await NavigationService.navegarTrasCrearViajeCliente(
+      await ClienteEntradaViajeCursoCoordinator.completarTrasCrearViaje(
         viajeId: id,
         fechaHoraPickup: fechaUtc,
+        viajeOverlayInmediato: viajeOverlayInmediato,
+        viajeInmediato: viajeInmediato,
         preNav: nav.tab,
         preNavRaiz: nav.raiz,
-        abrirEnCursoAlConfirmar: true,
       );
     } on FirebaseException catch (e) {
       if (!mounted) return;
@@ -210,6 +271,7 @@ class _ConfirmarViajePageState extends State<ConfirmarViajePage> {
         SnackBar(content: Text('❌ Error al confirmar: $e')),
       );
     } finally {
+      ActiveTripService.desmarcarClienteCreandoViaje();
       if (mounted) setState(() => _cargando = false);
     }
   }
@@ -421,6 +483,21 @@ class _ConfirmarViajePageState extends State<ConfirmarViajePage> {
                     activeThumbColor: Colors.greenAccent,
                   ),
                 ],
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 12),
+
+          Card(
+            color: const Color(0xFF121212),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: ClienteRncCreditoFiscalField(
+                controller: _rncCreditoFiscalCtrl,
+                fondoOscuro: true,
               ),
             ),
           ),

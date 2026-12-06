@@ -70,7 +70,7 @@ class _PlacesSearchFieldState extends State<PlacesSearchField> {
   void _onChanged() {
     if (!_focus.hasFocus) return;
     _deb?.cancel();
-    _deb = Timer(const Duration(milliseconds: 110), () async {
+    _deb = Timer(const Duration(milliseconds: 300), () async {
       final q = _ctrl.text.trim();
       if (q.isEmpty) {
         if (mounted) setState(() => _items = const []);

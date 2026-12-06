@@ -1,12 +1,19 @@
-// Enruta al shell del cliente: espera turismo (sin chofer) vs viaje en curso.
+// Enruta al shell del cliente: espera turismo o viaje en curso.
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flygo_nuevo/pantallas/cliente/espera_asignacion_turismo.dart';
 import 'package:flygo_nuevo/pantallas/cliente/viaje_en_curso_cliente.dart';
 import 'package:flygo_nuevo/servicios/active_trip_service.dart';
 import 'package:flygo_nuevo/servicios/asignacion_turismo_repo.dart';
 import 'package:flygo_nuevo/utils/viaje_pool_taxista_gate.dart';
+/// Rama del shell cliente según el documento del viaje activo.
+enum ClienteShellViajeActivoDestino {
+  ocultarReservaLejana,
+  esperaTurismo,
+  enCurso,
+}
 
 /// Decide qué pantalla mostrar cuando [ClienteShell] detecta `viajeActivoId`.
 class ClientePantallaViajeActivo extends StatelessWidget {
@@ -16,6 +23,57 @@ class ClientePantallaViajeActivo extends StatelessWidget {
 
   static bool debeMostrarEsperaTurismo(Map<String, dynamic> data) {
     return AsignacionTurismoRepo.viajeTurismoEsperandoChofer(data);
+  }
+
+  @visibleForTesting
+  static ClienteShellViajeActivoDestino destinoShellParaViajeData(
+    Map<String, dynamic> data,
+  ) {
+    if (ViajePoolTaxistaGate.esReservaProgramadaLejana(data)) {
+      return ClienteShellViajeActivoDestino.ocultarReservaLejana;
+    }
+    if (debeMostrarEsperaTurismo(data)) {
+      return ClienteShellViajeActivoDestino.esperaTurismo;
+    }
+    return ClienteShellViajeActivoDestino.enCurso;
+  }
+
+  /// Misma selección que el [StreamBuilder] del shell (`liteForTests` evita Firebase en tests).
+  @visibleForTesting
+  static Widget shellChildForViajeDoc({
+    required String viajeId,
+    required Map<String, dynamic> data,
+    Key? viajeEnCursoKey,
+    bool liteForTests = false,
+  }) {
+    switch (destinoShellParaViajeData(data)) {
+      case ClienteShellViajeActivoDestino.ocultarReservaLejana:
+        return const SizedBox(
+          key: Key('cliente_shell_ocultar_reserva_lejana'),
+        );
+      case ClienteShellViajeActivoDestino.esperaTurismo:
+        if (liteForTests) {
+          return SizedBox(
+            key:
+                viajeEnCursoKey ?? ValueKey<String>('espera_turismo_$viajeId'),
+          );
+        }
+        return EsperaAsignacionTurismo(
+          key: viajeEnCursoKey ?? ValueKey<String>('espera_turismo_$viajeId'),
+          viajeId: viajeId,
+          delegarTransicionEnCursoAlRouter: true,
+        );
+      case ClienteShellViajeActivoDestino.enCurso:
+        if (liteForTests) {
+          return SizedBox(
+            key: viajeEnCursoKey ?? ValueKey<String>('viaje_curso_$viajeId'),
+          );
+        }
+        return ViajeEnCursoCliente(
+          key: viajeEnCursoKey ?? ValueKey<String>('viaje_curso_$viajeId'),
+          delegarEsperaTurismoAlRouter: true,
+        );
+    }
   }
 
   @override
@@ -62,31 +120,19 @@ class ClientePantallaViajeActivo extends StatelessWidget {
               );
             }
             final Map<String, dynamic> data = viajeSnap.data!.data()!;
-            if (ViajePoolTaxistaGate.esReservaProgramadaLejana(data)) {
+            if (destinoShellParaViajeData(data) ==
+                ClienteShellViajeActivoDestino.ocultarReservaLejana) {
               WidgetsBinding.instance.addPostFrameCallback((_) {
                 ActiveTripService.liberarReservaProgramadaLejanaEnHome(
                   viajeId: viajeId,
                 );
                 ActiveTripService.notificarRebuildShell();
               });
-              return const SizedBox.shrink();
             }
-            final bool esperaTurismo = debeMostrarEsperaTurismo(data);
-            return AnimatedSwitcher(
-              duration: const Duration(milliseconds: 280),
-              switchInCurve: Curves.easeOutCubic,
-              switchOutCurve: Curves.easeInCubic,
-              child: esperaTurismo
-                  ? EsperaAsignacionTurismo(
-                      key: ValueKey<String>('espera_turismo_$viajeId'),
-                      viajeId: viajeId,
-                      delegarTransicionEnCursoAlRouter: true,
-                    )
-                  : ViajeEnCursoCliente(
-                      key: viajeEnCursoKey ??
-                          ValueKey<String>('viaje_curso_$viajeId'),
-                      delegarEsperaTurismoAlRouter: true,
-                    ),
+            return shellChildForViajeDoc(
+              viajeId: viajeId,
+              data: data,
+              viajeEnCursoKey: viajeEnCursoKey,
             );
           },
         );

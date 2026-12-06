@@ -243,4 +243,16 @@ class AuthService {
 
   Future<void> sendResetPassword(String email) =>
       _auth.sendPasswordResetEmail(email: email.trim());
+
+  /// Envía reset sin propagar `user-not-found` al UI.
+  Future<void> sendResetPasswordSinEnumerar(String email) async {
+    try {
+      await sendResetPassword(email);
+    } on FirebaseAuthException catch (e) {
+      if (e.code == 'user-not-found' || e.code == 'invalid-email') {
+        return;
+      }
+      rethrow;
+    }
+  }
 }

@@ -299,11 +299,8 @@ class _PostViajeClienteFlowState extends State<PostViajeClienteFlow> {
         try {
           await _marcarReciboEfectivoVisto(v.id, uid);
         } catch (e) {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('No se pudo guardar el recibo: $e')),
-            );
-          }
+          // El comprobante ya se mostró en [FacturaViaje]; no alarmar al usuario.
+          debugPrint('[PostViajeCliente] marca recibo visto (no fatal): $e');
         }
       }());
     }

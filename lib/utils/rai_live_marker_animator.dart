@@ -2,14 +2,15 @@ import 'package:flutter/animation.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 
-import 'package:flygo_nuevo/widgets/rai_map_vehicle_icons.dart';
-
-/// Interpola posiciones de marcadores entre pings GPS para movimiento fluido.
+/// Interpola posición y bearing entre pings GPS (movimiento tipo Uber en mapa).
+///
+/// No sustituye [BitmapDescriptor] de golpe: el host debe [setState] en [onTick]
+/// y leer [position] / [bearing] al reconstruir [Marker]s.
 class RaiLiveMarkerAnimator {
   RaiLiveMarkerAnimator({
     required TickerProvider vsync,
     required void Function() onTick,
-    this.duration = const Duration(milliseconds: 900),
+    this.duration = const Duration(milliseconds: 1200),
   }) : _onTick = onTick {
     _ticker = vsync.createTicker(_onFrame);
   }
@@ -147,7 +148,10 @@ class RaiLiveMarkerAnimator {
     while (diff < -180) {
       diff += 360;
     }
-    return RaiMapVehicleIcons.rotationTaxiCliente(a + diff * t);
+    double deg = a + diff * t;
+    deg %= 360;
+    if (deg < 0) deg += 360;
+    return deg;
   }
 }
 

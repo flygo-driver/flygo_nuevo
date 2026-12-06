@@ -15,14 +15,70 @@ class TarifaNucleoResult {
 
 /// Cálculo puro de tramos — no toca Firestore ni promos.
 abstract final class TarifasTramosCalculo {
+  /// Si hay bandas activas, interurbano no debe quedar en modo lineal.
+  static TarifaNucleoResult calcularConAntifalloInterurbano({
+    required double distanciaKm,
+    required double baseRd,
+    required double porKmLocal,
+    required double minimoLocalRd,
+    required TarifasTramosConfig tramos,
+    required String claveVehiculo,
+    double? minimoDesdeUmbralUrbanoRd,
+    double umbralMinimoUrbanoKm = kmUmbralMinimoUrbano,
+  }) {
+    final listo = tramos.fusionadoConDefaultsNacional();
+    var res = calcular(
+      distanciaKm: distanciaKm,
+      baseRd: baseRd,
+      porKmLocal: porKmLocal,
+      minimoLocalRd: minimoLocalRd,
+      tramos: listo,
+      claveVehiculo: claveVehiculo,
+      minimoDesdeUmbralUrbanoRd: minimoDesdeUmbralUrbanoRd,
+      umbralMinimoUrbanoKm: umbralMinimoUrbanoKm,
+    );
+    final debiaTramos = listo.debeCalcularConTramos(
+      distanciaKm: distanciaKm,
+      claveVehiculo: claveVehiculo,
+      porKmLocal: porKmLocal,
+    );
+    final interurbano = TarifasTramosConfig.esLargaDistanciaKm(
+      distanciaKm,
+      listo.tramosKm,
+    );
+    if ((debiaTramos || (listo.activo && interurbano)) &&
+        res.desglose['modo'] != 'tramos') {
+      final forzado = listo.fusionadoConDefaultsNacional(forzarActivo: true);
+      final segundo = calcular(
+        distanciaKm: distanciaKm,
+        baseRd: baseRd,
+        porKmLocal: porKmLocal,
+        minimoLocalRd: minimoLocalRd,
+        tramos: forzado,
+        claveVehiculo: claveVehiculo,
+        minimoDesdeUmbralUrbanoRd: minimoDesdeUmbralUrbanoRd,
+        umbralMinimoUrbanoKm: umbralMinimoUrbanoKm,
+      );
+      final desglose = Map<String, dynamic>.from(segundo.desglose);
+      desglose['nucleoOrigen'] = 'tramos_antifallo';
+      res = TarifaNucleoResult(
+        nucleoRd: segundo.nucleoRd,
+        desglose: desglose,
+        usoTramos: segundo.usoTramos,
+      );
+    }
+    return res;
+  }
   /// A partir de esta distancia (km) aplica el mínimo urbano alto (Carro: RD$200).
   static const double kmUmbralMinimoUrbano = 2.0;
 
   static const double minimoCarroDesde2Km = 200.0;
+  static const double minimoJeepetaDesde2Km = 230.0;
 
   static double? minimoDesdeUmbralUrbanoPara(String claveVehiculo) {
     final k = TarifasTramosConfig.normalizarClaveVehiculo(claveVehiculo);
     if (k == 'Carro') return minimoCarroDesde2Km;
+    if (k == 'Jeepeta') return minimoJeepetaDesde2Km;
     return null;
   }
 
@@ -55,7 +111,12 @@ abstract final class TarifasTramosCalculo {
     final minimoUrbano = minimoDesdeUmbralUrbanoRd ??
         minimoDesdeUmbralUrbanoPara(claveVehiculo);
 
-    if (!tramos.activo || km <= 0) {
+    final usarTramos = tramos.debeCalcularConTramos(
+      distanciaKm: km,
+      claveVehiculo: claveVehiculo,
+      porKmLocal: porKmLocal,
+    );
+    if (!usarTramos || km <= 0) {
       final minimoRd = resolverMinimoAplicado(
         km: km,
         minimoLocalRd: minimoLocalRd,
@@ -70,23 +131,28 @@ abstract final class TarifasTramosCalculo {
         porKm: porKmLocal,
         minimoRd: minimoRd,
         modo: 'lineal',
+        esLargaDistancia: TarifasTramosConfig.esLargaDistanciaKm(
+          km,
+          tramos.tramosKm,
+        ),
+        tramosKm: tramos.tramosKm,
       );
     }
 
     final expectedBands = tramos.tramosKm.length + 1;
     final claveNorm = TarifasTramosConfig.normalizarClaveVehiculo(claveVehiculo);
-    var rates = tramos.ratesFor(claveNorm, porKmLocal: porKmLocal) ??
+    final rawRates = tramos.ratesFor(claveNorm, porKmLocal: porKmLocal) ??
         tramos.ratesFor(claveVehiculo, porKmLocal: porKmLocal) ??
         TarifasTramosConfig.defaultRatesFor(
           porKmLocal: porKmLocal,
           tramos: tramos.tramosKm,
         );
-    if (rates.length != expectedBands) {
-      rates = TarifasTramosConfig.defaultRatesFor(
-        porKmLocal: porKmLocal,
-        tramos: tramos.tramosKm,
-      );
-    }
+    var rates = TarifasTramosConfig.normalizarRatesParaBandas(
+      rates: rawRates,
+      expectedBands: expectedBands,
+      porKmLocal: porKmLocal,
+      tramosKm: tramos.tramosKm,
+    );
 
     final lineas = <Map<String, dynamic>>[];
     var kmRestante = km;
@@ -120,13 +186,34 @@ abstract final class TarifasTramosCalculo {
       if (upper.isFinite && cursor >= upper - 1e-9) cursor = upper;
     }
 
+    if (kmRestante > 1e-9) {
+      final porKmFinal = rates.last;
+      final importe = kmRestante * porKmFinal;
+      subtotalKm += importe;
+      lineas.add(<String, dynamic>{
+        'indice': rates.length - 1,
+        'etiquetaTramo':
+            '${tramos.tramosKm.isNotEmpty ? tramos.tramosKm.last.toStringAsFixed(0) : '250'}+ km (cola)',
+        'desdeKm': double.parse(cursor.toStringAsFixed(2)),
+        'hastaKm': double.parse((cursor + kmRestante).toStringAsFixed(2)),
+        'km': double.parse(kmRestante.toStringAsFixed(2)),
+        'porKm': porKmFinal,
+        'importeRd': double.parse(importe.toStringAsFixed(2)),
+        'tramoCola': true,
+      });
+      kmRestante = 0;
+    }
+
     var nucleo = baseRd + subtotalKm;
-    final bool esLarga = km > tramos.tramosKm.first;
+    final double umbralMinimoLarga = tramos.tramosKm.length >= 2
+        ? tramos.tramosKm[1]
+        : tramos.tramosKm.first;
+    final bool esLarga = km > umbralMinimoLarga;
     final minimoAplicado = resolverMinimoAplicado(
       km: km,
       minimoLocalRd: minimoLocalRd,
       minimoLargaDistanciaRd: tramos.minimoLargaDistanciaRd,
-      umbralLargaKm: tramos.tramosKm.first,
+      umbralLargaKm: umbralMinimoLarga,
       minimoDesdeUmbralUrbano: minimoUrbano,
       umbralMinimoUrbanoKm: umbralMinimoUrbanoKm,
     );
@@ -159,6 +246,8 @@ abstract final class TarifasTramosCalculo {
     required double porKm,
     required double minimoRd,
     required String modo,
+    required bool esLargaDistancia,
+    required List<double> tramosKm,
   }) {
     var nucleo = baseRd + (km * porKm);
     final antes = nucleo;
@@ -174,7 +263,8 @@ abstract final class TarifasTramosCalculo {
         'subtotalKmRd': double.parse((km * porKm).toStringAsFixed(2)),
         'minimoAplicadoRd': double.parse(minimoRd.toStringAsFixed(2)),
         'minimoForzado': nucleo > antes + 1e-6,
-        'esLargaDistancia': false,
+        'esLargaDistancia': esLargaDistancia,
+        'tramosKm': tramosKm,
         'nucleoRd': double.parse(nucleo.toStringAsFixed(2)),
       },
     );

@@ -138,7 +138,7 @@ class _ClienteMetodosPagoSheet extends StatelessWidget {
                   title: 'Tarjeta',
                   subtitle: tarjetaCobroActivo
                       ? 'Pago seguro con AZUL en el viaje'
-                      : 'En desarrollo — usa efectivo o transferencia',
+                      : PagoTarjetaClienteGate.subtituloOpcionInactiva,
                   accent: const Color(0xFFB388FF),
                   accentDeep: const Color(0xFF4A148C),
                   badge: tarjetaCobroActivo ? 'AZUL' : null,

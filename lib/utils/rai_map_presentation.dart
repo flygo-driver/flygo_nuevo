@@ -13,6 +13,17 @@ abstract final class RaiMapPresentation {
   static const double followZoomDriver = 17.0;
   static const double followZoomBooking = 15.5;
 
+  /// Vista navegación 3D (conductor en vivo — calles y desplazamiento visibles).
+  static const double followTiltNavigationPickup = 58;
+  static const double followTiltNavigationTrip = 56;
+  static const double followZoomNavigationPickup = 19.1;
+  static const double followZoomNavigationTrip = 19.4;
+  /// Metros «adelante» del vehículo para centrar la cámara.
+  static const double followLookaheadPickupM = 45;
+  static const double followLookaheadTripM = 55;
+  /// Recule la mira para que el auto quede en la parte baja del mapa.
+  static const double followScreenBiasBehindM = 18;
+
   static const Color routeCore = Color(0xFF0A0A0A);
   static const Color routeGlow = Color(0x66000000);
   static const Color routeNeon = Color(0xFF00E676);
@@ -40,6 +51,68 @@ abstract final class RaiMapPresentation {
       southwest: LatLng(minLat, minLng),
       northeast: LatLng(maxLat, maxLng),
     );
+  }
+
+  /// Desplaza [from] metros hacia [bearingDegrees] (cámara «detrás» del vehículo).
+  static LatLng advanceAlongBearing(
+    LatLng from,
+    double bearingDegrees,
+    double distanceMeters,
+  ) {
+    if (distanceMeters <= 0) return from;
+    const double r = 6378137.0;
+    final double brng = bearingDegrees * math.pi / 180;
+    final double lat1 = from.latitude * math.pi / 180;
+    final double lon1 = from.longitude * math.pi / 180;
+    final double ad = distanceMeters / r;
+    final double lat2 = math.asin(
+      math.sin(lat1) * math.cos(ad) +
+          math.cos(lat1) * math.sin(ad) * math.cos(brng),
+    );
+    final double lon2 = lon1 +
+        math.atan2(
+          math.sin(brng) * math.sin(ad) * math.cos(lat1),
+          math.cos(ad) - math.sin(lat1) * math.sin(lat2),
+        );
+    return LatLng(lat2 * 180 / math.pi, lon2 * 180 / math.pi);
+  }
+
+  /// Objetivo de cámara para seguir el vehículo (inclinación + calle adelante).
+  static LatLng cameraTargetNavigation({
+    required LatLng vehicle,
+    required double bearingDegrees,
+    required bool haciaDestino,
+  }) {
+    final double ahead = haciaDestino
+        ? followLookaheadTripM
+        : followLookaheadPickupM;
+    final LatLng forward = advanceAlongBearing(vehicle, bearingDegrees, ahead);
+    return advanceAlongBearing(
+      forward,
+      bearingDegrees + 180,
+      followScreenBiasBehindM,
+    );
+  }
+
+  static Future<void> animateNavigationFollow(
+    GoogleMapController controller, {
+    required LatLng target,
+    required double bearing,
+    double tilt = followTiltNavigationPickup,
+    double zoom = followZoomNavigationPickup,
+  }) async {
+    try {
+      await controller.animateCamera(
+        CameraUpdate.newCameraPosition(
+          CameraPosition(
+            target: target,
+            zoom: zoom,
+            bearing: bearing,
+            tilt: tilt,
+          ),
+        ),
+      );
+    } catch (_) {}
   }
 
   static Future<void> fitBounds(

@@ -23,6 +23,10 @@ import {
   elegibleLiquidacionSemanalCache,
   metodoPagoNormalizadoDesde,
 } from "./liquidacion_semanal_viaje.js";
+import {
+  cobroPermiteCambioMetodoPostCierre,
+  viajeCerradoParaCobro,
+} from "./viaje_metodo_pago.js";
 import { precioCentsViaje } from "./conciliacion.js";
 import { buildAzulPaymentLaunchUrl } from "./azul_payment_page.js";
 import {
@@ -105,6 +109,7 @@ function metodoEsTarjeta(metodoPago: unknown): boolean {
 /** Alineado con EstadosViaje.normalizar (Flutter). */
 function normalizeEstadoViajeDoc(raw: unknown): string {
   const s = String(raw ?? "").trim().toLowerCase().replace(/\s+/g, "_");
+  if (s === "asignado") return "aceptado";
   if (s === "encurso" || s === "en_curso" || s === "en_curzo") return "en_curso";
   if (
     s === "a_bordo" ||
@@ -128,8 +133,13 @@ function normalizeEstadoViajeDoc(raw: unknown): string {
   return s;
 }
 
-function estadoPermiteCambioTarjetaAEfectivo(estadoNorm: string, completado: boolean): boolean {
+function estadoPermiteCambioTarjetaAEfectivo(
+  estadoNorm: string,
+  completado: boolean,
+  aceptado = false,
+): boolean {
   if (completado || estadoNorm === "completado") return true;
+  if (aceptado) return true;
   return (
     estadoNorm === "aceptado" ||
     estadoNorm === "en_camino_pickup" ||
@@ -137,6 +147,14 @@ function estadoPermiteCambioTarjetaAEfectivo(estadoNorm: string, completado: boo
     estadoNorm === "en_curso"
   );
 }
+
+function metodoYaEfectivo(v: AnyMap): boolean {
+  const m = String(v.metodoPagoNormalizado ?? v.metodoPago ?? "")
+    .trim()
+    .toLowerCase();
+  return m === "efectivo" || m.includes("efectivo");
+}
+
 
 function viajeTarjetaSinCobrar(d: AnyMap): boolean {
   const ep = String(d.estadoPago ?? "").trim().toLowerCase();
@@ -496,9 +514,14 @@ export const azulWebhook = onRequest({ secrets: azulRuntimeSecrets }, async (req
     return;
   }
   const financeCfg = await getFinanceConfig();
+  const { isPoolPagoTarjetaAzulHabilitado } = await import(
+    "./giras_agencia/agencia_comision_config.js"
+  );
+  const poolTarjetaGiraOn = await isPoolPagoTarjetaAzulHabilitado();
   if (
     !financeCfg.pagosConTarjetaAzulHabilitados &&
-    !financeCfg.recargaPrepagoAzulHabilitados
+    !financeCfg.recargaPrepagoAzulHabilitados &&
+    !poolTarjetaGiraOn
   ) {
     res.status(200).json({ ok: true, omitido: true });
     return;
@@ -549,6 +572,41 @@ export const azulWebhook = onRequest({ secrets: azulRuntimeSecrets }, async (req
 
   const pago = await buscarPagoAzulPorOrderId(azulOrderId);
   if (!pago) {
+    const { tryProcesarAzulWebhookGiraPool } = await import(
+      "./giras_agencia/azul_pool_webhook.js"
+    );
+    const gira = await tryProcesarAzulWebhookGiraPool({
+      azulOrderId,
+      estadoNuevo,
+      body,
+      eventId,
+    });
+    if (gira.handled) {
+      await registrarEventoWebhookAzul({
+        eventId,
+        azulOrderId,
+        estado: estadoNuevo,
+        motivo: gira.motivo,
+        applied: gira.processed,
+        body,
+        pagoAzulId: gira.pagoAzulId,
+        viajeId: `${gira.poolId}/${gira.reservaId}`,
+      });
+      logger.info("[azulWebhook] pool_reserva", {
+        azulOrderId,
+        eventId,
+        estado: estadoNuevo,
+        processed: gira.processed,
+      });
+      res.status(200).json({
+        ok: true,
+        processed: gira.processed,
+        dominio: "pool_reserva",
+        estado: estadoNuevo,
+        azulOrderId,
+      });
+      return;
+    }
     await registrarEventoWebhookAzul({
       eventId,
       azulOrderId,
@@ -811,110 +869,156 @@ export const azulSimularCapturaStub = onCall({ secrets: azulRuntimeSecrets }, as
  * El conductor ve el monto a cobrar en mano; AZUL tardío no pisa el cambio.
  */
 export const cambiarTarjetaAEfectivoViaje = onCall(async (request) => {
-  if (!request.auth?.uid) throw new HttpsError("unauthenticated", "No autenticado");
-  const uid = request.auth.uid;
-  const viajeId =
-    typeof request.data?.viajeId === "string" ? request.data.viajeId.trim() : "";
-  if (!viajeId) throw new HttpsError("invalid-argument", "Falta viajeId");
+  try {
+    if (!request.auth?.uid) throw new HttpsError("unauthenticated", "No autenticado");
+    const uid = request.auth.uid;
+    const viajeId =
+      typeof request.data?.viajeId === "string" ? request.data.viajeId.trim() : "";
+    if (!viajeId) throw new HttpsError("invalid-argument", "Falta viajeId");
 
-  const viajeRef = db().collection("viajes").doc(viajeId);
-  const viaje = await assertClienteDuenoViaje(uid, viajeId);
+    const viajeRef = db().collection("viajes").doc(viajeId);
+    const viaje = await assertClienteDuenoViaje(uid, viajeId);
 
-  if (!metodoEsTarjeta(viaje.metodoPago)) {
-    throw new HttpsError("failed-precondition", "El viaje no está en método Tarjeta");
-  }
-  if (!viajeTarjetaSinCobrar(viaje)) {
-    throw new HttpsError("failed-precondition", "La tarjeta ya fue cobrada por AZUL");
-  }
-
-  const completado = viaje.completado === true;
-  const estadoNorm = normalizeEstadoViajeDoc(viaje.estado);
-  if (estadoNorm === "cancelado") {
-    throw new HttpsError("failed-precondition", "El viaje está cancelado");
-  }
-  if (!estadoPermiteCambioTarjetaAEfectivo(estadoNorm, completado)) {
-    throw new HttpsError(
-      "failed-precondition",
-      "Solo podés cambiar a efectivo con el viaje activo o en la factura pendiente.",
-    );
-  }
-
-  const uidTaxista = String(viaje.uidTaxista ?? viaje.taxistaId ?? "").trim();
-  if (!uidTaxista && !completado) {
-    throw new HttpsError("failed-precondition", "Aún no hay conductor asignado");
-  }
-
-  const pagoAzulId = String(viaje.pagoAzulId ?? `azul_${viajeId}`).trim();
-  const pagoRef = db().collection("pagos_azul").doc(pagoAzulId);
-  const now = FieldValue.serverTimestamp();
-
-  await db().runTransaction(async (tx) => {
-    const vSnap = await tx.get(viajeRef);
-    if (!vSnap.exists) throw new HttpsError("not-found", "Viaje no encontrado");
-    const v = (vSnap.data() ?? {}) as AnyMap;
-
-    const uidCliente = String(v.uidCliente ?? v.clienteId ?? "").trim();
-    if (uidCliente !== uid) {
-      throw new HttpsError("permission-denied", "No autorizado para este viaje");
+    if (metodoYaEfectivo(viaje)) {
+      return { ok: true, viajeId, metodoPago: "Efectivo", sinCambios: true };
     }
-    if (!metodoEsTarjeta(v.metodoPago) || !viajeTarjetaSinCobrar(v)) {
-      throw new HttpsError("failed-precondition", "El pago con tarjeta ya no está pendiente");
+    if (!metodoEsTarjeta(viaje.metodoPago)) {
+      throw new HttpsError("failed-precondition", "El viaje no está en método Tarjeta");
+    }
+    if (!viajeTarjetaSinCobrar(viaje)) {
+      throw new HttpsError("failed-precondition", "La tarjeta ya fue cobrada por AZUL");
     }
 
-    const montoDeuda =
-      typeof v.cobroClienteMontoRd === "number" && Number.isFinite(v.cobroClienteMontoRd)
-        ? Number(v.cobroClienteMontoRd)
-        : precioCentsViaje(v) / 100;
-
-    const patchViaje: AnyMap = {
-      metodoPago: "Efectivo",
-      metodoPagoNormalizado: "efectivo",
-      metodoPagoAnterior: "tarjeta",
-      tarjetaCambioEfectivoEn: now,
-      metodoPagoUpdatedBy: uid,
-      metodoPagoUpdatedAt: now,
-      cobroClientePendiente: false,
-      cobroClienteEstado: "regularizado",
-      "payment.provider": "cash",
-      "payment.status": "cash_collected",
-      "payment.supersededByEfectivo": true,
-      "payment.supersededAt": now,
-      "payment.updatedAt": now,
-      updatedAt: now,
-      actualizadoEn: now,
-    };
-    tx.update(viajeRef, patchViaje);
-
-    if (uidCliente && v.cobroClientePendiente === true) {
-      tx.set(
-        db().collection("usuarios").doc(uidCliente),
-        {
-          tieneCobroViajePendiente: false,
-          deudaViajesClienteRd: FieldValue.increment(-montoDeuda),
-          updatedAt: now,
-        },
-        { merge: true },
+    const estadoNorm = normalizeEstadoViajeDoc(viaje.estado);
+    if (estadoNorm === "cancelado") {
+      throw new HttpsError("failed-precondition", "El viaje está cancelado");
+    }
+    const completado = viajeCerradoParaCobro(viaje);
+    const puedeCambiarEfectivo =
+      estadoPermiteCambioTarjetaAEfectivo(
+        estadoNorm,
+        viaje.completado === true,
+        viaje.aceptado === true,
+      ) || cobroPermiteCambioMetodoPostCierre(viaje);
+    if (!puedeCambiarEfectivo) {
+      throw new HttpsError(
+        "failed-precondition",
+        "Solo podés cambiar a efectivo con el viaje activo o desde la factura si el cobro sigue pendiente.",
       );
     }
 
-    const pSnap = await tx.get(pagoRef);
-    if (pSnap.exists) {
-      tx.update(pagoRef, {
-        estado: "failed",
-        supersededByEfectivo: true,
-        supersededAt: now,
-        lastError: "Cliente cambió a pago en efectivo",
+    const uidTaxista = String(viaje.uidTaxista ?? viaje.taxistaId ?? "").trim();
+    if (!uidTaxista && !completado) {
+      throw new HttpsError("failed-precondition", "Aún no hay conductor asignado");
+    }
+
+    const pagoAzulId = String(viaje.pagoAzulId ?? `azul_${viajeId}`).trim();
+    const pagoRef = db().collection("pagos_azul").doc(pagoAzulId);
+    const now = FieldValue.serverTimestamp();
+
+    await db().runTransaction(async (tx) => {
+      const vSnap = await tx.get(viajeRef);
+      if (!vSnap.exists) {
+        throw new Error("TX_NOT_FOUND");
+      }
+      const v = (vSnap.data() ?? {}) as AnyMap;
+
+      const uidCliente = String(v.uidCliente ?? v.clienteId ?? "").trim();
+      if (uidCliente !== uid) {
+        throw new Error("TX_PERMISSION");
+      }
+      if (metodoYaEfectivo(v)) {
+        return;
+      }
+      if (!metodoEsTarjeta(v.metodoPago) || !viajeTarjetaSinCobrar(v)) {
+        throw new Error("TX_PRECONDITION_TARJETA");
+      }
+
+      const montoDeuda =
+        typeof v.cobroClienteMontoRd === "number" && Number.isFinite(v.cobroClienteMontoRd)
+          ? Number(v.cobroClienteMontoRd)
+          : precioCentsViaje(v) / 100;
+
+      const pSnap = await tx.get(pagoRef);
+      const userRef =
+        uidCliente && v.cobroClientePendiente === true
+          ? db().collection("usuarios").doc(uidCliente)
+          : null;
+      const uSnap = userRef ? await tx.get(userRef) : null;
+
+      const patchViaje: AnyMap = {
+        metodoPago: "Efectivo",
+        metodoPagoNormalizado: "efectivo",
+        metodoPagoAnterior: "tarjeta",
+        estadoPago: "pendiente",
+        tarjetaCambioEfectivoEn: now,
+        metodoPagoUpdatedBy: uid,
+        metodoPagoUpdatedAt: now,
+        cobroClientePendiente: false,
+        cobroClienteEstado: "regularizado",
+        "payment.provider": "cash",
+        "payment.status": "superseded",
+        "payment.supersededByEfectivo": true,
+        "payment.supersededAt": now,
+        "payment.updatedAt": now,
+        updatedAt: now,
+        actualizadoEn: now,
+      };
+
+      if (pSnap.exists) {
+        tx.update(pagoRef, {
+          estado: "failed",
+          supersededByEfectivo: true,
+          supersededAt: now,
+          lastError: "Cliente cambió a pago en efectivo",
+          updatedAt: now,
+        });
+      }
+      tx.update(viajeRef, patchViaje);
+
+      if (userRef && uSnap) {
+        const u = (uSnap.data() ?? {}) as AnyMap;
+        const deudaActual =
+          typeof u.deudaViajesClienteRd === "number" && Number.isFinite(u.deudaViajesClienteRd)
+            ? Number(u.deudaViajesClienteRd)
+            : 0;
+        const nuevaDeuda = Math.max(0, deudaActual - montoDeuda);
+        tx.set(
+          userRef,
+          {
+            tieneCobroViajePendiente: false,
+            deudaViajesClienteRd: nuevaDeuda,
+            updatedAt: now,
+          },
+          { merge: true },
+        );
+      }
+      patchBolaMetodoPagoEnTx(tx, v, {
+        metodoPago: "efectivo",
+        metodoPagoUpdatedBy: uid,
+        metodoPagoUpdatedAt: now,
         updatedAt: now,
       });
-    }
-    patchBolaMetodoPagoEnTx(tx, v, {
-      metodoPago: "efectivo",
-      metodoPagoUpdatedBy: uid,
-      metodoPagoUpdatedAt: now,
-      updatedAt: now,
     });
-  });
 
-  logger.info("[cambiarTarjetaAEfectivoViaje] ok", { viajeId, uid });
-  return { ok: true, viajeId, metodoPago: "Efectivo" };
+    logger.info("[cambiarTarjetaAEfectivoViaje] ok", { viajeId, uid });
+    return { ok: true, viajeId, metodoPago: "Efectivo" };
+  } catch (e) {
+    if (e instanceof HttpsError) throw e;
+    const msg = e instanceof Error ? e.message : String(e);
+    logger.error("[cambiarTarjetaAEfectivoViaje] error", { msg, e });
+    if (msg === "TX_NOT_FOUND") {
+      throw new HttpsError("not-found", "Viaje no encontrado");
+    }
+    if (msg === "TX_PERMISSION") {
+      throw new HttpsError("permission-denied", "No autorizado para este viaje");
+    }
+    if (msg === "TX_PRECONDITION_TARJETA") {
+      throw new HttpsError("failed-precondition", "El pago con tarjeta ya no está pendiente");
+    }
+    throw new HttpsError(
+      "internal",
+      "No se pudo cambiar a efectivo. Probá de nuevo o contactá soporte.",
+    );
+  }
 });

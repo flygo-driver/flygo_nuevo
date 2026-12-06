@@ -462,6 +462,7 @@ class GoogleAuthService {
           'documentosCompletos': false,
           'puedeRecibirViajes': false,
           'registroTaxistaCompleto': false,
+          'conductorTipoServicioPendiente': true,
           'fechaRegistro': nowTs,
           'actualizadoEn': nowTs,
           'updatedAt': nowTs,

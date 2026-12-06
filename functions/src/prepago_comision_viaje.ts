@@ -133,7 +133,6 @@ export function prepagoInsuficienteParaViajeEfectivo(args: {
   if (args.permitirViajeConPrepagoParcial === true) return false;
   const tipo = String(args.viajeData.tipoServicio ?? "").trim().toLowerCase();
   // Turismo: viaje primero; comisión al cerrar (faltante → comisionPendiente).
-  if (tipo === "turismo") return false;
   if (!viajeAplicaComisionPrepago(args.viajeData)) return false;
 
   const bData = args.billeData ?? {};

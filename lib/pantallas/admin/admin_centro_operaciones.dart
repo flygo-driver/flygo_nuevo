@@ -22,6 +22,7 @@ import 'aprobar_choferes_turismo.dart';
 import 'gestionar_usuarios_admin.dart';
 import 'revision_documentos_admin.dart';
 import 'taxistas_turismo_admin.dart';
+import 'admin_incidencias_pago_viajes.dart';
 import 'verificar_pagos.dart';
 import 'admin_clientes_deuda_viajes.dart';
 
@@ -122,6 +123,10 @@ class AdminCentroOperaciones extends StatelessWidget {
           const SizedBox(height: 10),
           _ColaClientesDeudaViajeCard(
             onTap: () => _push(context, const AdminClientesDeudaViajes()),
+          ),
+          const SizedBox(height: 10),
+          _ColaIncidenciasPagoViajeCard(
+            onTap: () => _push(context, const AdminIncidenciasPagoViajes()),
           ),
           const SizedBox(height: 24),
           Text(
@@ -550,6 +555,39 @@ class _ColaClientesDeudaViajeCard extends StatelessWidget {
           detalle: n == 0
               ? 'Sin clientes bloqueados por cobro'
               : 'Ver comprobante y regularizar cobro',
+          onTap: onTap,
+        );
+      },
+    );
+  }
+}
+
+class _ColaIncidenciasPagoViajeCard extends StatelessWidget {
+  final VoidCallback onTap;
+  const _ColaIncidenciasPagoViajeCard({required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: FirebaseFirestore.instance
+          .collection('viajes')
+          .where('incidenciaPago', isEqualTo: true)
+          .limit(100)
+          .snapshots(),
+      builder: (context, snap) {
+        final docs = snap.data?.docs ?? [];
+        final n = docs
+            .where((d) => d.data()['incidenciaResuelta'] != true)
+            .length;
+        return _ColaCard(
+          icon: Icons.warning_amber_rounded,
+          color: Colors.redAccent,
+          titulo: 'Incidencias de pago',
+          subtitulo: 'Taxista reportó «cliente no pagó»',
+          count: n,
+          detalle: n == 0
+              ? 'Sin incidencias pendientes'
+              : 'Revisar cobro efectivo / transferencia',
           onTap: onTap,
         );
       },

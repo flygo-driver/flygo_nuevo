@@ -39,6 +39,9 @@ class FinanceConfigService {
   /// Giras RAI-P: auto-verificar reserva cuando extracto banco ref+monto exacto (CF).
   static bool poolRecaudoAutoVerificarConciliacion = false;
 
+  /// Giras B2B2C: wallet `agencias/{uid}` + comisión por asiento (default off en prod).
+  static bool girasAgenciaPagosV2 = false;
+
   static StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _sub;
   static bool _started = false;
 
@@ -83,6 +86,7 @@ class FinanceConfigService {
         _boolOr(data['poolRecaudoCentralHabilitado'], false);
     poolRecaudoAutoVerificarConciliacion =
         _boolOr(data['poolRecaudoAutoVerificarConciliacion'], false);
+    girasAgenciaPagosV2 = _boolOr(data['girasAgenciaPagosV2'], false);
   }
 
   static bool _boolOr(dynamic raw, bool defaultValue) {

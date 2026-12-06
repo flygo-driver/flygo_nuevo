@@ -15,6 +15,7 @@ import 'package:flygo_nuevo/pantallas/taxista/detalle_viaje.dart';
 import 'package:flygo_nuevo/servicios/asignacion_turismo_repo.dart';
 import 'package:flygo_nuevo/servicios/distancia_service.dart';
 import 'package:flygo_nuevo/servicios/notification_service.dart';
+import 'package:flygo_nuevo/widgets/shell_tab_nav.dart';
 import 'package:flygo_nuevo/servicios/active_trip_service.dart';
 import 'package:flygo_nuevo/servicios/roles_service.dart';
 import 'package:flygo_nuevo/servicios/taxista_pool_timbre_dedupe.dart';
@@ -169,6 +170,8 @@ class _PoolTurismoTaxistaState extends State<PoolTurismoTaxista>
     WidgetsBinding.instance.addObserver(this);
     _tabPool = TabController(length: 2, vsync: this);
     _tabPool.addListener(_onPoolTabChanged);
+    ShellTabController.taxistaPoolSembrarSinTimbreTick
+        .addListener(_onSembrarPoolSinTimbreTrasFinalizar);
     FirebaseAuth.instance.currentUser?.getIdToken(true);
     _checkExistingActiveTrip();
     Future.microtask(() async {
@@ -184,6 +187,13 @@ class _PoolTurismoTaxistaState extends State<PoolTurismoTaxista>
   void _onPoolTabChanged() {
     if (_tabPool.indexIsChanging || !mounted) return;
     unawaited(_marcarOfertasTabVistasSinTimbre(_tabPool.index));
+  }
+
+  void _onSembrarPoolSinTimbreTrasFinalizar() {
+    if (!mounted) return;
+    final String myUid = FirebaseAuth.instance.currentUser?.uid ?? '';
+    _marcarTodasLasOfertasInicialesSinTimbre(myUid);
+    unawaited(NotificationService.I.stopTimbre());
   }
 
   Future<void> _refrescarEstadoGps() async {
@@ -385,6 +395,8 @@ class _PoolTurismoTaxistaState extends State<PoolTurismoTaxista>
     _subTimbreAhora?.cancel();
     _subTimbreProg?.cancel();
     _tabPool.removeListener(_onPoolTabChanged);
+    ShellTabController.taxistaPoolSembrarSinTimbreTick
+        .removeListener(_onSembrarPoolSinTimbreTrasFinalizar);
     _tabPool.dispose();
     _activeTripListener?.cancel();
     WidgetsBinding.instance.removeObserver(this);

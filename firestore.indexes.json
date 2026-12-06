@@ -281,6 +281,14 @@
       ]
     },
     {
+      "collectionGroup": "reservas",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        { "fieldPath": "fiscalV2Error", "order": "ASCENDING" },
+        { "fieldPath": "fiscalV2Procesado", "order": "ASCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "solicitudes_turismo",
       "queryScope": "COLLECTION",
       "fields": [
@@ -419,6 +427,15 @@
       "queryScope": "COLLECTION",
       "fields": [
         { "fieldPath": "uidTaxista", "order": "ASCENDING" },
+        { "fieldPath": "estado", "order": "ASCENDING" },
+        { "fieldPath": "finalizadaEn", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "bolas_pueblo",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "createdByUid", "order": "ASCENDING" },
         { "fieldPath": "estado", "order": "ASCENDING" },
         { "fieldPath": "finalizadaEn", "order": "DESCENDING" }
       ]
@@ -856,6 +873,33 @@
       "fields": [
         { "fieldPath": "region", "order": "ASCENDING" },
         { "fieldPath": "count", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "viajes",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "fiscalV2Error", "order": "ASCENDING" },
+        { "fieldPath": "fiscalV2Procesado", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "viajes",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "fiscalV2Procesado", "order": "ASCENDING" },
+        { "fieldPath": "fiscalV2ProcesadoEn", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "viajes",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "fiscalV2EsperandoEleccionCliente",
+          "order": "ASCENDING"
+        },
+        { "fieldPath": "completado", "order": "ASCENDING" }
       ]
     }
   ],

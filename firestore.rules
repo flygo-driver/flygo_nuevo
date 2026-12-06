@@ -417,7 +417,18 @@ service cloud.firestore {
         "regresoNoRealizado",
         "regresoIniciadoEn",
         "regresoCanceladoEn",
-        "precioAntesRegresoCanceladoCents"
+        "precioAntesRegresoCanceladoCents",
+        // Fiscal DGII / e-NCF: solo Admin SDK y triggers del backend.
+        "encf",
+        "urlPdf",
+        "securityCode",
+        "fiscalV2Procesado",
+        "fiscalV2ProcesadoEn",
+        "fiscalV2ComisionApp",
+        "fiscalV2ComisionOrigen",
+        "fiscalV2Error",
+        "fiscalV2ErrorMensaje",
+        "fiscalV2ErrorEn"
       ];
     }
 
@@ -517,12 +528,148 @@ service cloud.firestore {
         );
     }
 
+    /// Tras [crearViajePendiente] / espejo: el dueño del pedido enlaza `viajeEspejoId`
+    /// sin pasar por validadores de acuerdo/pickup/comisión.
+    function bolaEnlaceViajeEspejoPedidoOk() {
+      return isAuth() &&
+        resource.data.createdByUid == request.auth.uid &&
+        resource.data.tipo == "pedido" &&
+        resource.data.estado in ["abierta", "acordada", "en_curso"] &&
+        request.resource.data.diff(resource.data).changedKeys().hasOnly([
+          "viajeEspejoId", "negociacionCerrada", "errorSync", "errorSyncViajeEspejo", "updatedAt"
+        ]);
+    }
+
     function bolaDocExists(bolaId) {
       return exists(/databases/$(database)/documents/bolas_pueblo/$(bolaId));
     }
 
     function bolaDocData(bolaId) {
       return get(/databases/$(database)/documents/bolas_pueblo/$(bolaId)).data;
+    }
+
+    /// Viaje espejo pool creado al acordar Bola Ahorro (no confundir con viaje taxi normal).
+    function esViajeDocEspejoBolaAhorro(data) {
+      return data.tipoServicio == 'bola_ahorro' ||
+        (('bolaPuebloId' in data) && data.bolaPuebloId is string && data.bolaPuebloId != '') ||
+        (('bolaId' in data) && data.bolaId is string && data.bolaId != '');
+    }
+
+    function bolaIdDesdeViajeDoc(data) {
+      return ('bolaPuebloId' in data) && data.bolaPuebloId is string && data.bolaPuebloId != ''
+        ? data.bolaPuebloId
+        : (('bolaId' in data) && data.bolaId is string ? data.bolaId : '');
+    }
+
+    function esClienteBolaEnDoc(bolaId) {
+      let b = bolaDocData(bolaId);
+      return b.uidCliente == request.auth.uid ||
+        (b.tipo == 'pedido' && b.createdByUid == request.auth.uid);
+    }
+
+    function esParticipanteBolaDoc(bolaId) {
+      return bolaDocExists(bolaId) && (
+        bolaDocData(bolaId).uidTaxista == request.auth.uid ||
+        esClienteBolaEnDoc(bolaId)
+      );
+    }
+
+    /// Cliente/taxista del acuerdo bola (incluye autor de pedido si uidCliente aún vacío).
+    function esParticipanteViajeEspejoBola() {
+      return isAuth() &&
+        esViajeDocEspejoBolaAhorro(resource.data) &&
+        (
+          resource.data.uidTaxista == request.auth.uid ||
+          resource.data.taxistaId == request.auth.uid ||
+          resource.data.uidCliente == request.auth.uid ||
+          resource.data.clienteId == request.auth.uid ||
+          (
+            bolaIdDesdeViajeDoc(resource.data) != '' &&
+            esParticipanteBolaDoc(bolaIdDesdeViajeDoc(resource.data))
+          )
+        );
+    }
+
+    function esTaxistaViajeEspejoBola() {
+      return isAuth() &&
+        esViajeDocEspejoBolaAhorro(resource.data) &&
+        (
+          resource.data.uidTaxista == request.auth.uid ||
+          resource.data.taxistaId == request.auth.uid ||
+          (
+            bolaIdDesdeViajeDoc(resource.data) != '' &&
+            bolaDocExists(bolaIdDesdeViajeDoc(resource.data)) &&
+            bolaDocData(bolaIdDesdeViajeDoc(resource.data)).uidTaxista == request.auth.uid
+          )
+        );
+    }
+
+    /// Enlace post-acuerdo (activo, uids, código semilla) desde app — sin finanzas ni en_curso.
+    function viajeEspejoBolaEnlaceOk() {
+      return esParticipanteViajeEspejoBola() &&
+        viajeNoTocaCamposFinancierosProtegidos() &&
+        viajeNoPasaAEnCurso() &&
+        !(request.resource.data.completado == true) &&
+        changedOnly([
+          'activo', 'bolaNegociacionAbierta', 'updatedAt', 'actualizadoEn',
+          'uidTaxista', 'taxistaId', 'uidCliente', 'clienteId',
+          'estado', 'aceptado', 'codigoVerificacion', 'codigoVerificado',
+          'bolaPuebloId', 'tipoServicio'
+        ]) &&
+        (
+          !request.resource.data.diff(resource.data).changedKeys().hasAny(['codigoVerificado']) ||
+          request.resource.data.codigoVerificado == false
+        );
+    }
+
+    /// Taxista: camino pickup, abordo, GPS (PIN/en_curso solo Cloud Functions).
+    function viajeEspejoBolaTaxistaPickupAbordoOk() {
+      return esTaxistaViajeEspejoBola() &&
+        viajeNoTocaCamposFinancierosProtegidos() &&
+        viajeNoTocaPinProtegido() &&
+        viajeNoPasaAEnCurso() &&
+        !(request.resource.data.completado == true) &&
+        request.resource.data.estado != 'completado' &&
+        changedOnly([
+          'estado', 'activo', 'aceptado',
+          'clienteAbordo', 'clienteAbordoEn',
+          'pickupConfirmadoEn',
+          'latTaxista', 'lonTaxista', 'driverLat', 'driverLon',
+          'updatedAt', 'actualizadoEn',
+          'inicioEnRutaEn', 'viajeIniciadoEn'
+        ]);
+    }
+
+    /// Cliente bola: sembrar PIN de 6 dígitos antes de verificación servidor.
+    function viajeEspejoBolaClienteCodigoSemillaOk() {
+      return esViajeDocEspejoBolaAhorro(resource.data) &&
+        (
+          resource.data.uidCliente == request.auth.uid ||
+          resource.data.clienteId == request.auth.uid ||
+          (
+            bolaIdDesdeViajeDoc(resource.data) != '' &&
+            esClienteBolaEnDoc(bolaIdDesdeViajeDoc(resource.data))
+          )
+        ) &&
+        viajeNoTocaCamposFinancierosProtegidos() &&
+        resource.data.codigoVerificado != true &&
+        request.resource.data.codigoVerificado == false &&
+        request.resource.data.codigoVerificacion is string &&
+        request.resource.data.codigoVerificacion.size() == 6 &&
+        viajeNoPasaAEnCurso() &&
+        changedOnly([
+          'codigoVerificacion', 'codigoVerificado',
+          'updatedAt', 'actualizadoEn'
+        ]);
+    }
+
+    /// Reconciliación sesión: desactivar espejo huérfano (sin tocar montos).
+    function viajeEspejoBolaReconciliarDesactivarOk() {
+      return esParticipanteViajeEspejoBola() &&
+        viajeNoTocaCamposFinancierosProtegidos() &&
+        resource.data.activo == true &&
+        request.resource.data.activo == false &&
+        changedOnly(['activo', 'updatedAt', 'actualizadoEn']);
     }
 
     function bolaPuedeChatMensajes(bolaId) {
@@ -661,6 +808,7 @@ service cloud.firestore {
       allow update: if isOwner(uid) &&
         changedOnly([
           "nombre", "telefono", "fotoUrl", "direccion",
+          "rnc",
           "email", "proveedor", "lastLogin",
           "banco", "numeroCuenta", "titularCuenta",
           "ultimaActivacion",
@@ -901,6 +1049,8 @@ service cloud.firestore {
         esRolChoferEnSesion() ||
         // Cliente dueño (uidCliente vacío + clienteId válido: ver esDuenoClienteDelViaje).
         esDuenoClienteDelViaje() ||
+        // Espejo Bola Ahorro: participantes del acuerdo (y autor de pedido).
+        esParticipanteViajeEspejoBola() ||
         (isAuth() && (
           resource.data.uidTaxista == request.auth.uid ||
           resource.data.taxistaId == request.auth.uid
@@ -953,6 +1103,10 @@ service cloud.firestore {
         ]);
 
       allow update: if (isAdmin() && viajeNoTocaCamposFinancierosProtegidos()) ||
+        viajeEspejoBolaEnlaceOk() ||
+        viajeEspejoBolaTaxistaPickupAbordoOk() ||
+        viajeEspejoBolaClienteCodigoSemillaOk() ||
+        viajeEspejoBolaReconciliarDesactivarOk() ||
         taxistaFlujoPickupAbordoOk() ||
         (
           // Taxista libera reserva «siguiente viaje» sin claim completo.
@@ -1045,7 +1199,8 @@ service cloud.firestore {
           viajeNoTocaCamposFinancierosProtegidos() &&
           (resource.data.completado == true ||
             resource.data.estado == "completado" ||
-            resource.data.estado == "finalizado") &&
+            resource.data.estado == "finalizado" ||
+            resource.data.estado == "completado_pago") &&
           changedOnly([
             "clienteFacturaEfectivoVistaEn",
             "clienteFacturaEfectivoVistaPorUid",
@@ -1244,6 +1399,20 @@ service cloud.firestore {
       }
     }
 
+    // Billetera neta v2 (comisión+ITBIS confidencial): solo lectura al taxista; escritura Admin SDK.
+    match /billeteras_taxistas/{uidTaxista} {
+      allow read: if isAdmin() || (isOwner(uidTaxista) && isTaxista());
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /retiros_pendientes/{retiroId} {
+      allow read: if isAdmin() ||
+        (isAuth() && resource.data.taxistaId == request.auth.uid);
+      allow create: if false;
+      allow update: if isAdmin();
+      allow delete: if false;
+    }
+
     match /pagos_taxistas/{pagoId} {
       allow read: if isAdmin() ||
         (isAuth() && resource.data.uidTaxista == request.auth.uid);
@@ -1285,6 +1454,13 @@ service cloud.firestore {
           get(/databases/$(database)/documents/viajes/$(resource.data.viajeId)).data.uidTaxista == request.auth.uid ||
           get(/databases/$(database)/documents/viajes/$(resource.data.viajeId)).data.taxistaId == request.auth.uid
         ));
+      allow create, update, delete: if false;
+    }
+
+    // AZUL — reserva asiento pool/gira (solo Cloud Functions).
+    match /pagos_azul_gira/{pagoAzulId} {
+      allow read: if isAdmin() ||
+        (isAuth() && resource.data.uidCliente == request.auth.uid);
       allow create, update, delete: if false;
     }
 
@@ -1365,6 +1541,13 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    match /reportes_seguridad/{id} {
+      allow read: if isAdmin();
+      allow create: if false;
+      allow update: if isAdmin();
+      allow delete: if false;
+    }
+
     // Lugares frecuentes aprendidos de viajes FlyGo (solo Admin SDK escribe).
     match /lugares_populares_flygo/{id} {
       allow read: if isAuth();
@@ -1383,7 +1566,8 @@ service cloud.firestore {
         docId != "comision_incentivos_taxista" &&
         docId != "promo_3x1" &&
         docId != "promociones" &&
-        docId != "tarifas_tramos";
+        docId != "tarifas_tramos" &&
+        docId != "tarifas_dinamicas";
     }
 
     // Porcentaje global de comisión viaje efectivo (solo callable admin + Admin SDK).
@@ -1473,6 +1657,25 @@ service cloud.firestore {
         (isAuth() && resource.data.uidTaxista == request.auth.uid);
       allow create, update, delete: if false;
     }
+
+  match /agencias/{agenciaId} {
+    allow read: if isAdmin() ||
+      (isAuth() && agenciaId == request.auth.uid);
+    allow create, update, delete: if false;
+  }
+
+  match /ledger_agencias/{entryId} {
+    allow read: if isAdmin() ||
+      (isAuth() && resource.data.agenciaId == request.auth.uid);
+    allow create, update, delete: if false;
+  }
+
+  match /agencias_cuentas_pagar/{cxpId} {
+    allow list: if isAdmin();
+    allow get: if isAdmin() ||
+      (isAuth() && resource.data.agenciaId == request.auth.uid);
+    allow create, update, delete: if false;
+  }
 
     // Tickets entrada giras: solo Cloud Functions (índice token → reserva).
     match /gira_tickets/{tokenId} {
@@ -1642,7 +1845,7 @@ service cloud.firestore {
         request.resource.data.ofertaMinRd <= request.resource.data.ofertaMaxRd;
 
       // Dueño: puede cerrar/cancelar y actualizar metadata operativa.
-      allow update: if isAdmin() || (
+      allow update: if isAdmin() || bolaEnlaceViajeEspejoPedidoOk() || (
         isAuth() &&
         !bolaCierreFinancieroSoloServidor() &&
         bolaTransicionAcuerdoSoloServidor() &&
@@ -2004,6 +2207,18 @@ service cloud.firestore {
           .hasOnly(['clientesReferidos', 'updatedAt']) &&
         request.resource.data.clientesReferidos == resource.data.clientesReferidos + 1
       );
+    }
+
+    match /gastos_fiscales/{gastoId} {
+      allow read, create, update, delete: if isAdmin();
+    }
+
+    // Aceptación términos Ley 126-02 — solo escritura vía Cloud Functions (Admin SDK).
+    match /terms_acceptances/{acceptanceId} {
+      allow read: if isAuth() && (
+        resource.data.userId == request.auth.uid || isAdmin()
+      );
+      allow create, update, delete: if false;
     }
 
     match /{document=**} {

@@ -2,7 +2,6 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flygo_nuevo/legal/terms_data.dart';
-import 'package:flygo_nuevo/shell/taxista_shell.dart';
 import 'package:flygo_nuevo/widgets/rai_app_bar.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -101,8 +100,9 @@ class _ContratoTaxistaFirmaState extends State<ContratoTaxistaFirma> {
           backgroundColor: Colors.green,
         ),
       );
-      Navigator.of(context, rootNavigator: true).pushReplacement(
-        MaterialPageRoute(builder: (_) => const TaxistaShell()),
+      Navigator.of(context, rootNavigator: true).pushNamedAndRemoveUntil(
+        '/auth_check',
+        (route) => false,
       );
     } on FirebaseException catch (e) {
       if (!mounted) return;

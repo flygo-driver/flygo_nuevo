@@ -336,7 +336,7 @@ export const updatePromocionesMxKConfig = onCall(async (request) => {
 
 /**
  * Comisiones por método (`config/comision`):
- * - `porcentaje` → efectivo (prepago)
+ * - `porcentaje` → efectivo (prepago, default 15)
  * - `porcentajeTransferencia` → transferencia (default 15)
  * - `porcentajeTarjeta` → tarjeta (default 15)
  */
@@ -366,10 +366,18 @@ export const setComisionPorcentaje = onCall(async (request) => {
     throw new HttpsError("invalid-argument", "porcentajeTarjeta invalido (0–100)");
   }
 
+  const allSame =
+    porcentaje === porcentajeTransferencia &&
+    porcentaje === porcentajeTarjeta;
+  const nota = allSame
+    ? `Apertura RAI: efectivo, transferencia y tarjeta ${porcentaje}%`
+    : `Apertura RAI: efectivo ${porcentaje}%, transferencia ${porcentajeTransferencia}%, tarjeta ${porcentajeTarjeta}%`;
+
   const patch: AnyMap = {
     porcentaje,
     porcentajeTransferencia,
     porcentajeTarjeta,
+    nota,
     updatedAt: FieldValue.serverTimestamp(),
   };
 
@@ -565,6 +573,58 @@ export const updateTarifasTramosConfig = onCall(async (request) => {
     resourceType: "config",
     resourceId: "config/tarifas_tramos",
     metadata: { activo: after.activo === true },
+  });
+
+  return { ok: true };
+});
+
+/**
+ * Demanda automática: lluvia, pico, tapón (`config/tarifas_dinamicas`).
+ */
+export const updateTarifasDinamicasConfig = onCall(async (request) => {
+  if (!request.auth?.uid) throw new HttpsError("unauthenticated", "No autenticado");
+  const uid = request.auth.uid;
+  await assertAdmin(uid);
+
+  const motivo = String(request.data?.motivo ?? "").trim();
+  if (motivo.length < 6) throw new HttpsError("invalid-argument", "Motivo requerido (min 6 caracteres)");
+
+  const tarifasDinamicas = request.data?.tarifasDinamicas as AnyMap | undefined;
+  if (!tarifasDinamicas || typeof tarifasDinamicas !== "object") {
+    throw new HttpsError("invalid-argument", "Falta tarifasDinamicas");
+  }
+
+  const ref = db().collection("config").doc("tarifas_dinamicas");
+  const beforeSnap = await ref.get();
+  const before = safeJson(beforeSnap.data() ?? {});
+
+  await ref.set(
+    {
+      ...tarifasDinamicas,
+      updatedAt: FieldValue.serverTimestamp(),
+    },
+    { merge: true },
+  );
+
+  const afterSnap = await ref.get();
+  const after = safeJson(afterSnap.data() ?? {});
+
+  await writeHistory({
+    configKey: "config/tarifas_dinamicas",
+    changedBy: uid,
+    motivo,
+    before,
+    after,
+  });
+
+  logAdminAudit({
+    action: "update_tarifas_dinamicas_config",
+    actorUid: uid,
+    resourceType: "config",
+    resourceId: "config/tarifas_dinamicas",
+    metadata: {
+      demandaAutomaticaActiva: after.demandaAutomaticaActiva === true,
+    },
   });
 
   return { ok: true };

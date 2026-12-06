@@ -29,6 +29,20 @@ import {
   saldoPrepagoRdFromBilletera,
   saldoReservadoGirasRdFromBilletera,
 } from "./taxista_cola_promote_logic.js";
+import {
+  assertAgenciaPuedePublicarGira,
+  ensureAgenciaDoc,
+  ensureAgenciaDocEnTx,
+} from "./giras_agencia/agencia_wallet.js";
+import {
+  getGirasAgenciaComisionPctCached,
+  isGirasAgenciaPagosV2Enabled,
+  isPoolPagoTarjetaAzulHabilitado,
+} from "./giras_agencia/agencia_comision_config.js";
+import {
+  debeUsarAgenciaWalletEnPool,
+  hookAgenciaTrasPagoReservaEnTx,
+} from "./giras_agencia/pool_hooks.js";
 
 const db = () => getFirestore();
 
@@ -725,16 +739,25 @@ export const crearPoolGira = onCall(async (request) => {
     );
   }
 
-  const [pct, prepagoCfg, abuso, recaudoCentral] = await Promise.all([
-    getComisionGiraPorcientoFromRemote(),
-    getComisionPrepagoConfig(),
-    fetchGiraAbusoUmbral(),
-    poolRecaudoCentralHabilitado(),
-  ]);
+  const [pct, prepagoCfg, abuso, recaudoCentral, agenciaPagosV2, pctAgencia] =
+    await Promise.all([
+      getComisionGiraPorcientoFromRemote(),
+      getComisionPrepagoConfig(),
+      fetchGiraAbusoUmbral(),
+      poolRecaudoCentralHabilitado(),
+      isGirasAgenciaPagosV2Enabled(),
+      getGirasAgenciaComisionPctCached(),
+    ]);
+  const pctUsado = agenciaPagosV2 ? pctAgencia : pct;
   const minOperativoRd = prepagoCfg.minimoOperativoRd;
   const mult = priceMultSentido(sentido);
   const cuposReserva = cuposReservaComision(cuposComisionRai, minParaConfirmar, capacidad);
-  const comisionObjetivo = round2(cuposReserva * precioPorAsiento * mult * (pct / 100));
+  const comisionObjetivo = round2(cuposReserva * precioPorAsiento * mult * (pctUsado / 100));
+
+  if (agenciaPagosV2) {
+    await ensureAgenciaDoc(uid, trimOrNull(d.agenciaNombre) ?? trimOrNull(udPre.agenciaNombre) ?? undefined);
+    await assertAgenciaPuedePublicarGira(uid);
+  }
 
   const poolRef = db().collection("viajes_pool").doc();
   const poolId = poolRef.id;
@@ -757,7 +780,11 @@ export const crearPoolGira = onCall(async (request) => {
     // Recaudo central: la empresa recibe el dinero del cliente por la venta de asientos.
     // Las giras por cupos NO dependen de la recarga del chofer: no se bloquea al publicar
     // ni se aparta prepago. La comisión de RAI se retiene del recaudo en la liquidación.
-    if (!recaudoCentral) {
+    if (agenciaPagosV2) {
+      const agenciaNombre =
+        trimOrNull(ud.agenciaNombre) ?? trimOrNull(d.agenciaNombre) ?? "";
+      ensureAgenciaDocEnTx(tx, uid, agenciaNombre || undefined);
+    } else if (!recaudoCentral) {
       if (ud.tienePagoPendiente === true) {
         throw new HttpsError(
           "failed-precondition",
@@ -789,8 +816,7 @@ export const crearPoolGira = onCall(async (request) => {
     const res = saldoReservadoGirasRdFromBilletera(bille);
     const disponible = disponiblePre;
 
-    if (recaudoCentral) {
-      // No se aparta recarga del chofer: la comisión se cobra 100% del recaudo al liquidar.
+    if (agenciaPagosV2 || recaudoCentral) {
       comisionReservar = 0;
     } else if (disponible + 1e-9 >= comisionObjetivo) {
       comisionReservar = comisionObjetivo;
@@ -866,7 +892,7 @@ export const crearPoolGira = onCall(async (request) => {
       );
     }
 
-    if (comisionReservar > 1e-9) {
+    if (!agenciaPagosV2 && comisionReservar > 1e-9) {
       const prepNuevo = round2(prep - comisionReservar);
       const resNuevo = round2(res + comisionReservar);
       tx.set(
@@ -904,9 +930,16 @@ export const crearPoolGira = onCall(async (request) => {
       comisionGiraEstimadaRd: comisionReservar,
       comisionGiraObjetivoRd: comisionObjetivo,
       comisionGiraCuposReserva: cuposReserva,
-      comisionGiraPctUsado: pct,
-      prepagoComisionEtapa: recaudoCentral ? "central_recaudo" : "reservada_creacion",
+      comisionGiraPctUsado: pctUsado,
+      prepagoComisionEtapa: agenciaPagosV2
+        ? "agencia_wallet_v2"
+        : recaudoCentral
+          ? "central_recaudo"
+          : "reservada_creacion",
     };
+    if (agenciaPagosV2) {
+      poolData.girasAgenciaPagosV2 = true;
+    }
 
     if (fechaVuelta) poolData.fechaVuelta = Timestamp.fromDate(fechaVuelta);
 
@@ -1255,9 +1288,15 @@ type MarcarReservaPagadaTxArgs = {
   pctRemote: number;
   /** true = admin verificó transferencia en cuenta RAI (recaudo central). */
   aplicarSplitRecaudoCentral: boolean;
+  /** true = captura AZUL tarjeta gira (recaudo RAI, metodo tarjeta). */
+  capturaTarjetaRecaudoCentral?: boolean;
+  agenciaPagosV2Global: boolean;
+  pctAgencia: number;
 };
 
-function marcarReservaPagadaEnTx(args: MarcarReservaPagadaTxArgs): { alreadyProcessed: boolean } {
+async function marcarReservaPagadaEnTx(
+  args: MarcarReservaPagadaTxArgs,
+): Promise<{ alreadyProcessed: boolean }> {
   const {
     tx,
     poolId,
@@ -1270,7 +1309,12 @@ function marcarReservaPagadaEnTx(args: MarcarReservaPagadaTxArgs): { alreadyProc
     allResDocs,
     pctRemote,
     aplicarSplitRecaudoCentral,
+    capturaTarjetaRecaudoCentral: capturaTarjeta,
+    agenciaPagosV2Global,
+    pctAgencia,
   } = args;
+
+  const usarAgenciaWallet = debeUsarAgenciaWalletEnPool(pool, agenciaPagosV2Global);
 
   const estadoReserva = String(res.estado ?? "");
   if (estadoReserva === "pagado") {
@@ -1281,7 +1325,16 @@ function marcarReservaPagadaEnTx(args: MarcarReservaPagadaTxArgs): { alreadyProc
   }
 
   const metodo = String(res.metodoPago ?? "").trim().toLowerCase();
-  if (aplicarSplitRecaudoCentral) {
+  const esTarjetaCaptura = capturaTarjeta === true;
+
+  if (esTarjetaCaptura) {
+    if (!poolUsaRecaudoCentral(pool)) {
+      throw new HttpsError("failed-precondition", "Tarjeta gira solo con recaudo central RAI");
+    }
+    if (metodo !== "tarjeta") {
+      throw new HttpsError("failed-precondition", "La reserva no es método tarjeta");
+    }
+  } else if (aplicarSplitRecaudoCentral) {
     if (!poolUsaRecaudoCentral(pool)) {
       throw new HttpsError("failed-precondition", "Esta salida no usa recaudo central RAI");
     }
@@ -1335,7 +1388,67 @@ function marcarReservaPagadaEnTx(args: MarcarReservaPagadaTxArgs): { alreadyProc
     poolPatch.estado = "confirmado";
   }
 
-  if (aplicarSplitRecaudoCentral) {
+  const splitRecaudoCentral = aplicarSplitRecaudoCentral || esTarjetaCaptura;
+
+  if (usarAgenciaWallet && (splitRecaudoCentral || metodo === "efectivo")) {
+    const pctPool = numOr0(pool.comisionGiraPctUsado);
+    const pctA = pctPool > 1e-6 ? pctPool : pctAgencia > 1e-6 ? pctAgencia : pctRemote;
+    const fuente = esTarjetaCaptura
+      ? "tarjeta_capturada"
+      : aplicarSplitRecaudoCentral
+        ? "transferencia_verificada"
+        : "efectivo_confirmado";
+    await hookAgenciaTrasPagoReservaEnTx({
+      tx,
+      pool,
+      poolId,
+      reservaId,
+      reservaPatch,
+      total,
+      metodoPago: metodo,
+      comisionPct: pctA,
+      fuente,
+      uidActor,
+      aplicarSplitRecaudoCentral: splitRecaudoCentral,
+    });
+    const comisionRaiRd = numOr0(reservaPatch.comisionRaiRd);
+    const netoOrganizadorRd = numOr0(reservaPatch.netoOrganizadorRd);
+    if (splitRecaudoCentral) {
+      reservaPatch.estadoPago = "verificado";
+      if (!esTarjetaCaptura) {
+        reservaPatch.verificadoAt = FieldValue.serverTimestamp();
+        reservaPatch.verificadoPor = uidActor;
+      } else {
+        reservaPatch.capturaAzulAt = FieldValue.serverTimestamp();
+        reservaPatch.capturaAzulPor = uidActor;
+      }
+      poolPatch.montoRecaudadoRaiRd = numOr0(pool.montoRecaudadoRaiRd) + total;
+      poolPatch.montoComisionRaiRd = numOr0(pool.montoComisionRaiRd) + comisionRaiRd;
+      poolPatch.montoNetoOrganizadorRd = numOr0(pool.montoNetoOrganizadorRd) + netoOrganizadorRd;
+    }
+    const ledgerSuffix = esTarjetaCaptura ? "recaudo_tarjeta" : "recaudo_verificado";
+    const ledRef = db().collection("ledger_pool_reservas").doc(`${reservaId}_${ledgerSuffix}`);
+    tx.set(
+      ledRef,
+      {
+        tipo: esTarjetaCaptura ? "recaudo_tarjeta_capturada" : "recaudo_verificado",
+        poolId,
+        reservaId,
+        ownerTaxistaId,
+        brutoRd: total,
+        comisionPct: pctA,
+        comisionRaiRd,
+        netoOrganizadorRd,
+        comisionFuente: "agencia_wallet_v2",
+        metodoPago: metodo,
+        referenciaRecaudo: String(res.referenciaRecaudo ?? ""),
+        verificadoPor: esTarjetaCaptura ? undefined : uidActor,
+        capturaPor: esTarjetaCaptura ? uidActor : undefined,
+        createdAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true },
+    );
+  } else if (aplicarSplitRecaudoCentral) {
     const pctPool = numOr0(pool.comisionGiraPctUsado);
     const pct = pctPool > 1e-6 ? pctPool : pctRemote;
     const { comisionRaiRd, netoOrganizadorRd } = splitRecaudoReservaTotal(total, pct);
@@ -1377,18 +1490,24 @@ function marcarReservaPagadaEnTx(args: MarcarReservaPagadaTxArgs): { alreadyProc
 }
 
 /** Verifica pago central en transacción (admin manual o conciliación banco). */
-export async function ejecutarVerificacionPoolRecaudoEnTransaction(
+/** Marca reserva pool pagada tras captura AZUL tarjeta (giras agencia V2). */
+export async function ejecutarCapturaAzulPoolReservaEnTransaction(
   tx: Transaction,
   poolId: string,
   reservaId: string,
   uidActor: string,
   pctRemote: number,
+  agenciaPagosV2Global: boolean,
+  pctAgencia: number,
 ): Promise<{ alreadyProcessed: boolean }> {
   const poolRef = db().collection("viajes_pool").doc(poolId);
   const resRef = poolRef.collection("reservas").doc(reservaId);
   const poolSnap = await tx.get(poolRef);
   if (!poolSnap.exists) throw new HttpsError("not-found", "Pool no existe");
   const pool = (poolSnap.data() ?? {}) as AnyMap;
+  if (pool.girasAgenciaPagosV2 !== true || !agenciaPagosV2Global) {
+    throw new HttpsError("failed-precondition", "Pool no habilitado para pagos agencia V2");
+  }
   const allResSnap = await tx.get(poolRef.collection("reservas").limit(500));
   const resSnap = await tx.get(resRef);
   if (!resSnap.exists) throw new HttpsError("not-found", "Reserva no encontrada");
@@ -1406,6 +1525,48 @@ export async function ejecutarVerificacionPoolRecaudoEnTransaction(
     allResDocs: allResSnap.docs,
     pctRemote,
     aplicarSplitRecaudoCentral: true,
+    capturaTarjetaRecaudoCentral: true,
+    agenciaPagosV2Global,
+    pctAgencia,
+  });
+}
+
+export async function ejecutarVerificacionPoolRecaudoEnTransaction(
+  tx: Transaction,
+  poolId: string,
+  reservaId: string,
+  uidActor: string,
+  pctRemote: number,
+): Promise<{ alreadyProcessed: boolean }> {
+  const poolRef = db().collection("viajes_pool").doc(poolId);
+  const resRef = poolRef.collection("reservas").doc(reservaId);
+  const poolSnap = await tx.get(poolRef);
+  if (!poolSnap.exists) throw new HttpsError("not-found", "Pool no existe");
+  const pool = (poolSnap.data() ?? {}) as AnyMap;
+  const allResSnap = await tx.get(poolRef.collection("reservas").limit(500));
+  const resSnap = await tx.get(resRef);
+  if (!resSnap.exists) throw new HttpsError("not-found", "Reserva no encontrada");
+  const res = (resSnap.data() ?? {}) as AnyMap;
+
+  const [agenciaPagosV2Global, pctAgencia] = await Promise.all([
+    isGirasAgenciaPagosV2Enabled(),
+    getGirasAgenciaComisionPctCached(),
+  ]);
+
+  return await marcarReservaPagadaEnTx({
+    tx,
+    poolId,
+    reservaId,
+    uidActor,
+    pool,
+    poolRef,
+    res,
+    resRef,
+    allResDocs: allResSnap.docs,
+    pctRemote,
+    aplicarSplitRecaudoCentral: true,
+    agenciaPagosV2Global,
+    pctAgencia,
   });
 }
 
@@ -1497,7 +1658,11 @@ export const confirmPoolReservationPayment = onCall(async (request) => {
   const idem = await ensureIdempotencyStart(idemKey, "confirm_pool_reservation_payment", uidActor);
   if (idem.done) return idem.result;
 
-  const pctRemote = await getComisionGiraPorcientoFromRemote();
+  const [pctRemote, agenciaPagosV2Global, pctAgencia] = await Promise.all([
+    getComisionGiraPorcientoFromRemote(),
+    isGirasAgenciaPagosV2Enabled(),
+    getGirasAgenciaComisionPctCached(),
+  ]);
   const poolRef = db().collection("viajes_pool").doc(poolId);
   const resRef = poolRef.collection("reservas").doc(reservaId);
 
@@ -1514,7 +1679,7 @@ export const confirmPoolReservationPayment = onCall(async (request) => {
     if (!resSnap.exists) throw new HttpsError("not-found", "Reserva no encontrada");
     const res = (resSnap.data() ?? {}) as AnyMap;
 
-    const out = marcarReservaPagadaEnTx({
+    const out = await marcarReservaPagadaEnTx({
       tx,
       poolId,
       reservaId,
@@ -1526,6 +1691,8 @@ export const confirmPoolReservationPayment = onCall(async (request) => {
       allResDocs: allResSnap.docs,
       pctRemote,
       aplicarSplitRecaudoCentral: false,
+      agenciaPagosV2Global,
+      pctAgencia,
     });
 
     return { ok: true, poolId, reservaId, ...out };
@@ -2529,13 +2696,18 @@ export const reservePoolSeats = onCall(async (request) => {
   if (!poolId) throw new HttpsError("invalid-argument", "Falta poolId");
   if (!idemKey) throw new HttpsError("invalid-argument", "Falta idempotencyKey");
   if (seats <= 0) throw new HttpsError("invalid-argument", "Asientos inválidos");
-  if (metodoPago !== "transferencia" && metodoPago !== "efectivo") {
+  const metodosValidos = new Set(["transferencia", "efectivo", "tarjeta"]);
+  if (!metodosValidos.has(metodoPago)) {
     throw new HttpsError("invalid-argument", "Método de pago inválido");
   }
 
   const idem = await ensureIdempotencyStart(idemKey, "reserve_pool_seats", uidCliente);
   if (idem.done) return idem.result;
 
+  const [agenciaPagosV2Global, tarjetaAzulGiraHabilitada] = await Promise.all([
+    isGirasAgenciaPagosV2Enabled(),
+    isPoolPagoTarjetaAzulHabilitado(),
+  ]);
   const poolRef = db().collection("viajes_pool").doc(poolId);
   const result = await db().runTransaction(async (tx) => {
     const poolSnap = await tx.get(poolRef);
@@ -2584,9 +2756,21 @@ export const reservePoolSeats = onCall(async (request) => {
       : 0;
     const total = Math.max(0, precio * seats);
     const recaudoCentral = poolUsaRecaudoCentral(pool);
-    const deposit = recaudoCentral && metodoPago === "transferencia"
-      ? total
-      : Math.max(0, total * depositPct);
+    const poolGirasV2 = agenciaPagosV2Global && pool.girasAgenciaPagosV2 === true;
+
+    if (metodoPago === "tarjeta") {
+      if (!tarjetaAzulGiraHabilitada || !poolGirasV2 || !recaudoCentral) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Pago con tarjeta no habilitado para esta salida",
+        );
+      }
+    }
+
+    const deposit =
+      recaudoCentral && (metodoPago === "transferencia" || metodoPago === "tarjeta")
+        ? total
+        : Math.max(0, total * depositPct);
     const expiresAt = new Date(Date.now() + 2 * 60 * 60 * 1000); // 2 horas
 
     let firmSalida = firmSeatsFromReservaDocs(allResSnap.docs, pool);
@@ -2618,6 +2802,18 @@ export const reservePoolSeats = onCall(async (request) => {
       clienteWhatsApp,
       clienteEmail,
     };
+
+    if (poolGirasV2) {
+      if (metodoPago === "efectivo") {
+        reservaFields.estadoPagoCliente = "pendiente_efectivo";
+      } else if (metodoPago === "tarjeta") {
+        reservaFields.estadoPagoCliente = "pendiente_azul";
+        reservaFields.recaudoDestino = "rai";
+        reservaFields.estadoPago = "pendiente";
+      } else {
+        reservaFields.estadoPagoCliente = "pendiente_verificacion";
+      }
+    }
 
     let referenciaRecaudo = "";
     let montoEsperadoRecaudoRd = 0;

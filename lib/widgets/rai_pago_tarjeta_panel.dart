@@ -1,7 +1,10 @@
+import 'package:cloud_functions/cloud_functions.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'package:flygo_nuevo/design_system/rai_ds_colors.dart';
+import 'package:flygo_nuevo/servicios/cliente_deuda_tarjeta_regularizar.dart';
 import 'package:flygo_nuevo/servicios/finance_config_service.dart';
 import 'package:flygo_nuevo/servicios/pagos/azul_payment_service.dart';
 import 'package:flygo_nuevo/utils/formatos_moneda.dart';
@@ -44,8 +47,14 @@ class _RaiPagoTarjetaPanelState extends State<RaiPagoTarjetaPanel>
 
   bool get _fallido => MetodoPagoViaje.tarjetaPagoFallido(widget.viajeData);
 
-  bool get _mostrarOpcionEfectivo =>
-      !_pagado && (widget.modoViajeEnCurso || _fallido);
+  bool get _mostrarOpcionEfectivo {
+    if (_pagado || widget.role != 'cliente') return false;
+    if (widget.modoViajeEnCurso || _fallido) return true;
+    return MetodoPagoViaje.esTarjeta(
+          widget.viajeData['metodoPago']?.toString(),
+        ) &&
+        MetodoPagoViaje.tarjetaPendienteOCobroFallido(widget.viajeData);
+  }
 
   @override
   void initState() {
@@ -77,6 +86,11 @@ class _RaiPagoTarjetaPanelState extends State<RaiPagoTarjetaPanel>
       final captured = res['captured'] == true ||
           res['reconciled'] == true ||
           res['estadoPago']?.toString().toLowerCase() == 'verificado';
+      if (kDebugMode) {
+        debugPrint(
+          '[AZUL] resume verify viajeId=${widget.viajeId} res=$res',
+        );
+      }
       if (captured) {
         AzulPaymentService.limpiarViajePagoEnCurso(widget.viajeId);
         ScaffoldMessenger.of(context).showSnackBar(
@@ -86,7 +100,10 @@ class _RaiPagoTarjetaPanelState extends State<RaiPagoTarjetaPanel>
           ),
         );
       }
-    } catch (_) {
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('[AZUL] resume verify error viajeId=${widget.viajeId} $e');
+      }
       // Silencioso: el stream del viaje actualizará si AZUL ya capturó.
     } finally {
       _verificando = false;
@@ -103,6 +120,7 @@ class _RaiPagoTarjetaPanelState extends State<RaiPagoTarjetaPanel>
     try {
       final res = await AzulPaymentService.createSession(viajeId: widget.viajeId);
       if (!mounted) return;
+      AzulPaymentService.logSessionResult('_pagarConAzul', res);
       if (res.omitido) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -152,7 +170,12 @@ class _RaiPagoTarjetaPanelState extends State<RaiPagoTarjetaPanel>
           duration: const Duration(seconds: 5),
         ),
       );
-    } catch (e) {
+    } catch (e, st) {
+      if (kDebugMode) {
+        debugPrint(
+          '[AZUL] _pagarConAzul excepción viajeId=${widget.viajeId} $e\n$st',
+        );
+      }
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Error AZUL: $e'), backgroundColor: Colors.red),
@@ -192,7 +215,9 @@ class _RaiPagoTarjetaPanelState extends State<RaiPagoTarjetaPanel>
 
     setState(() => _cambiandoEfectivo = true);
     try {
-      await AzulPaymentService.cambiarTarjetaAEfectivo(viajeId: widget.viajeId);
+      await ClienteDeudaTarjetaRegularizar.cambiarPendienteAEfectivo(
+        viajeId: widget.viajeId,
+      );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -205,9 +230,13 @@ class _RaiPagoTarjetaPanelState extends State<RaiPagoTarjetaPanel>
       );
     } catch (e) {
       if (!mounted) return;
+      final String msg = e is FirebaseFunctionsException &&
+              (e.message?.trim().isNotEmpty ?? false)
+          ? e.message!.trim()
+          : 'No se pudo cambiar a efectivo. Revisá la conexión e intentá de nuevo.';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('No se pudo cambiar a efectivo: $e'),
+          content: Text(msg),
           backgroundColor: Colors.red,
         ),
       );

@@ -2,6 +2,12 @@
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
+/// Tras solicitar recuperación de contraseña (no revelar si el correo existe).
+String mensajeRecuperacionCorreoGenerico() {
+  return 'Si hay una cuenta con ese correo, recibirás un enlace para restablecer '
+      'tu contraseña. Revisá bandeja y spam.';
+}
+
 String errorAuthEs(Object e) {
   if (e is FirebaseFunctionsException) {
     switch (e.code) {

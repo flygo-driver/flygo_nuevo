@@ -24,6 +24,10 @@ class TaxistaColaPostCompletar {
     bool regresarAlPoolNormal = false,
     String? viajeIdCompletado,
   }) async {
+    unawaited(NotificationService.I.stopTimbre());
+    PoolTimbreReentradaGuard.marcarTrasFinalizarViaje();
+    ShellTabController.taxistaSembrarPoolSinTimbre();
+
     // Limpieza inmediata al pulsar «Volver a recibir viajes» (turismo/pool):
     // evita overlay «Mi viaje en curso» mientras promoverCola tarda en responder.
     await ActiveTripService.prepararSalidaTaxistaAlInicio(
@@ -122,8 +126,6 @@ class TaxistaColaPostCompletar {
       );
     }
 
-    unawaited(NotificationService.I.stopTimbre());
-    PoolTimbreReentradaGuard.marcarTrasFinalizarViaje();
     if (regresarAlPoolNormal) {
       ShellTabController.taxistaIrATrabajo();
       unawaited(

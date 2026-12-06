@@ -11,6 +11,8 @@ import 'package:flygo_nuevo/navegacion/post_viaje_cliente_nav.dart';
 import 'package:flygo_nuevo/navegacion/post_viaje_taxista_nav.dart';
 import 'package:flygo_nuevo/servicios/active_trip_service.dart';
 import 'package:flygo_nuevo/servicios/navigation_service.dart';
+import 'package:flygo_nuevo/giras_agencia/azul_pool_reserva_service.dart';
+import 'package:flygo_nuevo/giras_agencia/azul_pool_return_handler.dart';
 import 'package:flygo_nuevo/servicios/pagos/azul_payment_service.dart';
 import 'package:flygo_nuevo/utils/metodo_pago_viaje.dart';
 
@@ -70,6 +72,17 @@ class AzulDeepLink {
     final String estado =
         (uri.queryParameters['estado'] ?? '').trim().toLowerCase();
 
+    final String poolId = (uri.queryParameters['poolId'] ?? '').trim();
+    final String reservaIdPool =
+        (uri.queryParameters['reservaId'] ?? '').trim();
+    if (poolId.isNotEmpty && reservaIdPool.isNotEmpty) {
+      return _AzulReturnTarget.pool(
+        poolId: poolId,
+        reservaId: reservaIdPool,
+        estado: estado,
+      );
+    }
+
     final bool esRecargaTaxista =
         recargaId.isNotEmpty || (rol == 'taxista' && viajeId.isEmpty);
     if (esRecargaTaxista) {
@@ -86,7 +99,12 @@ class AzulDeepLink {
     final target = parse(uri);
     if (target == null) return;
     _pending = target;
-    if (target.esRecarga) {
+    if (target.esPool) {
+      AzulPoolReservaService.registrarPagoEnCurso(
+        poolId: target.poolId!,
+        reservaId: target.reservaId!,
+      );
+    } else if (target.esRecarga) {
       AzulPaymentService.registrarRecargaPagoEnCurso(target.recargaId!);
     } else {
       AzulPaymentService.registrarViajePagoEnCurso(target.viajeId!);
@@ -105,6 +123,11 @@ class AzulDeepLink {
 
   /// Al volver del navegador AZUL sin tocar el enlace (icono de la app).
   static Future<void> reconciliarAlReanudarApp() async {
+    if (AzulPoolReservaService.poolPagoEnCursoId != null) {
+      await AzulPoolReturnHandler.reconciliarAlReanudar();
+      return;
+    }
+
     final String? recargaId = AzulPaymentService.recargaPagoEnCursoId;
     if (recargaId != null && recargaId.isNotEmpty) {
       await _reconciliarRecargaAlReanudar(recargaId);
@@ -187,6 +210,16 @@ class AzulDeepLink {
     _pending = null;
     _pendingTimer?.cancel();
     _pendingTimer = null;
+
+    if (target.esPool) {
+      await AzulPoolReturnHandler.reconciliar(
+        poolId: target.poolId!,
+        reservaId: target.reservaId!,
+        context: nav.context,
+        estadoDeepLink: target.estado,
+      );
+      return;
+    }
 
     if (target.esRecarga) {
       await _handleRecargaPending(target, nav);
@@ -414,8 +447,11 @@ class _AzulReturnTarget {
   const _AzulReturnTarget._({
     this.viajeId,
     this.recargaId,
+    this.poolId,
+    this.reservaId,
     required this.estado,
     required this.esRecarga,
+    this.esPool = false,
   });
 
   factory _AzulReturnTarget.viaje({
@@ -438,8 +474,24 @@ class _AzulReturnTarget {
         esRecarga: true,
       );
 
+  factory _AzulReturnTarget.pool({
+    required String poolId,
+    required String reservaId,
+    required String estado,
+  }) =>
+      _AzulReturnTarget._(
+        poolId: poolId,
+        reservaId: reservaId,
+        estado: estado,
+        esRecarga: false,
+        esPool: true,
+      );
+
   final String? viajeId;
   final String? recargaId;
+  final String? poolId;
+  final String? reservaId;
   final String estado;
   final bool esRecarga;
+  final bool esPool;
 }

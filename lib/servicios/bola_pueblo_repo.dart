@@ -6,7 +6,19 @@ import 'package:flygo_nuevo/config/plataforma_economia.dart';
 import 'package:flygo_nuevo/servicios/bola_pueblo_firestore_sync.dart';
 import 'package:flygo_nuevo/servicios/tarifa_service_unificado.dart';
 import 'package:flygo_nuevo/servicios/viajes_repo.dart';
+import 'package:flygo_nuevo/modelo/tarifas_tramos_config.dart';
 import 'package:flygo_nuevo/utils/bola_ahorro_pool_isolation.dart';
+import 'package:flygo_nuevo/utils/vehiculo_solicitado_pool.dart';
+
+class BolaAceptarAcuerdoResult {
+  const BolaAceptarAcuerdoResult({
+    required this.idempotent,
+    required this.espejoSincronizado,
+  });
+
+  final bool idempotent;
+  final bool espejoSincronizado;
+}
 
 class BolaPuebloRepo {
   static final FirebaseFirestore _db = FirebaseFirestore.instance;
@@ -68,8 +80,30 @@ class BolaPuebloRepo {
     return _col.orderBy('createdAt', descending: true).limit(200).snapshots();
   }
 
+  static String? _normalizarTipoVehiculoPreferidoBola(String? raw) {
+    final t = (raw ?? '').trim();
+    if (t.isEmpty ||
+        t.toLowerCase() == 'cualquiera' ||
+        t.toLowerCase() == 'cualquier') {
+      return null;
+    }
+    final n = TarifasTramosConfig.normalizarClaveVehiculo(t);
+    if (n.isEmpty) return null;
+    return n;
+  }
+
   /// Bolas cuyo espejo en `viajes` fue borrado en consola y no se pudo cerrar en Firestore.
   static final Set<String> _bolasOcultasEspejoMuerto = <String>{};
+
+  /// Pasajero efectivo en bola (`uidCliente` o autor de un pedido).
+  static String uidClienteEfectivo(Map<String, dynamic> d) {
+    final String uidCli = (d['uidCliente'] ?? '').toString().trim();
+    if (uidCli.isNotEmpty) return uidCli;
+    final String tipo = (d['tipo'] ?? '').toString().trim().toLowerCase();
+    final String owner = (d['createdByUid'] ?? '').toString().trim();
+    if (tipo == 'pedido' && owner.isNotEmpty) return owner;
+    return '';
+  }
 
   /// ¿El cliente ya tiene pedido/acuerdo/viaje bola activo? (una sola a la vez).
   static bool clienteTieneBolaActivaEnDoc(Map<String, dynamic> d, String uid) {
@@ -460,6 +494,9 @@ class BolaPuebloRepo {
 
     /// Si viene en rango [ofertaMin,ofertaMax] se guarda como [montoSugeridoRd]; si no, usa la base bola.
     double? montoPropuestoRd,
+
+    /// Opcional (pedido cliente): Carro, Jeepeta, etc. Si vacío, cualquier taxista bola puede ofertar.
+    String? tipoVehiculoPreferido,
   }) async {
     final t = tipo.trim().toLowerCase();
     if (!tipos.contains(t)) throw Exception('Tipo inválido');
@@ -491,6 +528,10 @@ class BolaPuebloRepo {
       }
     }
 
+    final String? preferidoNorm = t == 'pedido'
+        ? _normalizarTipoVehiculoPreferidoBola(tipoVehiculoPreferido)
+        : null;
+
     final doc = <String, dynamic>{
       'createdByUid': uid.trim(),
       'createdByRol': rol.trim().toLowerCase(),
@@ -512,6 +553,7 @@ class BolaPuebloRepo {
       'comisionPorcentaje': PlataformaEconomia.comisionViajePorcentaje,
       'createdAt': FieldValue.serverTimestamp(),
       'updatedAt': FieldValue.serverTimestamp(),
+      if (preferidoNorm != null) 'tipoVehiculoPreferido': preferidoNorm,
     };
     final bool coordsOk = origenLat != null &&
         origenLon != null &&
@@ -553,6 +595,7 @@ class BolaPuebloRepo {
             tipoServicio: 'bola_ahorro',
             bolaPuebloId: ref.id,
             comisionPorcentajeViaje: PlataformaEconomia.comisionViajePorcentaje,
+            tipoVehiculoSolicitadoOverride: preferidoNorm,
           );
           debugPrint(
             '[BOLA_AHORRO] crearViajeEspejo OK viajeId=$viajeIdEspejo bolaId=${ref.id}',
@@ -634,11 +677,41 @@ class BolaPuebloRepo {
   ///
   /// - [pedido] (cliente): lo ven taxistas y el dueño.
   /// - [oferta] (conductor): lo ven clientes y el dueño.
+  ///
+  /// Si el pedido trae [tipoVehiculoPreferido], solo lo ven taxistas con el mismo
+  /// tipo registrado (misma regla que taxi). Sin ese campo, todos los taxistas bola
+  /// lo ven (negociación abierta como hoy).
+  static bool taxistaPuedeVerPedidoPorVehiculo(
+    Map<String, dynamic> bolaData,
+    Map<String, dynamic>? uData,
+  ) {
+    final String pref = (bolaData['tipoVehiculoPreferido'] ?? '')
+        .toString()
+        .trim();
+    if (pref.isEmpty) return true;
+    final String solicitado =
+        TarifasTramosConfig.normalizarClaveVehiculo(pref);
+    if (solicitado.isEmpty) return true;
+    if (solicitado == 'motor') {
+      return VehiculoSolicitadoPool.tipoConductorDesdeUsuario(uData) ==
+          'motor';
+    }
+    return VehiculoSolicitadoPool.conductorPuedeTomarPorVehiculo(
+      viajeData: <String, dynamic>{
+        'tipoServicio': 'bola_ahorro',
+        'tipoVehiculoSolicitado': solicitado,
+      },
+      tipoVehiculoConductor:
+          VehiculoSolicitadoPool.tipoConductorDesdeUsuario(uData),
+    );
+  }
+
   static bool visibleEnTableroParaUsuario(
     Map<String, dynamic> m,
     String uid, {
     String? bolaId,
     String? rol,
+    Map<String, dynamic>? usuarioData,
   }) {
     if (!visibleEnTablero(m, uid, bolaId: bolaId)) return false;
 
@@ -655,7 +728,10 @@ class BolaPuebloRepo {
     if (estado != 'abierta') return false;
 
     final String tipo = (m['tipo'] ?? '').toString().trim().toLowerCase();
-    if (tipo == 'pedido') return _esRolTaxista(r);
+    if (tipo == 'pedido') {
+      if (!_esRolTaxista(r)) return false;
+      return taxistaPuedeVerPedidoPorVehiculo(m, usuarioData);
+    }
     if (tipo == 'oferta') return _esRolCliente(r) && !_esRolTaxista(r);
     return false;
   }
@@ -701,44 +777,23 @@ class BolaPuebloRepo {
     if (bolaId.trim().isEmpty) throw Exception('Publicación inválida');
     if (fromUid.trim().isEmpty) throw Exception('Sesión inválida');
     if (montoRd <= 0) throw Exception('Monto inválido');
-    final pubSnap = await _col.doc(bolaId).get();
-    if (!pubSnap.exists) throw Exception('Publicación no encontrada');
-    final pub = pubSnap.data() ?? <String, dynamic>{};
-    final double minRd = ((pub['ofertaMinRd'] ?? 0) as num).toDouble();
-    final double maxRd = ((pub['ofertaMaxRd'] ?? 0) as num).toDouble();
-    _exigirMontoEnRangoBola(montoRd: montoRd, minRd: minRd, maxRd: maxRd);
-
-    final String uid = fromUid.trim();
-    final String rol = fromRol.trim().toLowerCase();
-    final String tipoPub = (pub['tipo'] ?? '').toString().trim().toLowerCase();
-    await _retirarOfertasPendientes(
-      bolaId: bolaId,
-      match: (Map<String, dynamic> m) =>
-          (m['fromUid'] ?? '').toString() == uid &&
-          m['esContraofertaCliente'] != true &&
-          m['esContraofertaConductor'] != true,
-    );
-    if ((rol == 'taxista' || rol == 'driver') && tipoPub == 'pedido') {
-      await _retirarOfertasPendientes(
-        bolaId: bolaId,
-        match: (Map<String, dynamic> m) =>
-            m['esContraofertaCliente'] == true &&
-            (m['contraOfertaParaUid'] ?? '').toString() == uid,
-      );
+    try {
+      final callable = FirebaseFunctions.instanceFor(region: 'us-central1')
+          .httpsCallable('enviarOfertaBola');
+      await callable.call(<String, dynamic>{
+        'bolaId': bolaId.trim(),
+        'fromNombre': fromNombre.trim(),
+        'fromRol': fromRol.trim().toLowerCase(),
+        'montoRd': double.parse(montoRd.toStringAsFixed(2)),
+        'mensaje': mensaje.trim(),
+      });
+    } on FirebaseFunctionsException catch (e) {
+      final msg = (e.message ?? '').trim();
+      if (msg.isNotEmpty) {
+        throw Exception(msg);
+      }
+      throw Exception(e.code);
     }
-
-    await _ofertasCol(bolaId).add(<String, dynamic>{
-      'fromUid': fromUid.trim(),
-      'fromNombre': fromNombre.trim().isEmpty ? 'Usuario' : fromNombre.trim(),
-      'fromRol': fromRol.trim().toLowerCase(),
-      'montoRd': double.parse(montoRd.toStringAsFixed(2)),
-      'mensaje': mensaje.trim(),
-      'estado': 'pendiente',
-      'createdAt': FieldValue.serverTimestamp(),
-      'updatedAt': FieldValue.serverTimestamp(),
-    });
-    // No actualizar el doc padre aquí: las reglas solo permiten merge al dueño/asignados;
-    // un taxista ofertando no cumple eso y Firestore devolvía permission-denied.
   }
 
   /// Pedido publicado por el cliente: propone otro monto al conductor (quien ya envió una oferta).
@@ -858,8 +913,44 @@ class BolaPuebloRepo {
     });
   }
 
+  static Future<BolaAceptarAcuerdoResult> _aceptarAcuerdoViaCallable({
+    required String nombreCallable,
+    required String bolaId,
+    required String ofertaId,
+  }) async {
+    final callable = FirebaseFunctions.instanceFor(region: 'us-central1')
+        .httpsCallable(nombreCallable);
+    final HttpsCallableResult result = await callable.call(<String, dynamic>{
+      'bolaId': bolaId.trim(),
+      'ofertaId': ofertaId.trim(),
+    });
+    final Object? raw = result.data;
+    final Map<String, dynamic> map = raw is Map
+        ? Map<String, dynamic>.from(raw)
+        : <String, dynamic>{};
+    if (map['ok'] != true || map['espejoSincronizado'] != true) {
+      throw Exception(
+        'No se pudo enlazar el viaje espejo. Volvé a tocar Aceptar.',
+      );
+    }
+    await ViajesRepo.enlazarViajeEspejoBolaOperativo(bolaId: bolaId);
+    return BolaAceptarAcuerdoResult(
+      idempotent: map['idempotent'] == true,
+      espejoSincronizado: true,
+    );
+  }
+
+  /// Reintenta enlazar el viaje espejo tras un acuerdo (sin repetir aceptación).
+  static Future<bool> reintentarEnlaceEspejoBola({
+    required String bolaId,
+  }) async {
+    final String? linked =
+        await ViajesRepo.enlazarViajeEspejoBolaOperativo(bolaId: bolaId);
+    return linked != null && linked.trim().isNotEmpty;
+  }
+
   /// Conductor acepta el monto que propuso el pasajero (contraoferta).
-  static Future<void> aceptarContraofertaClienteBola({
+  static Future<BolaAceptarAcuerdoResult> aceptarContraofertaClienteBola({
     required String bolaId,
     required String ofertaId,
   }) async {
@@ -867,13 +958,11 @@ class BolaPuebloRepo {
       throw Exception('Datos inválidos');
     }
     try {
-      final callable = FirebaseFunctions.instanceFor(region: 'us-central1')
-          .httpsCallable('aceptarContraofertaClienteBola');
-      await callable.call(<String, dynamic>{
-        'bolaId': bolaId.trim(),
-        'ofertaId': ofertaId.trim(),
-      });
-      await ViajesRepo.enlazarViajeEspejoBolaOperativo(bolaId: bolaId);
+      return await _aceptarAcuerdoViaCallable(
+        nombreCallable: 'aceptarContraofertaClienteBola',
+        bolaId: bolaId,
+        ofertaId: ofertaId,
+      );
     } on FirebaseFunctionsException catch (e) {
       final msg = (e.message ?? '').trim();
       if (msg.isNotEmpty) {
@@ -884,7 +973,7 @@ class BolaPuebloRepo {
   }
 
   /// Pasajero acepta el monto que propuso el conductor (contraoferta en «Voy para»).
-  static Future<void> aceptarContraofertaConductorBola({
+  static Future<BolaAceptarAcuerdoResult> aceptarContraofertaConductorBola({
     required String bolaId,
     required String ofertaId,
   }) async {
@@ -892,13 +981,11 @@ class BolaPuebloRepo {
       throw Exception('Datos inválidos');
     }
     try {
-      final callable = FirebaseFunctions.instanceFor(region: 'us-central1')
-          .httpsCallable('aceptarContraofertaConductorBola');
-      await callable.call(<String, dynamic>{
-        'bolaId': bolaId.trim(),
-        'ofertaId': ofertaId.trim(),
-      });
-      await ViajesRepo.enlazarViajeEspejoBolaOperativo(bolaId: bolaId);
+      return await _aceptarAcuerdoViaCallable(
+        nombreCallable: 'aceptarContraofertaConductorBola',
+        bolaId: bolaId,
+        ofertaId: ofertaId,
+      );
     } on FirebaseFunctionsException catch (e) {
       final msg = (e.message ?? '').trim();
       if (msg.isNotEmpty) {
@@ -983,7 +1070,7 @@ class BolaPuebloRepo {
   }
 
   /// Confirma el acuerdo vía Cloud Function (Admin SDK); el cliente no escribe el batch en Firestore.
-  static Future<void> aceptarOferta({
+  static Future<BolaAceptarAcuerdoResult> aceptarOferta({
     required String bolaId,
     required String ofertaId,
   }) async {
@@ -991,13 +1078,11 @@ class BolaPuebloRepo {
       throw Exception('Datos inválidos');
     }
     try {
-      final callable = FirebaseFunctions.instanceFor(region: 'us-central1')
-          .httpsCallable('aceptarOfertaBola');
-      await callable.call(<String, dynamic>{
-        'bolaId': bolaId.trim(),
-        'ofertaId': ofertaId.trim(),
-      });
-      await ViajesRepo.enlazarViajeEspejoBolaOperativo(bolaId: bolaId);
+      return await _aceptarAcuerdoViaCallable(
+        nombreCallable: 'aceptarOfertaBola',
+        bolaId: bolaId,
+        ofertaId: ofertaId,
+      );
     } on FirebaseFunctionsException catch (e) {
       final msg = (e.message ?? '').trim();
       if (msg.isNotEmpty) {

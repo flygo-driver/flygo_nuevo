@@ -8,7 +8,7 @@
 //   android/app/src/main/res/values/strings.xml → google_maps_api_key
 
 /// Nombre visible: launcher, título de ventana / MaterialApp, tiendas.
-const String kAppDisplayName = 'RAI Driver';
+const String kAppDisplayName = 'Rai Driver';
 
 class AppKeys {
   /// Cliente OAuth Web del proyecto flygo-rd (client_type 3 en google-services.json).

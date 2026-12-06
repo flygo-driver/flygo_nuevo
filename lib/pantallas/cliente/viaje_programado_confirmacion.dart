@@ -18,6 +18,7 @@ import 'package:flygo_nuevo/utils/viaje_pool_taxista_gate.dart';
 import 'package:flygo_nuevo/widgets/rai_back_button.dart';
 import 'package:flygo_nuevo/widgets/shell_tab_nav.dart';
 import 'package:flygo_nuevo/widgets/turismo_mensaje_operaciones_panel.dart';
+import 'package:flygo_nuevo/widgets/cliente/cliente_viaje_cta_primary.dart';
 
 String _textoVentanaPoolCliente(int minutos) {
   if (minutos < 1) {
@@ -609,12 +610,13 @@ class _ViajeProgramadoConfirmacionState
     return _FaseReserva.enPool;
   }
 
-  void _irAViajeEnCursoOnce() {
+  void _abrirOverlayMapaViajeOnce() {
     if (_navegoAlMapa) return;
     _navegoAlMapa = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       ActiveTripService.cancelarForzarInicioClienteShell();
+      ActiveTripService.prepararOverlayViajeOperativoCliente(widget.viajeId);
       unawaited(
         NavigationService.clearAndGoViajeEnCursoCliente(
           preNav: Navigator.of(context, rootNavigator: true),
@@ -688,8 +690,14 @@ class _ViajeProgramadoConfirmacionState
           _stopTurismoProgramadoPoolTimer();
         }
 
+        if (fase == _FaseReserva.enPool &&
+            !widget.desdeListaReservas &&
+            (!esTurismo || turismoEnPoolPublico)) {
+          _abrirOverlayMapaViajeOnce();
+        }
+
         if (fase == _FaseReserva.conductorAsignado && !widget.desdeListaReservas) {
-          _irAViajeEnCursoOnce();
+          _abrirOverlayMapaViajeOnce();
           return PopScope(
             canPop: false,
             onPopInvokedWithResult: (bool didPop, Object? result) {
@@ -991,7 +999,9 @@ class _ViajeProgramadoConfirmacionState
                 ],
                 if (fase == _FaseReserva.conductorAsignado) ...[
                   const SizedBox(height: 16),
-                  FilledButton.icon(
+                  ClienteViajeCtaPrimary(
+                    label: 'Abrir viaje en el mapa',
+                    icon: Icons.map_outlined,
                     onPressed: _saliendoAlInicio
                         ? null
                         : () => unawaited(
@@ -1001,13 +1011,6 @@ class _ViajeProgramadoConfirmacionState
                                 forzarReabrir: true,
                               ),
                             ),
-                    icon: const Icon(Icons.map_outlined),
-                    label: const Text('Abrir viaje en el mapa'),
-                    style: FilledButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      backgroundColor: accent,
-                      foregroundColor: isDark ? Colors.black : Colors.white,
-                    ),
                   ),
                 ],
                 const SizedBox(height: 24),

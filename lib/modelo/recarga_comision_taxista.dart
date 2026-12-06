@@ -15,6 +15,7 @@ class RecargaComisionTaxista {
   final String estado;
   final DateTime? createdAt;
   final String? notaAdmin;
+  final String? azulOrderId;
 
   const RecargaComisionTaxista({
     required this.id,
@@ -30,6 +31,7 @@ class RecargaComisionTaxista {
     required this.estado,
     this.createdAt,
     this.notaAdmin,
+    this.azulOrderId,
   });
 
   static RecargaComisionTaxista fromDoc(
@@ -51,6 +53,7 @@ class RecargaComisionTaxista {
       estado: (m['estado'] ?? '').toString(),
       createdAt: created is Timestamp ? created.toDate() : null,
       notaAdmin: m['notaAdmin']?.toString(),
+      azulOrderId: m['azulOrderId']?.toString(),
     );
   }
 

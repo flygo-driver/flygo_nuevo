@@ -10,6 +10,7 @@ import 'package:flygo_nuevo/widgets/cuenta_open_ask_deposito_panel.dart';
 import 'package:flygo_nuevo/pantallas/comun/configuracion_perfil.dart';
 import 'package:flygo_nuevo/pantallas/comun/soporte.dart';
 import 'package:flygo_nuevo/pantallas/taxista/billetera_taxista.dart';
+import 'package:flygo_nuevo/pantallas/taxista/billetera_taxista_screen.dart';
 import 'package:flygo_nuevo/pantallas/taxista/documentos_taxista.dart';
 import 'package:flygo_nuevo/pantallas/taxista/ganancia_taxista.dart';
 import 'package:flygo_nuevo/pantallas/taxista/historial_viajes_taxista.dart';
@@ -28,14 +29,10 @@ import 'package:flygo_nuevo/servicios/rai_ubicacion_ui_constants.dart';
 import 'package:flygo_nuevo/widgets/rai_ubicacion_config_panel.dart';
 import 'package:flygo_nuevo/widgets/rai_ubicacion_rol.dart';
 import 'package:flygo_nuevo/widgets/rai_driver_ui.dart';
+import 'package:flygo_nuevo/widgets/saldo_ganancias_chip.dart';
 
 String _pctLabel(double p) =>
     p == p.roundToDouble() ? p.round().toString() : p.toStringAsFixed(1);
-
-String _subtituloRepartoComision(double c) {
-  final t = 100.0 - c;
-  return 'Saldo ${_pctLabel(t)} %, comisión ${_pctLabel(c)} %';
-}
 
 String _subtituloGananciasComision(double c) {
   final t = 100.0 - c;
@@ -140,6 +137,9 @@ class TaxistaCuentaTab extends StatelessWidget {
     return RaiDriverTabScaffold(
       title: 'Cuenta',
       subtitle: 'Perfil, finanzas y ajustes',
+      headerTrailing: const [
+        SaldoGananciasChip(),
+      ],
       body: ListView(
         padding: const EdgeInsets.fromLTRB(
           16,
@@ -257,6 +257,8 @@ class TaxistaCuentaTab extends StatelessWidget {
                 );
               },
             ),
+            const SizedBox(height: 12),
+            _CuentaGananciasTarjetaAcceso(uidTaxista: uid),
             const SizedBox(height: 8),
             const Padding(
               padding: EdgeInsets.only(bottom: 8),
@@ -289,11 +291,23 @@ class TaxistaCuentaTab extends StatelessWidget {
                           ),
                         ),
                         _CuentaMenuRow(
+                          icon: Icons.credit_card_rounded,
+                          iconBg: const Color(0xFF1B8A4A).withValues(alpha: 0.14),
+                          iconFg: const Color(0xFF1B8A4A),
+                          title: 'Mis ganancias (tarjetas)',
+                          subtitle: 'Saldo acumulado y retiro a tu banco',
+                          onTap: () => _openPage(
+                            context,
+                            const BilleteraTaxistaScreen(),
+                          ),
+                        ),
+                        _CuentaMenuRow(
                           icon: Icons.account_balance_wallet_rounded,
                           iconBg: const Color(0xFF0D9488).withValues(alpha: 0.14),
                           iconFg: const Color(0xFF0D9488),
-                          title: 'Billetera',
-                          subtitle: _subtituloRepartoComision(c),
+                          title: 'Prepago y saldos',
+                          subtitle:
+                              'Resumen operativo y movimientos anteriores',
                           onTap: () =>
                               _openPage(context, const BilleteraTaxista()),
                         ),
@@ -915,6 +929,122 @@ class _CuentaSaldoCard extends StatelessWidget {
           ],
         ],
       ),
+    );
+  }
+}
+
+/// Acceso visible a billetera v2 (tarjetas); no depende del saldo prepago.
+class _CuentaGananciasTarjetaAcceso extends StatelessWidget {
+  const _CuentaGananciasTarjetaAcceso({required this.uidTaxista});
+
+  final String uidTaxista;
+
+  static const Color _verdeOscuro = Color(0xFF146B3A);
+  static const Color _verdeClaro = Color(0xFF1B8A4A);
+
+  void _abrir(BuildContext context) {
+    _openPage(context, const BilleteraTaxistaScreen());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+      stream: FirebaseFirestore.instance
+          .collection(BilleteraTaxistaScreen.coleccion)
+          .doc(uidTaxista)
+          .snapshots(),
+      builder: (context, snap) {
+        final saldo = BilleteraTaxistaScreen.saldoAFavorDesdeDoc(
+          snap.data?.data(),
+        );
+        final cargando =
+            snap.connectionState == ConnectionState.waiting && !snap.hasData;
+
+        return Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: () => _abrir(context),
+            borderRadius: BorderRadius.circular(18),
+            child: Ink(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(18),
+                gradient: const LinearGradient(
+                  colors: <Color>[_verdeOscuro, _verdeClaro],
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                ),
+                boxShadow: <BoxShadow>[
+                  BoxShadow(
+                    color: _verdeOscuro.withValues(alpha: 0.28),
+                    blurRadius: 14,
+                    offset: const Offset(0, 6),
+                  ),
+                ],
+              ),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 14, 16),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.credit_card_rounded,
+                      color: Colors.white,
+                      size: 36,
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Mis ganancias (tarjetas)',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w800,
+                              fontSize: 16,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Saldo para retiro a tu banco',
+                            style: TextStyle(
+                              color: Colors.white.withValues(alpha: 0.88),
+                              fontSize: 12.5,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          if (cargando)
+                            const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white70,
+                              ),
+                            )
+                          else
+                            Text(
+                              FormatosMoneda.rd(saldo),
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.w900,
+                                fontSize: 22,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      color: Colors.white.withValues(alpha: 0.9),
+                      size: 28,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

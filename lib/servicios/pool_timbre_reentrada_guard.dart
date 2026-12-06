@@ -3,13 +3,22 @@
 abstract final class PoolTimbreReentradaGuard {
   PoolTimbreReentradaGuard._();
 
-  static const Duration _ventanaSilencio = Duration(seconds: 8);
+  /// Cubre factura/post-viaje y vuelta al pool sin timbrar ofertas viejas.
+  static const Duration _ventanaSilencioTrasFinalizar = Duration(seconds: 60);
 
   static int? _silenciarHastaMs;
 
-  static void marcarTrasFinalizarViaje() {
-    _silenciarHastaMs =
-        DateTime.now().millisecondsSinceEpoch + _ventanaSilencio.inMilliseconds;
+  /// Activa silencio inteligente tras cerrar un viaje (no es una oferta nueva).
+  static void marcarTrasFinalizarViaje({
+    Duration? duracion,
+  }) {
+    final Duration ventana = duracion ?? _ventanaSilencioTrasFinalizar;
+    final int hasta =
+        DateTime.now().millisecondsSinceEpoch + ventana.inMilliseconds;
+    final int? prev = _silenciarHastaMs;
+    if (prev == null || hasta > prev) {
+      _silenciarHastaMs = hasta;
+    }
   }
 
   static bool get activo {
@@ -21,4 +30,5 @@ abstract final class PoolTimbreReentradaGuard {
     }
     return true;
   }
+
 }

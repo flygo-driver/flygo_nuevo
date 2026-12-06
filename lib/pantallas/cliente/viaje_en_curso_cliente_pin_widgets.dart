@@ -195,6 +195,13 @@ mixin _ViajeEnCursoClientePinWidgets on State<ViajeEnCursoCliente> {
     );
   }
 
+  void _togglePinVerificacionExpandido() {
+    _pinHost.setState(() {
+      _pinHost._pinVerificacionExpandido =
+          !_pinHost._pinVerificacionExpandido;
+    });
+  }
+
   Widget _buildCodigoVerificacionClienteSection({
     required String codigoVerificacion,
     required bool codigoVerificado,
@@ -203,6 +210,7 @@ mixin _ViajeEnCursoClientePinWidgets on State<ViajeEnCursoCliente> {
     required bool esMotor,
     String? viajeIdParaActualizar,
     bool integradoEnPanelConductor = false,
+    bool desplegable = false,
   }) {
     final EdgeInsets sectionMargin = integradoEnPanelConductor
         ? EdgeInsets.zero
@@ -277,37 +285,138 @@ mixin _ViajeEnCursoClientePinWidgets on State<ViajeEnCursoCliente> {
           ),
         );
       }
+      final BoxDecoration pinCardDecoration = BoxDecoration(
+        gradient: LinearGradient(
+          colors: gradientColors,
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: accentColor, width: 1.6),
+      );
+
+      if (desplegable && !_pinHost._pinVerificacionExpandido) {
+        final String pinVisible =
+            pin.length == 6 ? pin : codigoVerificacion.trim();
+        return Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(18),
+            onTap: _togglePinVerificacionExpandido,
+            child: Container(
+              margin: sectionMargin,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+              decoration: pinCardDecoration,
+              child: Row(
+                children: <Widget>[
+                  Icon(Icons.verified_user_rounded, color: accentColor),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          'Tu código de verificación',
+                          style: TextStyle(
+                            color: Colors.white.withValues(alpha: 0.95),
+                            fontWeight: FontWeight.w800,
+                            fontSize: 13.5,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          pinVisible.isNotEmpty
+                              ? pinVisible
+                              : 'Tocá para ver el código',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: pin.length == 6 ? 20 : 14,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: pin.length == 6 ? 5 : 0,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Tocá para ver código completo',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: Colors.white.withValues(alpha: 0.55),
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Icon(
+                    Icons.expand_more_rounded,
+                    color: accentColor.withValues(alpha: 0.9),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      }
+
       return Container(
         margin: sectionMargin,
         padding: EdgeInsets.all(sectionPadding),
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            colors: gradientColors,
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-          ),
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: accentColor, width: 1.6),
-        ),
+        decoration: pinCardDecoration,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Row(
-              children: [
-                Icon(Icons.verified_user_rounded, color: accentColor),
-                const SizedBox(width: 8),
-                const Expanded(
-                  child: Text(
-                    'Tu código de verificación',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w800,
-                      fontSize: 16,
+            if (desplegable)
+              Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: _togglePinVerificacionExpandido,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Row(
+                      children: [
+                        Icon(Icons.verified_user_rounded, color: accentColor),
+                        const SizedBox(width: 8),
+                        const Expanded(
+                          child: Text(
+                            'Tu código de verificación',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w800,
+                              fontSize: 16,
+                            ),
+                          ),
+                        ),
+                        Icon(
+                          Icons.expand_less_rounded,
+                          color: Colors.white.withValues(alpha: 0.8),
+                        ),
+                      ],
                     ),
                   ),
                 ),
-              ],
-            ),
+              )
+            else
+              Row(
+                children: [
+                  Icon(Icons.verified_user_rounded, color: accentColor),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'Tu código de verificación',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 16,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             const SizedBox(height: 6),
             Text(
               estadoBase == EstadosViaje.aBordo
@@ -365,23 +474,32 @@ mixin _ViajeEnCursoClientePinWidgets on State<ViajeEnCursoCliente> {
                   ),
                 const Spacer(),
                 TextButton.icon(
-                onPressed: () {
-                  final String copiar =
-                      pin.length == 6 ? pin : codigoVerificacion;
-                  Clipboard.setData(ClipboardData(text: copiar));
-                  if (!mounted) return;
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Código copiado.')),
-                  );
-                },
-                icon: const Icon(Icons.copy_rounded, size: 18),
-                label: const Text(
-                  'Copiar código',
-                  style: TextStyle(fontWeight: FontWeight.w700),
+                  onPressed: () {
+                    final String copiar =
+                        pin.length == 6 ? pin : codigoVerificacion;
+                    Clipboard.setData(ClipboardData(text: copiar));
+                    if (!mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Código copiado.')),
+                    );
+                  },
+                  icon: const Icon(Icons.copy_rounded, size: 18),
+                  label: const Text(
+                    'Copiar código',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
                 ),
-              ),
               ],
             ),
+            if (viajeIdParaActualizar != null &&
+                viajeIdParaActualizar.trim().isNotEmpty &&
+                !codigoVerificado) ...[
+              const SizedBox(height: 12),
+              EvidenciaSeguridadPinButton(
+                viajeId: viajeIdParaActualizar,
+                compact: true,
+              ),
+            ],
           ],
         ),
       );

@@ -37,8 +37,8 @@ android {
         // Play (ago 2026): API objetivo 36 (Android 16). No depender de flutter.targetSdkVersion (35).
         targetSdk = 36
 
-        versionCode = 47
-        versionName = "1.0.19"
+        versionCode = 48
+        versionName = "1.0.20"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -50,7 +50,7 @@ android {
         create("cliente") {
             dimension = "tipo"
             applicationId = "com.flygo.rd2"
-            resValue("string", "app_name", "RAI Driver")
+            resValue("string", "app_name", "Rai Driver")
         }
         create("conductor") {
             dimension = "tipo"

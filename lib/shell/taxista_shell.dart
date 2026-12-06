@@ -24,6 +24,7 @@ import 'package:flygo_nuevo/servicios/rai_ubicacion_taxista_service.dart';
 import 'package:flygo_nuevo/servicios/ubicacion_taxista.dart';
 import 'package:flygo_nuevo/widgets/bola_cancelacion_listener.dart';
 import 'package:flygo_nuevo/widgets/bola_post_factura_listener.dart';
+import 'package:flygo_nuevo/widgets/bola_post_factura_isolation_listener.dart';
 import 'package:flygo_nuevo/widgets/corporativo_auto_abrir_watcher.dart';
 import 'package:flygo_nuevo/widgets/taxista_post_viaje_listener.dart';
 import 'package:flygo_nuevo/widgets/viaje_overlay_error_shield.dart';
@@ -70,7 +71,9 @@ class _TaxistaShellState extends State<TaxistaShell> {
         ),
       ),
     );
-    if (!BolaAhorroPoolIsolation.bloquearInterferenciaEnFlujoPool()) {
+    if (BolaAhorroPoolIsolation.bloquearInterferenciaEnFlujoPool()) {
+      core = BolaPostFacturaIsolationListener(child: core);
+    } else {
       core = BolaCancelacionListener(
         child: BolaPostFacturaListener(child: core),
       );

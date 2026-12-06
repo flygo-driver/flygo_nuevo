@@ -20,6 +20,7 @@ import '../../servicios/roles_service.dart';
 import '../../servicios/pagos_taxista_repo.dart';
 import '../../servicios/taxista_operacion_gate.dart';
 import '../../navegacion/taxista_operacion_nav.dart';
+import '../../utils/vehiculo_solicitado_pool.dart';
 import '../../utils/viaje_pool_taxista_gate.dart';
 import '../../utils/multiparada_ruta_helper.dart';
 import 'package:flygo_nuevo/utils/viaje_navegacion_resolver.dart';
@@ -573,11 +574,16 @@ class _DetalleViajeState extends State<DetalleViaje> {
                       ViajePoolTaxistaGate.esTurismoSoloAdminPendiente(d);
                   final poolModo =
                       ViajePoolTaxistaGate.poolModoConductorDesdeUsuario(ud);
+                  final String tipoVehiculoConductor =
+                      VehiculoSolicitadoPool.tipoConductorDesdeUsuario(ud);
+                  final String etiquetaVehiculoPedido =
+                      VehiculoSolicitadoPool.etiquetaPidenClienteDesdeViaje(d);
                   final puedeTomarPool =
                       ViajePoolTaxistaGate.viajeTomableEnPool(
                     d,
                     uid,
                     poolModoConductor: poolModo,
+                    tipoVehiculoConductor: tipoVehiculoConductor,
                   );
                   final puedeTomarTurismoPool =
                       ViajePoolTaxistaGate.esTurismoPoolTomable(d);
@@ -619,6 +625,15 @@ class _DetalleViajeState extends State<DetalleViaje> {
                       return poolModo == TaxistaPoolModoConductor.motor
                           ? 'Este viaje es de carro/taxi. Tu perfil es de motores.'
                           : 'Este viaje es de motores. Tu perfil es vehículo.';
+                    }
+                    if (!VehiculoSolicitadoPool.conductorPuedeTomarPorVehiculo(
+                      viajeData: d,
+                      tipoVehiculoConductor: tipoVehiculoConductor,
+                    )) {
+                      return VehiculoSolicitadoPool.mensajeRechazoClaim(
+                        viajeData: d,
+                        tipoVehiculoConductor: tipoVehiculoConductor,
+                      );
                     }
                     return null;
                   }
@@ -864,7 +879,11 @@ class _DetalleViajeState extends State<DetalleViaje> {
                         _chip('📅 $fecha'),
                         _chip('💳 $metodoPago'),
                         if (tipoServicio != 'normal') _chip('🚗 $tipoServicio'),
-                        if (tipoVehiculo.isNotEmpty) _chip('🚘 $tipoVehiculo'),
+                        if (etiquetaVehiculoPedido.isNotEmpty &&
+                            tipoServicio == 'normal')
+                          _chip('🚘 $etiquetaVehiculoPedido')
+                        else if (tipoVehiculo.isNotEmpty)
+                          _chip('🚘 $tipoVehiculo'),
                         if (marca.isNotEmpty && modelo.isNotEmpty)
                           _chip('$marca $modelo'),
                         if (color.isNotEmpty) _chip('🎨 $color'),

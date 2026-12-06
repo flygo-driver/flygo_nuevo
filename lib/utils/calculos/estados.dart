@@ -223,15 +223,41 @@ class EstadosViaje {
     return n == aBordo || n == enCurso;
   }
 
-  /// Si el botón “Cancelar viaje” debe mostrarse al cliente.
-  static bool clientePuedeCancelarViajeDesdeApp(String estadoRaw) {
+  /// Estados en los que cliente y taxista pueden cancelar antes de abordar
+  /// (misma lista que Cloud Functions `cancelarViaje*Seguro`).
+  static const Set<String> estadosCancelablesAntesAbordarApp = {
+    pendiente,
+    pendientePago,
+    'pendiente_admin',
+    'buscando',
+    'disponible',
+    aceptado,
+    enCaminoPickup,
+    enOrigenEsperandoCodigo,
+    esperandoCodigoEncargado,
+    pendienteCodigo,
+  };
+
+  /// Cancelación permitida desde la app (cliente o taxista) antes de abordar.
+  static bool estadoEsCancelableApp(String estadoRaw) {
     final String n = normalizar(estadoRaw);
     if (n == completado || n == cancelado || n == rechazado) return false;
-    return !esEstadoSinCancelacionApp(n);
+    if (esEstadoSinCancelacionApp(estadoRaw)) return false;
+    return estadosCancelablesAntesAbordarApp.contains(n);
   }
 
-  /// Taxista/chofer turismo: misma regla que el cliente (solo antes de abordar).
-  static bool taxistaPuedeCancelarViajeDesdeApp(String estadoRaw) {
+  /// Si el botón “Cancelar viaje” debe mostrarse al cliente.
+  static bool clientePuedeCancelarViajeDesdeApp(String estadoRaw) {
+    return estadoEsCancelableApp(estadoRaw);
+  }
+
+  /// Taxista/chofer turismo: antes de abordar, o a bordo sin PIN verificado (salida sin fraude).
+  static bool taxistaPuedeCancelarViajeDesdeApp(
+    String estadoRaw, {
+    bool codigoVerificado = false,
+  }) {
+    final String n = normalizar(estadoRaw);
+    if (n == aBordo && !codigoVerificado) return true;
     return clientePuedeCancelarViajeDesdeApp(estadoRaw);
   }
 

@@ -5,14 +5,14 @@
 class PlataformaEconomia {
   PlataformaEconomia._();
 
-  static double _comisionViajePct = 10;
+  static double _comisionViajePct = 15;
   static double _comisionTransferenciaPct = 15;
   static double _comisionTarjetaPct = 15;
 
   /// Giras por cupos: % fijo del prepago (no sigue el % global del admin).
   static const double comisionGiraPorcentajeFijo = 10.0;
 
-  /// Efectivo / prepago (`config/comision.porcentaje`, default 10).
+  /// Efectivo / prepago (`config/comision.porcentaje`, default 15).
   static double get comisionViajePorcentaje => _comisionViajePct;
 
   /// Transferencia (`config/comision.porcentajeTransferencia`, default 15).

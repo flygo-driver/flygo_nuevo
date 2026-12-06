@@ -51,6 +51,7 @@ function queryFromRequest(req: { query: unknown }): Record<string, string> {
 async function buscarPagoPorOrderId(azulOrderId: string): Promise<{
   pagoAzulId: string;
   data: AnyMap;
+  coleccion: "pagos_azul" | "pagos_azul_gira";
 } | null> {
   const order = String(azulOrderId ?? "").trim();
   if (!order) return null;
@@ -59,9 +60,22 @@ async function buscarPagoPorOrderId(azulOrderId: string): Promise<{
     .where("azulOrderId", "==", order)
     .limit(1)
     .get();
-  if (q.empty) return null;
-  const doc = q.docs[0];
-  return { pagoAzulId: doc.id, data: (doc.data() ?? {}) as AnyMap };
+  if (!q.empty) {
+    const doc = q.docs[0];
+    return { pagoAzulId: doc.id, data: (doc.data() ?? {}) as AnyMap, coleccion: "pagos_azul" };
+  }
+  const qGira = await db()
+    .collection("pagos_azul_gira")
+    .where("azulOrderId", "==", order)
+    .limit(1)
+    .get();
+  if (qGira.empty) return null;
+  const gdoc = qGira.docs[0];
+  return {
+    pagoAzulId: gdoc.id,
+    data: (gdoc.data() ?? {}) as AnyMap,
+    coleccion: "pagos_azul_gira",
+  };
 }
 
 function redirectResultadoHtml(input: {
@@ -69,6 +83,8 @@ function redirectResultadoHtml(input: {
   mensaje: string;
   viajeId?: string;
   recargaId?: string;
+  poolId?: string;
+  reservaId?: string;
   rol?: "cliente" | "taxista";
   estado: "aprobado" | "declinado" | "cancelado" | "error";
 }): string {
@@ -78,6 +94,12 @@ function redirectResultadoHtml(input: {
   }
   if (input.recargaId) {
     parts.push(`recargaId=${encodeURIComponent(input.recargaId)}`);
+  }
+  if (input.poolId) {
+    parts.push(`poolId=${encodeURIComponent(input.poolId)}`);
+  }
+  if (input.reservaId) {
+    parts.push(`reservaId=${encodeURIComponent(input.reservaId)}`);
   }
   const rol = input.rol ?? (input.recargaId ? "taxista" : "cliente");
   parts.push(`rol=${encodeURIComponent(rol)}`);
@@ -119,7 +141,13 @@ async function resolverIdsRecargaAzul(input: {
   return { esRecarga: esRecargaFinal, recargaId, pagoAzulId, viajeId };
 }
 
-async function azulPagoPermitido(data: AnyMap | undefined): Promise<boolean> {
+async function azulPagoPermitido(data: AnyMap | undefined, coleccion?: string): Promise<boolean> {
+  if (coleccion === "pagos_azul_gira" || String(data?.dominio ?? "") === "pool_reserva") {
+    const { isPoolPagoTarjetaAzulHabilitado } = await import(
+      "./giras_agencia/agencia_comision_config.js"
+    );
+    return isPoolPagoTarjetaAzulHabilitado();
+  }
   const financeCfg = await getFinanceConfig();
   if (esPagoAzulRecargaTaxista(data)) {
     return financeCfg.recargaPrepagoAzulHabilitados;
@@ -129,8 +157,14 @@ async function azulPagoPermitido(data: AnyMap | undefined): Promise<boolean> {
 
 async function assertAzulHabilitado(): Promise<boolean> {
   const financeCfg = await getFinanceConfig();
+  const { isPoolPagoTarjetaAzulHabilitado } = await import(
+    "./giras_agencia/agencia_comision_config.js"
+  );
+  const poolGira = await isPoolPagoTarjetaAzulHabilitado();
   return (
-    financeCfg.pagosConTarjetaAzulHabilitados || financeCfg.recargaPrepagoAzulHabilitados
+    financeCfg.pagosConTarjetaAzulHabilitados ||
+    financeCfg.recargaPrepagoAzulHabilitados ||
+    poolGira
   );
 }
 
@@ -146,8 +180,8 @@ async function responderAzulPaymentLaunchHtml(
 ): Promise<boolean> {
   const cfg = readAzulRuntimeConfig();
   const authKey = getAzulAuthKey();
-  if (cfg.useStub || !cfg.storeId || !authKey) {
-    res.status(503).send("AZUL no configurado (credenciales o stub).");
+  if (!cfg.storeId || !authKey) {
+    res.status(503).send("AZUL no configurado (credenciales).");
     return false;
   }
 
@@ -156,17 +190,25 @@ async function responderAzulPaymentLaunchHtml(
     res.status(404).send("Orden de pago no encontrada.");
     return false;
   }
-  if (!(await azulPagoPermitido(pago.data))) {
+  if (!(await azulPagoPermitido(pago.data, pago.coleccion))) {
     res.status(403).send("Este tipo de pago AZUL está deshabilitado.");
     return false;
   }
 
+  const esGiraPool =
+    pago.coleccion === "pagos_azul_gira" ||
+    String(pago.data.dominio ?? "") === "pool_reserva";
   const esRecarga = esPagoAzulRecargaTaxista(pago.data);
   const viajeId = String(pago.data.viajeId ?? "").trim();
   const recargaId = String(pago.data.recargaId ?? "").trim();
+  const poolIdGira = String(pago.data.poolId ?? "").trim();
   const montoCents = Number(pago.data.montoCents ?? 0);
   const merchantName = getAzulMerchantName();
-  const customField1Value = esRecarga ? recargaId : viajeId;
+  const customField1Value = esGiraPool
+    ? `${poolIdGira}:${String(pago.data.reservaId ?? "")}`
+    : esRecarga
+      ? recargaId
+      : viajeId;
 
   const fields = buildAzulPaymentFormFields(
     {
@@ -299,7 +341,7 @@ async function procesarRetornoAzul(
 
   const cfg = readAzulRuntimeConfig();
   const authKey = getAzulAuthKey();
-  if (!authKey || cfg.useStub) {
+  if (!authKey || !cfg.storeId) {
     return {
       status: 503,
       html: redirectResultadoHtml({
@@ -353,7 +395,7 @@ async function procesarRetornoAzul(
   }
 
   const pago = await buscarPagoPorOrderId(azulOrderId);
-  if (pago && !(await azulPagoPermitido(pago.data))) {
+  if (pago && !(await azulPagoPermitido(pago.data, pago.coleccion))) {
     return {
       status: 403,
       html: redirectResultadoHtml({
@@ -364,6 +406,15 @@ async function procesarRetornoAzul(
     };
   }
 
+  const esGiraPool =
+    pago?.coleccion === "pagos_azul_gira" ||
+    String(pago?.data.dominio ?? "") === "pool_reserva";
+  const poolIdGira = String(
+    pago?.data.poolId ?? rawQuery.poolId ?? "",
+  ).trim();
+  const reservaIdGira = String(
+    pago?.data.reservaId ?? rawQuery.reservaId ?? "",
+  ).trim();
   const esRecarga = esPagoAzulRecargaTaxista(pago?.data);
   const viajeId = String(pago?.data.viajeId ?? rawQuery.viajeId ?? "").trim();
   const recargaId = String(pago?.data.recargaId ?? rawQuery.recargaId ?? "").trim();
@@ -372,6 +423,39 @@ async function procesarRetornoAzul(
   if (tipo === "approved" && azulReturnIsoAprobado(parsed.IsoCode, parsed.ResponseMessage)) {
     const body: AnyMap = { ...rawQuery };
     const reciboMeta = extraerMetadatosReciboAzul(body);
+    if (esGiraPool && poolIdGira && reservaIdGira && pagoAzulId) {
+      try {
+        const { aplicarCapturaAzulPoolReserva } = await import(
+          "./giras_agencia/azul_pool_captura.js"
+        );
+        await aplicarCapturaAzulPoolReserva({
+          poolId: poolIdGira,
+          reservaId: reservaIdGira,
+          pagoAzulId,
+          azulOrderId,
+          actorUid: "azul_return_approved",
+          reciboMeta,
+        });
+      } catch (e) {
+        logger.error("[azulReturn] aplicarCapturaAzulPoolReserva falló", {
+          azulOrderId,
+          poolIdGira,
+          reservaIdGira,
+          err: e,
+        });
+      }
+      return {
+        status: 200,
+        html: redirectResultadoHtml({
+          titulo: "Pago aprobado",
+          mensaje: "Tu asiento fue pagado con tarjeta. Volvé a RAI Driver (Mis giras).",
+          poolId: poolIdGira,
+          reservaId: reservaIdGira,
+          rol: "cliente",
+          estado: "aprobado",
+        }),
+      };
+    }
     const ids = await resolverIdsRecargaAzul({ pago, azulOrderId, rawQuery });
     if (ids.esRecarga && ids.recargaId && ids.pagoAzulId) {
       try {
@@ -422,6 +506,29 @@ async function procesarRetornoAzul(
   }
 
   if (tipo === "declined" && pagoAzulId) {
+    if (esGiraPool && poolIdGira && reservaIdGira) {
+      const { aplicarFalloAzulPoolReserva } = await import(
+        "./giras_agencia/azul_pool_captura.js"
+      );
+      await aplicarFalloAzulPoolReserva({
+        poolId: poolIdGira,
+        reservaId: reservaIdGira,
+        pagoAzulId,
+        azulOrderId,
+      });
+      return {
+        status: 200,
+        html: redirectResultadoHtml({
+          titulo: "Pago declinado",
+          mensaje:
+            parsed.ErrorDescription || parsed.ResponseMessage || "El banco no aprobó el pago.",
+          poolId: poolIdGira,
+          reservaId: reservaIdGira,
+          rol: "cliente",
+          estado: "declinado",
+        }),
+      };
+    }
     if (esRecarga && recargaId) {
       await aplicarFalloAzulRecargaTaxista({ recargaId, pagoAzulId, azulOrderId });
       return {

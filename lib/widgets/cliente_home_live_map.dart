@@ -11,6 +11,7 @@ import 'package:google_maps_flutter/google_maps_flutter.dart';
 
 import 'package:flygo_nuevo/design_system/rai_ds_colors.dart';
 import 'package:flygo_nuevo/servicios/distancia_service.dart';
+import 'package:flygo_nuevo/servicios/drivers_location_nearby_config.dart';
 import 'package:flygo_nuevo/servicios/drivers_location_nearby_repo.dart';
 import 'package:flygo_nuevo/utils/rai_map_presentation.dart';
 import 'package:flygo_nuevo/utils/rai_region_operativa.dart';
@@ -53,7 +54,8 @@ class ClienteHomeLiveMap extends StatefulWidget {
 class _ClienteHomeLiveMapState extends State<ClienteHomeLiveMap>
     with TickerProviderStateMixin {
   static const LatLng _fallbackCenter = RaiRegionOperativa.centroNacional;
-  static const double _kRadioKmConductores = 30;
+  static const double _kRadioKmConductores =
+      DriversLocationNearbyConfig.radioKmMapaCliente;
   static const int _kMaxConductoresCamara = 6;
   static const Duration _kAutoResumeCamara = Duration(seconds: 10);
 
@@ -299,7 +301,7 @@ class _ClienteHomeLiveMapState extends State<ClienteHomeLiveMap>
       uidAsignado: _miTaxistaAsignadoUid,
       uidCliente: uidCliente,
       radiusKm: _kRadioKmConductores,
-      maxResultados: 60,
+      maxResultados: DriversLocationNearbyConfig.maxConductoresMapaCliente,
       onUpdate: (DriversLocationNearbyUpdate update) {
         if (!mounted) return;
         _aplicarConductores(update);
@@ -445,6 +447,7 @@ class _ClienteHomeLiveMapState extends State<ClienteHomeLiveMap>
   }
 
   void _onCameraIdle() {
+    unawaited(_actualizarConsultaConductoresPorCamara());
     if (!_usuarioMovioCamara) return;
     _autoResumeTimer?.cancel();
     _autoResumeTimer = Timer(_kAutoResumeCamara, () {
@@ -452,6 +455,28 @@ class _ClienteHomeLiveMapState extends State<ClienteHomeLiveMap>
       setState(() => _usuarioMovioCamara = false);
       _programarAjusteCamara(inmediato: true);
     });
+  }
+
+  Future<void> _actualizarConsultaConductoresPorCamara() async {
+    final GoogleMapController? c = _map;
+    if (c == null || _nearbySession == null) return;
+    try {
+      final LatLngBounds bounds = await c.getVisibleRegion();
+      final LatLng centro = LatLng(
+        (bounds.northeast.latitude + bounds.southwest.latitude) / 2,
+        (bounds.northeast.longitude + bounds.southwest.longitude) / 2,
+      );
+      final double km = DistanciaService.calcularDistancia(
+        _center.latitude,
+        _center.longitude,
+        centro.latitude,
+        centro.longitude,
+      );
+      if (km >= 6) {
+        _center = centro;
+        _nearbySession?.update(center: centro);
+      }
+    } catch (_) {}
   }
 
   void _onUserGesture() {
@@ -487,16 +512,22 @@ class _ClienteHomeLiveMapState extends State<ClienteHomeLiveMap>
       final bool faseRecogida = esAsignado &&
           RaiMapVehicleIcons.faseRecogidaDesdeEstado(_estadoViajeActivo);
       final bool enViaje = d.enViaje;
-      final double bearing = RaiMapVehicleIcons.resolverBearing(
-        actual: pos,
-        headingGps: d.heading,
-        fallback: _driverAnim.bearingFor(d.uid),
+      final double bearing = _driverAnim.bearingFor(
+        d.uid,
+        fallback: RaiMapVehicleIcons.resolverBearing(
+          actual: d.position,
+          anterior: _driverAnim.displayPositions[d.uid],
+          headingGps: d.heading,
+          rutaPolyline: null,
+          fallback: 0,
+        ),
       );
 
       final BitmapDescriptor? iconoVeh =
           RaiMapVehicleIcons.iconoVistaCliente(
         esMiConductor: esAsignado,
         faseRecogida: faseRecogida,
+        ocupado: enViaje && !esAsignado,
       );
       final BitmapDescriptor icon = iconoVeh ??
           (enViaje
@@ -517,7 +548,7 @@ class _ClienteHomeLiveMapState extends State<ClienteHomeLiveMap>
               ? RaiMapVehicleIcons.rotationTaxiCliente(bearing)
               : 0,
           flat: usaIconoVehiculo,
-          zIndexInt: faseRecogida ? 6 : (d.online ? 2 : 1),
+          zIndexInt: esAsignado ? 9 : (enViaje ? 1 : (d.online ? 3 : 2)),
           infoWindow: InfoWindow(
             title: esAsignado
                 ? (faseRecogida ? 'Tu conductor viene' : 'Tu conductor')
@@ -628,7 +659,7 @@ class _ClienteHomeLiveMapState extends State<ClienteHomeLiveMap>
 
   String? _leyendaColores() {
     if (_conductoresCerca == 0 || _miTaxistaAsignadoUid != null) return null;
-    return 'Verde = disponible · Rojo = en viaje';
+    return 'Verde = disponible · Naranja = en viaje · Dorado = tu conductor';
   }
 
   @override

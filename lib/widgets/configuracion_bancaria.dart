@@ -77,16 +77,23 @@ class _ConfiguracionBancariaState extends State<ConfiguracionBancaria> {
     setState(() => _cargando = true);
     final user = FirebaseAuth.instance.currentUser;
     if (user != null) {
+      final banco = _bancoCtrl.text.trim();
+      final cuenta = _cuentaCtrl.text.trim();
+      final titular = _titularCtrl.text.trim();
+      final tipo = (_tipoCuenta ?? '').trim();
+      final completo =
+          banco.isNotEmpty && cuenta.isNotEmpty && tipo.isNotEmpty && titular.isNotEmpty;
       await FirebaseFirestore.instance
           .collection('usuarios')
           .doc(user.uid)
           .set({
-        'banco': _bancoCtrl.text.trim(),
-        'numeroCuenta': _cuentaCtrl.text.trim(),
-        'titularCuenta': _titularCtrl.text.trim(),
-        if (_tipoCuenta != null) 'tipoCuenta': _tipoCuenta,
+        'banco': banco,
+        'numeroCuenta': cuenta,
+        'titularCuenta': titular,
+        if (tipo.isNotEmpty) 'tipoCuenta': tipo,
         'cedula': _cedulaCtrl.text.trim(),
         'ciTaxista': _cedulaCtrl.text.trim(),
+        'datosBancariosCompletos': completo,
         'updatedAt': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
     }

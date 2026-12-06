@@ -15,6 +15,7 @@ import 'package:flygo_nuevo/servicios/distancia_service.dart';
 import 'package:flygo_nuevo/utils/formato_distancia_cercania.dart';
 import 'package:flygo_nuevo/utils/formatos_moneda.dart';
 import 'package:flygo_nuevo/utils/calculos/estados.dart';
+import 'package:flygo_nuevo/utils/vehiculo_solicitado_pool.dart';
 import 'package:flygo_nuevo/utils/viaje_pool_taxista_gate.dart';
 import 'package:flygo_nuevo/utils/trip_publish_windows.dart';
 import 'package:flygo_nuevo/servicios/notification_service.dart';
@@ -28,6 +29,7 @@ import 'package:flygo_nuevo/servicios/active_trip_service.dart';
 import 'package:flygo_nuevo/servicios/navigation_service.dart';
 import 'package:flygo_nuevo/servicios/pagos_taxista_repo.dart';
 import 'package:flygo_nuevo/servicios/pool_timbre_reentrada_guard.dart';
+import 'package:flygo_nuevo/servicios/taxista_pool_timbre_coalesce.dart';
 import 'package:flygo_nuevo/servicios/taxista_pool_timbre_dedupe.dart';
 import 'package:flygo_nuevo/navegacion/taxista_finanzas_nav.dart';
 import 'package:flygo_nuevo/servicios/ubicacion_taxista.dart';
@@ -57,8 +59,15 @@ class _Item {
 
   /// Km desde el taxista al punto de recogida; `null` si no hay coords → al final del listado.
   final double? distanciaKmPickup;
-  _Item(this.v, this.fecha, this.acceptAfter, this.esAhora,
-      this.distanciaKmPickup);
+  final String etiquetaVehiculoPedido;
+  _Item(
+    this.v,
+    this.fecha,
+    this.acceptAfter,
+    this.esAhora,
+    this.distanciaKmPickup,
+    this.etiquetaVehiculoPedido,
+  );
 
   double? get distanciaMetrosPickup =>
       distanciaKmPickup != null ? distanciaKmPickup! * 1000 : null;
@@ -218,6 +227,7 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
 
   /// Modo pool según registro (`motor` vs carro). Se actualiza con el doc del usuario.
   String _poolModoConductor = TaxistaPoolModoConductor.vehiculo;
+  String _tipoVehiculoConductor = '';
 
   bool _ignorarPrimeraEmisionTimbreAhora = true;
   bool _ignorarPrimeraEmisionTimbreProg = true;
@@ -225,6 +235,9 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
   bool _entradaInicialProcesada = false;
   bool _appEnForeground = true;
   bool _flushTimbreReentradaPendiente = false;
+  int _timbreEscuchaPoolDesdeMs = 0;
+
+  static const Duration _kViajeRecienteEnPoolParaTimbre = Duration(minutes: 3);
 
   static const List<String> _kEstadosPend = <String>[
     EstadosViaje.pendiente,
@@ -272,6 +285,8 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
     );
     _tabPool.addListener(_onPoolTabChanged);
     ShellTabController.taxistaPoolSubTab.addListener(_onTaxistaPoolSubTabRequest);
+    ShellTabController.taxistaPoolSembrarSinTimbreTick
+        .addListener(_onSembrarPoolSinTimbreTrasFinalizar);
 
     FirebaseAuth.instance.currentUser?.getIdToken(true);
 
@@ -282,8 +297,25 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
     });
 
     Future.microtask(() => NotificationService.I.ensureInited());
+    TaxistaPoolTimbreCoalesce.instance.configurar(
+      onCadaOferta: (
+        TaxistaPoolTimbreOferta o, {
+        required bool notificarBandeja,
+      }) async {
+        _vistosParaTimbre.add(o.clave);
+        TaxistaPoolTimbreDedupe.instance.marcarVisto(o.clave);
+        if (!notificarBandeja) return;
+        await _notificarOfertaEnBandejaSiAplica(
+          id: o.clave,
+          data: o.data,
+          titulo: o.titulo,
+          cuerpo: o.cuerpo,
+        );
+      },
+    );
     Future.microtask(() async {
       await _bootstrapPoolModoConductor();
+      await _bootstrapTipoVehiculoConductor();
       await _probarIndices();
       _arrancarTimbres();
       if (mounted) setState(() {});
@@ -469,6 +501,8 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
     _activeTripListener?.cancel();
     ShellTabController.taxistaPoolSubTab
         .removeListener(_onTaxistaPoolSubTabRequest);
+    ShellTabController.taxistaPoolSembrarSinTimbreTick
+        .removeListener(_onSembrarPoolSinTimbreTrasFinalizar);
     _tabPool.removeListener(_onPoolTabChanged);
     _tabPool.dispose();
     WidgetsBinding.instance.removeObserver(this);
@@ -476,6 +510,7 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
     _subTimbreProg?.cancel();
     _subTimbreBola?.cancel();
     _timer?.cancel();
+    TaxistaPoolTimbreCoalesce.instance.descartarPendientes();
     NotificationService.I.stopTimbre();
     super.dispose();
   }
@@ -501,6 +536,13 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
     if (_tabPool.indexIsChanging || !mounted) return;
     // Solo marcar vistas: el timbre suena con viajes nuevos en el stream, no al cambiar pestaña.
     unawaited(_marcarOfertasTabVistasSinTimbre(_tabPool.index));
+  }
+
+  void _onSembrarPoolSinTimbreTrasFinalizar() {
+    if (!mounted) return;
+    final String myUid = FirebaseAuth.instance.currentUser?.uid ?? '';
+    _marcarTodasLasOfertasInicialesSinTimbre(myUid);
+    unawaited(NotificationService.I.stopTimbre());
   }
 
   /// Tras finalizar viaje: marcar ofertas ya visibles como vistas sin timbre.
@@ -547,14 +589,14 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
     if (pendientes.isEmpty) return;
     if (_silenciarTimbreReentradaTrasFinalizar(pendientes)) return;
 
-    await NotificationService.I.playPoolOfferSoundInApp();
-    for (final item in pendientes) {
-      _vistosParaTimbre.add(item.id);
-      await _notificarOfertaEnBandejaSiAplica(
-        id: item.id,
-        data: item.data,
-        titulo: item.titulo,
-        cuerpo: item.cuerpo,
+    for (final _OfertaPoolPendiente item in pendientes) {
+      TaxistaPoolTimbreCoalesce.instance.encolar(
+        TaxistaPoolTimbreOferta(
+          clave: item.id,
+          data: item.data,
+          titulo: item.titulo,
+          cuerpo: item.cuerpo,
+        ),
       );
     }
   }
@@ -571,11 +613,45 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
   /// Primera carga del pool: revisa BOLA + AHORA + PROGRAMADOS (modo motor/vehículo).
   Future<void> _intentarEntradaInicialPool() async {
     if (_entradaInicialProcesada || !_appEnForeground) return;
-    // Bola puede tardar o venir vacío; basta AHORA + PROGRAMADOS para desbloquear timbre.
-    if (_ignorarPrimeraEmisionTimbreAhora || _ignorarPrimeraEmisionTimbreProg) {
-      return;
-    }
+    // Cualquier stream del pool (AHORA, PROG o Bola) basta para sembrar “ya vistos”.
+    final bool algunoListo = !_ignorarPrimeraEmisionTimbreAhora ||
+        !_ignorarPrimeraEmisionTimbreProg ||
+        !_ignorarPrimeraEmisionTimbreBola;
+    if (!algunoListo) return;
     await _procesarEntradaInicialPool();
+  }
+
+  DateTime? _fechaCreacionViajeDoc(Map<String, dynamic>? data) {
+    if (data == null) return null;
+    for (final String key in <String>[
+      'creadoEn',
+      'createdAt',
+      'actualizadoEn',
+    ]) {
+      final dynamic raw = data[key];
+      if (raw is fs.Timestamp) return raw.toDate();
+      if (raw is DateTime) return raw;
+      if (raw is String) {
+        final DateTime? p = DateTime.tryParse(raw);
+        if (p != null) return p;
+      }
+    }
+    return null;
+  }
+
+  /// Viaje publicado hace poco: al abrir el pool **sí** timbra (prueba cliente→taxista).
+  bool _viajeIngresoPoolRecienteParaTimbre(Map<String, dynamic>? data) {
+    final DateTime? creado = _fechaCreacionViajeDoc(data);
+    if (creado == null) return true;
+    final DateTime now = DateTime.now();
+    if (now.difference(creado) <= _kViajeRecienteEnPoolParaTimbre) {
+      return true;
+    }
+    if (_timbreEscuchaPoolDesdeMs > 0 &&
+        creado.millisecondsSinceEpoch >= _timbreEscuchaPoolDesdeMs - 8000) {
+      return true;
+    }
+    return false;
   }
 
   Future<void> _procesarEntradaInicialPool() async {
@@ -583,13 +659,57 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
     _entradaInicialProcesada = true;
 
     final myUid = FirebaseAuth.instance.currentUser?.uid ?? '';
-    final pendientes =
-        _idsOfertasNoVistasEnTab(_tabLogico, myUid);
+    final Iterable<int> tabs = _sinCompartidos
+        ? const <int>[1, 2]
+        : const <int>[0, 1, 2];
 
-    if (_silenciarTimbreReentradaTrasFinalizar(pendientes)) return;
+  final List<_OfertaPoolPendiente> recientesAhora = <_OfertaPoolPendiente>[];
+    final List<_OfertaPoolPendiente> recientesProg = <_OfertaPoolPendiente>[];
+    final List<_OfertaPoolPendiente> recientesBola = <_OfertaPoolPendiente>[];
 
-    // Viajes ya en pantalla al abrir el pool: no timbre (solo entradas nuevas después).
-    _marcarTodasLasOfertasInicialesSinTimbre(myUid);
+    for (final int tab in tabs) {
+      for (final _OfertaPoolPendiente item in _idsOfertasNoVistasEnTab(
+        tab,
+        myUid,
+      )) {
+        if (_viajeIngresoPoolRecienteParaTimbre(item.data)) {
+          switch (tab) {
+            case 0:
+              recientesBola.add(item);
+              break;
+            case 1:
+              recientesAhora.add(item);
+              break;
+            case 2:
+              recientesProg.add(item);
+              break;
+          }
+        } else {
+          _vistosParaTimbre.add(item.id);
+          TaxistaPoolTimbreDedupe.instance.marcarVisto(item.id);
+        }
+      }
+    }
+
+    final List<_OfertaPoolPendiente> todosRecientes = <_OfertaPoolPendiente>[
+      ...recientesAhora,
+      ...recientesProg,
+      ...recientesBola,
+    ];
+    if (_silenciarTimbreReentradaTrasFinalizar(todosRecientes)) return;
+
+    if (todosRecientes.isEmpty) return;
+    if (!await _taxistaDisponibleParaTimbre(myUid)) return;
+
+    if (recientesAhora.isNotEmpty) {
+      await _procesarNuevasOfertasEnTabActivo(1, myUid, recientesAhora);
+    }
+    if (recientesProg.isNotEmpty) {
+      await _procesarNuevasOfertasEnTabActivo(2, myUid, recientesProg);
+    }
+    if (recientesBola.isNotEmpty) {
+      await _procesarNuevasOfertasEnTabActivo(0, myUid, recientesBola);
+    }
   }
 
   Future<void> _procesarNuevasOfertasEnTabActivo(
@@ -617,17 +737,14 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
         .toList();
     if (fresh.isEmpty) return;
 
-    await NotificationService.I.playPoolOfferSoundInApp();
-
-    for (final item in fresh) {
-      _vistosParaTimbre.add(item.id);
-      TaxistaPoolTimbreDedupe.instance.marcarVisto(item.id);
-      await NotificationService.I.vibratePoolOfferInApp();
-      await _notificarOfertaEnBandejaSiAplica(
-        id: item.id,
-        data: item.data,
-        titulo: item.titulo,
-        cuerpo: item.cuerpo,
+    for (final _OfertaPoolPendiente item in fresh) {
+      TaxistaPoolTimbreCoalesce.instance.encolar(
+        TaxistaPoolTimbreOferta(
+          clave: item.id,
+          data: item.data,
+          titulo: item.titulo,
+          cuerpo: item.cuerpo,
+        ),
       );
     }
   }
@@ -750,9 +867,10 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
     return out;
   }
 
-  /// Timbre de pool solo si el conductor está en «Disponible» (Cuenta).
+  /// Timbre en vivo: «Disponible» en Cuenta o app en primer plano en el pool.
   Future<bool> _taxistaDisponibleParaTimbre(String myUid) async {
     if (myUid.isEmpty) return false;
+    if (_appEnForeground) return true;
     return RolesService.getDisponibilidad(myUid);
   }
 
@@ -863,6 +981,22 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
     } catch (_) {}
   }
 
+  Future<void> _bootstrapTipoVehiculoConductor() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return;
+    try {
+      final snap = await fs.FirebaseFirestore.instance
+          .collection('usuarios')
+          .doc(uid)
+          .get();
+      final String tipo =
+          VehiculoSolicitadoPool.tipoConductorDesdeUsuario(snap.data());
+      if (mounted && tipo != _tipoVehiculoConductor) {
+        _tipoVehiculoConductor = tipo;
+      }
+    } catch (_) {}
+  }
+
   Future<void> _probarIndices() async {
     try {
       await _qPoolAhora()
@@ -919,6 +1053,8 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
   }
 
   void _arrancarTimbres() {
+    _timbreEscuchaPoolDesdeMs = DateTime.now().millisecondsSinceEpoch;
+    unawaited(NotificationService.I.ensureInited());
     _asegurarStreamsPoolUi();
     _subTimbreAhora?.cancel();
     _subTimbreProg?.cancel();
@@ -945,9 +1081,9 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
       if (_ignorarPrimeraEmisionTimbreAhora) {
         _ignorarPrimeraEmisionTimbreAhora = false;
         if (_entradaInicialProcesada) {
-          unawaited(_maybeFlushTrasReconexionTimbre(myUid));
+          await _maybeFlushTrasReconexionTimbre(myUid);
         } else {
-          unawaited(_intentarEntradaInicialPool());
+          await _intentarEntradaInicialPool();
         }
         return;
       }
@@ -965,9 +1101,9 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
       if (_ignorarPrimeraEmisionTimbreProg) {
         _ignorarPrimeraEmisionTimbreProg = false;
         if (_entradaInicialProcesada) {
-          unawaited(_maybeFlushTrasReconexionTimbre(myUid));
+          await _maybeFlushTrasReconexionTimbre(myUid);
         } else {
-          unawaited(_intentarEntradaInicialPool());
+          await _intentarEntradaInicialPool();
         }
         return;
       }
@@ -986,7 +1122,7 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
       if (_ignorarPrimeraEmisionTimbreBola) {
         _ignorarPrimeraEmisionTimbreBola = false;
         if (!_entradaInicialProcesada) {
-          unawaited(_intentarEntradaInicialPool());
+          await _intentarEntradaInicialPool();
         }
         return;
       }
@@ -1024,11 +1160,14 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
     Map<String, dynamic> data,
     String myUid, {
     String? poolModoConductor,
+    String? tipoVehiculoConductor,
   }) {
     return ViajePoolTaxistaGate.viajeTomableEnPool(
       data,
       myUid,
       poolModoConductor: poolModoConductor ?? _poolModoConductor,
+      tipoVehiculoConductor:
+          tipoVehiculoConductor ?? _tipoVehiculoConductor,
     );
   }
 
@@ -1066,6 +1205,7 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
       data,
       myUid,
       poolModoConductor: modo,
+      tipoVehiculoConductor: _tipoVehiculoConductor,
     )) {
       return true;
     }
@@ -1831,6 +1971,7 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
     required Stream<fs.QuerySnapshot<Map<String, dynamic>>> streamAhora,
     required Stream<fs.QuerySnapshot<Map<String, dynamic>>> streamProg,
     required String poolModo,
+    required String tipoVehiculoConductor,
     required double latTaxista,
     required double lonTaxista,
   }) {
@@ -1847,6 +1988,7 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
       latTaxista: latTaxista,
       lonTaxista: lonTaxista,
       poolModoConductor: poolModo,
+      tipoVehiculoConductor: tipoVehiculoConductor,
     );
     final listaProg = _buildLista(
       stream: streamProg,
@@ -1861,6 +2003,7 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
       latTaxista: latTaxista,
       lonTaxista: lonTaxista,
       poolModoConductor: poolModo,
+      tipoVehiculoConductor: tipoVehiculoConductor,
     );
     if (_sinCompartidos) {
       return [listaAhora, listaProg];
@@ -2186,8 +2329,13 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
     required double latTaxista,
     required double lonTaxista,
     required String poolModoConductor,
+    String tipoVehiculoConductor = '',
     bool nestedScrollChild = false,
   }) {
+    final String poolNotaVehiculo =
+        ViajePoolTaxistaGate.notaFiltroTipoVehiculoConductor(
+      tipoVehiculoConductor,
+    );
     final scrollPhysics = nestedScrollChild
         ? const ClampingScrollPhysics()
         : null;
@@ -2248,6 +2396,7 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
             EmptyTripsWidget(
               esTabAhora: esTabAhora,
               poolModoConductor: poolModoConductor,
+              poolNotaExtra: poolNotaVehiculo,
             ),
           );
         }
@@ -2256,6 +2405,7 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
             EmptyTripsWidget(
               esTabAhora: esTabAhora,
               poolModoConductor: poolModoConductor,
+              poolNotaExtra: poolNotaVehiculo,
             ),
           );
         }
@@ -2309,8 +2459,16 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
           // Producción: no bloquear visibilidad por distancia.
           // La distancia se muestra como dato informativo para decidir.
 
-          items
-              .add(_Item(v, fecha, acceptAfter, esAhoraDoc, distanciaKmPickup));
+          items.add(
+            _Item(
+              v,
+              fecha,
+              acceptAfter,
+              esAhoraDoc,
+              distanciaKmPickup,
+              VehiculoSolicitadoPool.etiquetaPidenClienteDesdeViaje(data),
+            ),
+          );
         }
 
         if (items.isEmpty) {
@@ -2323,6 +2481,7 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
             EmptyTripsWidget(
               esTabAhora: esTabAhora,
               poolModoConductor: poolModoConductor,
+              poolNotaExtra: poolNotaVehiculo,
             ),
           );
         }
@@ -2650,7 +2809,15 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
                             Icons.event,
                             DateFormat('dd/MM HH:mm').format(fecha),
                           ),
-                        if (v.tipoVehiculo.isNotEmpty &&
+                        if (it.etiquetaVehiculoPedido.isNotEmpty &&
+                            v.tipoServicio != 'motor')
+                          _chipInfo(
+                            context,
+                            Icons.local_taxi,
+                            it.etiquetaVehiculoPedido,
+                            color: Colors.amberAccent,
+                          )
+                        else if (v.tipoVehiculo.isNotEmpty &&
                             v.tipoServicio != 'motor')
                           _chipInfo(context, Icons.local_taxi, v.tipoVehiculo),
                         if (v.extras != null && v.extras!['pasajeros'] != null)
@@ -2964,7 +3131,8 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
               if (!_sinCompartidos) _PoolTurismoAppBarAction(uid: u.uid),
               ConstrainedBox(
                 constraints: BoxConstraints(
-                  maxWidth: MediaQuery.sizeOf(context).width * 0.48,
+                  minWidth: 96,
+                  maxWidth: MediaQuery.sizeOf(context).width * 0.52,
                 ),
                 child: const SaldoGananciasChip(),
               ),
@@ -2995,11 +3163,16 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
                   }
                   final String poolModo =
                       ViajePoolTaxistaGate.poolModoConductorDesdeUsuario(uData);
-                  if (poolModo != _poolModoConductor) {
+                  final String tipoCond =
+                      VehiculoSolicitadoPool.tipoConductorDesdeUsuario(uData);
+                  if (poolModo != _poolModoConductor ||
+                      tipoCond != _tipoVehiculoConductor) {
                     WidgetsBinding.instance.addPostFrameCallback((_) {
                       if (!mounted) return;
-                      setState(() => _poolModoConductor = poolModo);
-                      _arrancarTimbres();
+                      setState(() {
+                        _poolModoConductor = poolModo;
+                        _tipoVehiculoConductor = tipoCond;
+                      });
                     });
                   }
                   return StreamBuilder<fs.DocumentSnapshot<Map<String, dynamic>>>(
@@ -3065,6 +3238,7 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
                             streamAhora: streamAhora,
                             streamProg: streamProg,
                             poolModo: poolModo,
+                            tipoVehiculoConductor: tipoCond,
                             latTaxista: pos.latitude,
                             lonTaxista: pos.longitude,
                           ),

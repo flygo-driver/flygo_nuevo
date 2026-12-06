@@ -95,6 +95,7 @@ abstract final class RaiPhoneAuthSync {
           'documentosCompletos': false,
           'puedeRecibirViajes': false,
           'registroTaxistaCompleto': false,
+          'conductorTipoServicioPendiente': true,
           'fechaRegistro': nowTs,
           'lastLogin': nowTs,
           'updatedAt': nowTs,

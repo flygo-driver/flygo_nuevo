@@ -121,10 +121,13 @@ export function assertMultiparadaCompletaParaFinalizar(d: AnyMap): void {
       ? Math.trunc(d.multiparadaLegsTotal as number)
       : totalLegsMultiparada(d);
   if (total <= 0) return;
+  const visitadosCount = visitadosMultiparadaSet(d).size;
   const done =
-    typeof d.multiparadaLegCompletadas === "number"
-      ? Math.trunc(d.multiparadaLegCompletadas as number)
-      : 0;
+    visitadosCount > 0
+      ? visitadosCount
+      : typeof d.multiparadaLegCompletadas === "number"
+        ? Math.trunc(d.multiparadaLegCompletadas as number)
+        : 0;
   if (d.multiparadaCompleta === true || done >= total) return;
   throw new HttpsError(
     "failed-precondition",

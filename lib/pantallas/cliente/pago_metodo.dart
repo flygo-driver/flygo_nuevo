@@ -139,7 +139,7 @@ class _PagoMetodoState extends State<PagoMetodo> {
                             ? (_esFlujoConViaje
                                 ? 'Se autoriza ahora y se captura al completar.'
                                 : 'Se autorizará al confirmar tu viaje.')
-                            : 'En desarrollo — usa efectivo o transferencia',
+                            : PagoTarjetaClienteGate.subtituloOpcionInactiva,
                         style: const TextStyle(color: Colors.white70),
                       ),
                     ),

@@ -1,7 +1,9 @@
 import '../modelo/contexto_demanda_tarifa.dart';
+import '../modelo/tarifas_tramos_config.dart';
 import '../modelo/franjas_horarias_tarifa.dart';
 import '../modelo/recargo_condiciones_cotizacion.dart';
 import '../modelo/tarifas_dinamicas_config.dart';
+import 'tarifas_dinamicas_config_service.dart';
 import '../modelo/zonas_dificiles_rd.dart';
 import '../modelo/zonas_premium_rd.dart';
 import 'recargo_zona_dificil_service.dart';
@@ -29,9 +31,33 @@ class TarifaDemandaResult {
 abstract final class TarifaDemandaService {
   TarifaDemandaService._();
 
-  /// Tapón progresivo según ratio Google (más fino que binario).
+  /// Interurbano: el núcleo ya escala por tramos/km; no duplicar franja ni factor km aquí.
+  /// Solo sube con pico real, lluvia y tapón Google.
+  static ({double total, double tapon}) _factorSurgeLargaDistancia(
+    ContextoDemandaTarifa ctx,
+  ) {
+    var factor = 1.0;
+    if (ctx.horaPico) factor *= TarifasDinamicasConfig.factorHoraPico;
+    if (ctx.lluvia) factor *= TarifasDinamicasConfig.factorLluvia;
+
+    final factorTapon = factorTaponDesdeRatio(
+      ctx.ratioTrafico,
+      urbanoTiempo: false,
+    );
+    if (factorTapon > 1.0) factor *= factorTapon;
+
+    final tope = TarifasDinamicasConfig.factorMaximoDemandaLargaDistancia;
+    if (factor > tope) factor = tope;
+    if (factor < 1.0) factor = 1.0;
+    return (total: factor, tapon: factorTapon);
+  }
+
+  /// Tapón progresivo según ratio Google (solo tráfico real, no ruido 1.05–1.10).
   static double factorTaponDesdeRatio(double ratio, {bool urbanoTiempo = false}) {
-    if (!ratio.isFinite || ratio < TarifasDinamicasConfig.ratioTaponMinimo) {
+    final double umbral = urbanoTiempo
+        ? TarifasDinamicasConfig.ratioTaponMinimoUrbano
+        : TarifasDinamicasConfig.ratioTaponMinimo;
+    if (!ratio.isFinite || ratio < umbral) {
       return 1.0;
     }
     if (urbanoTiempo) {
@@ -39,10 +65,10 @@ abstract final class TarifaDemandaService {
       if (ratio < TarifasDinamicasConfig.ratioTaponFuerte) return 1.06;
       return 1.09;
     }
-    if (ratio < TarifasDinamicasConfig.ratioTaponModerado) return 1.08;
-    if (ratio < TarifasDinamicasConfig.ratioTaponFuerte) return 1.14;
-    if (ratio < 1.55) return 1.20;
-    return 1.26;
+    if (ratio < TarifasDinamicasConfig.ratioTaponModerado) return 1.06;
+    if (ratio < TarifasDinamicasConfig.ratioTaponFuerte) return 1.12;
+    if (ratio < 1.55) return 1.16;
+    return 1.22;
   }
 
   static ContextoDemandaTarifa construirContexto({
@@ -104,35 +130,54 @@ abstract final class TarifaDemandaService {
     ContextoDemandaTarifa ctx, {
     bool urbanoTiempo = false,
   }) {
-    var factor = ctx.factorHora * ctx.factorDistancia;
+    // Base accesible: solo sube con señales reales (pico, lluvia, tapón, zona).
+    var factor = 1.0;
+
+    // Madrugada/noche: factorHora; hora pico usa factorHoraPico (evita doble recargo).
+    if (ctx.factorHora > 1.0 && !ctx.horaPico) {
+      factor *= ctx.factorHora;
+    }
+    if (ctx.factorDistancia > 1.0) {
+      factor *= ctx.factorDistancia;
+    }
 
     if (ctx.zonaPremium != null) {
-      factor *= ctx.zonaPremium!.factor;
+      factor *= TarifasDinamicasConfigService.factorPremiumZona(
+        ctx.zonaPremium!.id,
+        ctx.zonaPremium!.factor,
+      );
     }
 
-    if (ctx.lluvia) {
-      factor *= TarifasDinamicasConfig.factorLluvia;
-    }
     if (ctx.horaPico) {
       factor *= TarifasDinamicasConfig.factorHoraPico;
     }
-    factor *= factorTaponDesdeRatio(
-      ctx.ratioTrafico,
-      urbanoTiempo: urbanoTiempo,
-    );
+    if (ctx.lluvia) {
+      factor *= TarifasDinamicasConfig.factorLluvia;
+    }
 
-    if (ctx.aplicaZonaDificil) {
+    // urbano_tiempo ya cobra minutos extra; no volver a subir por tapón leve.
+    if (!urbanoTiempo) {
+      final double factorTapon = factorTaponDesdeRatio(
+        ctx.ratioTrafico,
+        urbanoTiempo: false,
+      );
+      if (factorTapon > 1.0) {
+        factor *= factorTapon;
+      }
+    }
+
+    final int minExtraZona = ((ctx.minutosConTrafico ?? 0) -
+            (ctx.minutosSinTrafico ?? 0))
+        .clamp(0, 999);
+    final bool taponFuerte = ctx.ratioTrafico >=
+            TarifasDinamicasConfig.ratioTaponFuerte &&
+        minExtraZona >= 5;
+    if (ctx.aplicaZonaDificil && (ctx.lluvia || taponFuerte)) {
       factor *= TarifasDinamicasConfig.factorZonaDificilMalTiempo;
     }
 
-    // Sinergia: varias condiciones adversas a la vez.
-    if (ctx.lluvia && ctx.tapon) {
+    if (ctx.lluvia && taponFuerte) {
       factor *= TarifasDinamicasConfig.factorSinergiaLluviaTapon;
-    }
-    if (ctx.condicionesAdversasActivas >= 3) {
-      factor *= TarifasDinamicasConfig.factorSinergiaTriple;
-    } else if (ctx.condicionesAdversasActivas >= 2) {
-      factor *= TarifasDinamicasConfig.factorSinergiaDoble;
     }
 
     double tope = TarifasDinamicasConfig.factorMaximoDemandaUrbano;
@@ -169,7 +214,34 @@ abstract final class TarifaDemandaService {
     bool esLargaDistancia = false,
     bool incluirFactorDistancia = true,
     bool urbanoTiempo = false,
+    double minimoLocalRd = 200,
+    /// Tope para motor interurbano: precio final carro (misma ruta/hora).
+    double? precioReferenciaCarroLargaRd,
   }) {
+    if (!TarifasDinamicasConfigService.demandaAutomaticaActiva) {
+      return TarifaDemandaResult(
+        precioRd: precioRd,
+        precioAntesRd: precioRd,
+        factorTotal: 1.0,
+        contexto: construirContexto(
+          recargo: recargoBase,
+          distanciaKm: distanciaKm,
+          momentoRd: momentoRd,
+          latOrigen: latOrigen,
+          lonOrigen: lonOrigen,
+          latDestino: latDestino,
+          lonDestino: lonDestino,
+          subtipoTurismo: subtipoTurismo,
+          incluirFactorDistancia: incluirFactorDistancia,
+        ),
+        desglose: const <String, dynamic>{
+          'activo': false,
+          'motivo': 'demanda_automatica_desactivada',
+        },
+        recargo: recargoBase,
+      );
+    }
+
     if (!precioRd.isFinite || precioRd <= 0) {
       final ctx = construirContexto(
         recargo: recargoBase,
@@ -192,9 +264,30 @@ abstract final class TarifaDemandaService {
       );
     }
 
-    if (esLargaDistancia) {
+    final bool modoInterurbanoDemanda = esLargaDistancia ||
+        (!urbanoTiempo &&
+            distanciaKm >
+                TarifasTramosConfig.umbralInterurbanoKm(
+                  TarifasTramosConfig.tramosKmDefault,
+                ));
+
+    if (modoInterurbanoDemanda) {
+      final ctx = construirContexto(
+        recargo: recargoBase,
+        distanciaKm: distanciaKm,
+        momentoRd: momentoRd,
+        latOrigen: latOrigen,
+        lonOrigen: lonOrigen,
+        latDestino: latDestino,
+        lonDestino: lonDestino,
+        subtipoTurismo: subtipoTurismo,
+        incluirFactorDistancia: false,
+      );
+      final surgeLarga = _factorSurgeLargaDistancia(ctx);
+      final factorSurgeLarga = surgeLarga.total;
+      final precioConSurge = precioRd * factorSurgeLarga;
       final soloClase = TarifaInteligenteService.aplicar(
-        precioRd: precioRd,
+        precioRd: precioConSurge,
         distanciaKm: distanciaKm,
         claveVehiculo: claveVehiculo,
         esLargaDistancia: true,
@@ -203,18 +296,38 @@ abstract final class TarifaDemandaService {
         baseVehiculo: baseVehiculo,
         porKmVehiculo: porKmVehiculo,
       );
-      final ctx = construirContexto(
-        recargo: recargoBase,
-        distanciaKm: distanciaKm,
-        momentoRd: momentoRd,
-        incluirFactorDistancia: false,
-      );
+      var precioFinalLarga = soloClase.precioRd;
+      final claveNorm =
+          TarifasTramosConfig.normalizarClaveVehiculo(claveVehiculo);
+      if (claveNorm == 'motor' &&
+          precioReferenciaCarroLargaRd != null &&
+          precioReferenciaCarroLargaRd.isFinite &&
+          precioReferenciaCarroLargaRd > 0) {
+        if (precioFinalLarga > precioReferenciaCarroLargaRd) {
+          precioFinalLarga = precioReferenciaCarroLargaRd;
+        }
+      }
+
       return TarifaDemandaResult(
-        precioRd: soloClase.precioRd,
-        precioAntesRd: soloClase.precioAntesRd,
-        factorTotal: soloClase.factorTotal,
+        precioRd: precioFinalLarga,
+        precioAntesRd: double.parse(precioRd.toStringAsFixed(2)),
+        factorTotal: double.parse(
+          (precioFinalLarga / precioRd).toStringAsFixed(3),
+        ),
         contexto: ctx,
-        desglose: soloClase.desglose,
+        desglose: <String, dynamic>{
+          ...soloClase.desglose,
+          'activo': true,
+          'modo': 'demanda_larga_distancia',
+          'factorSurgeLarga': factorSurgeLarga,
+          'factorHora': ctx.factorHora,
+          'factorTaponInterurbano': surgeLarga.tapon,
+          'franjaHoraria': ctx.franjaHoraria,
+          if (precioReferenciaCarroLargaRd != null)
+            'precioTopeCarroLargaRd': precioReferenciaCarroLargaRd,
+          if (precioFinalLarga < soloClase.precioRd - 0.5)
+            'motorTopeCarroAplicado': true,
+        },
         recargo: recargoBase,
       );
     }
@@ -250,7 +363,8 @@ abstract final class TarifaDemandaService {
       distanciaKm: distanciaKm,
       ctx: ctx,
       factorClase: factorClase,
-      minimoLocalRd: 200,
+      minimoLocalRd: minimoLocalRd,
+      urbanoTiempo: urbanoTiempo,
     );
 
     final recargo = _recargoDesdeAplicacion(
@@ -310,17 +424,32 @@ abstract final class TarifaDemandaService {
     required ContextoDemandaTarifa ctx,
     required double factorClase,
     required double minimoLocalRd,
+    bool urbanoTiempo = false,
   }) {
     var piso = minimoLocalRd;
 
-    if (ctx.zonaPremium?.pisoCarroRd != null) {
-      piso = ctx.zonaPremium!.pisoCarroRd! * factorClase;
+    if (ctx.zonaPremium != null) {
+      final double pisoCarro = TarifasDinamicasConfigService.pisoPremiumCarro(
+        ctx.zonaPremium!.id,
+        ctx.zonaPremium!.pisoCarroRd,
+      );
+      if (pisoCarro > 0) {
+        piso = pisoCarro * factorClase;
+      }
     }
 
-    final bool condicionesAdversas = ctx.lluvia ||
-        ctx.tapon ||
-        ctx.ratioTrafico >= TarifasDinamicasConfig.ratioTaponModerado;
-    if (condicionesAdversas) {
+    // urbano_tiempo ya cobra tapón en minutos; pisos adversos solo sin ese modo.
+    if (urbanoTiempo) {
+      if (precioFinal < piso) return piso;
+      return precioFinal;
+    }
+
+    final int minExtra = ((ctx.minutosConTrafico ?? 0) - (ctx.minutosSinTrafico ?? 0))
+        .clamp(0, 999);
+    final bool taponReal = ctx.lluvia ||
+        (ctx.ratioTrafico >= TarifasDinamicasConfig.ratioTaponFuerte &&
+            minExtra >= 5);
+    if (taponReal) {
       final pisoAdverso = TarifasDinamicasConfig.pisoUrbanoCondicionesAdversas(
         km: distanciaKm,
         minimoLocalRd: minimoLocalRd,
@@ -328,8 +457,13 @@ abstract final class TarifaDemandaService {
         enZonaDificil: ctx.aplicaZonaDificil,
       );
       piso = pisoAdverso * factorClase;
-      if (ctx.zonaPremium?.pisoCarroRd != null && factorClase > 0) {
-        final pisoPremium = ctx.zonaPremium!.pisoCarroRd! * factorClase;
+      if (ctx.zonaPremium != null && factorClase > 0) {
+        final double pisoPremium =
+            TarifasDinamicasConfigService.pisoPremiumCarro(
+                  ctx.zonaPremium!.id,
+                  ctx.zonaPremium!.pisoCarroRd,
+                ) *
+                factorClase;
         if (pisoPremium > piso) piso = pisoPremium;
       }
     }

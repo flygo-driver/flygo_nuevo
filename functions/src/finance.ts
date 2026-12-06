@@ -41,11 +41,19 @@ import {
 } from "./liquidacion_semanal_viaje.js";
 import { assertTaxistaAptoParaClaimPool, taxistaAprobadoParaOperarPool } from "./taxista_operacion_gate.js";
 import { evaluarVehiculoTurismoEnChofer } from "./turismo_asignacion_logic.js";
+import { conductorPuedeTomarPorVehiculo } from "./vehiculo_solicitado_pool.js";
+import { resolverPinCliente } from "./cliente_pin_seguridad.js";
 import {
   PREPAGO_INSUFICIENTE_COMISION_VIAJE,
   prepagoInsuficienteParaViajeEfectivo,
   viajeAplicaComisionPrepago,
 } from "./prepago_comision_viaje.js";
+import {
+  calcularPatchConfirmarCobroEfectivo,
+  metodoViajeEsEfectivo,
+  simularLimpiezaDeudaCliente,
+  validarActorConfirmarCobroEfectivo,
+} from "./confirmar_cobro_efectivo_taxista_logic.js";
 
 const db = () => getFirestore();
 const messaging = () => getMessaging();
@@ -815,9 +823,67 @@ function normalizeEstadoViajeDoc(raw: unknown): string {
   return s;
 }
 
+/** Alineado con EstadosViaje.estadosCancelablesAntesAbordarApp (Flutter). */
+const ESTADOS_CANCELABLES_ANTES_ABORDAR_APP = new Set([
+  "pendiente",
+  "pendiente_pago",
+  "pendiente_admin",
+  "buscando",
+  "disponible",
+  "aceptado",
+  "en_camino_pickup",
+  "en_origen_esperando_codigo",
+  "esperando_codigo_encargado",
+  "pendiente_codigo",
+]);
+
+function viajeCancelableAntesAbordarApp(estadoNorm: string): boolean {
+  return ESTADOS_CANCELABLES_ANTES_ABORDAR_APP.has(estadoNorm);
+}
+
 /** Taxista puede cerrar contablemente si ya va al destino o quedó a bordo con PIN (sin bug de estado). */
 function estadoPermiteFinalizarTaxista(estadoNorm: string): boolean {
   return estadoNorm === "en_curso" || estadoNorm === "a_bordo";
+}
+
+/** Pool estándar: exige PIN verificado antes de finalizar; corporativo informativo queda exento. */
+export function assertCodigoVerificadoParaFinalizarViaje(d: AnyMap): void {
+  if (esCorporativoModoInformativo(d)) return;
+  if (d.codigoVerificado === true) return;
+  throw new HttpsError(
+    "failed-precondition",
+    "Debes verificar el código PIN del cliente antes de finalizar el viaje.",
+  );
+}
+
+/**
+ * Reglas de cancelación taxista (pool). Retorna motivo de auditoría si aplica;
+ * lanza si el cierre no está permitido.
+ */
+export function resolverMotivoCancelacionTaxistaSeguro(d: AnyMap): string | null {
+  const estadoNorm = normalizeEstadoViajeDoc(d.estado);
+  if (estadoNorm === "completado" || estadoNorm === "cancelado") {
+    throw new HttpsError("failed-precondition", "El viaje ya está cerrado");
+  }
+  if (estadoNorm === "en_curso") {
+    throw new HttpsError(
+      "failed-precondition",
+      "No se puede cancelar después de abordar o con el viaje en curso",
+    );
+  }
+  if (estadoNorm === "a_bordo") {
+    if (d.codigoVerificado === true) {
+      throw new HttpsError(
+        "failed-precondition",
+        "No se puede cancelar: el código PIN ya fue verificado.",
+      );
+    }
+    return "sin_pin_abordo";
+  }
+  if (!viajeCancelableAntesAbordarApp(estadoNorm)) {
+    throw new HttpsError("failed-precondition", "No se puede cancelar en este estado");
+  }
+  return null;
 }
 
 /** Viaje espejo Bola Ahorro (`tipoServicio == bola_ahorro`): alinea tablero `bolas_pueblo`. */
@@ -1165,6 +1231,7 @@ export const finalizarViajeSeguro = onCall(async (request) => {
           + "Sin código no se cuenta el día (feriado, cancelación o sin laborar).",
       );
     }
+    assertCodigoVerificadoParaFinalizarViaje(d);
     if (
       !esCorporativoEmpresa &&
       financeCfg.transferenciaExigeVerificadoParaFinalizar &&
@@ -1371,7 +1438,7 @@ export const finalizarViajeSeguro = onCall(async (request) => {
       const cierrePago: AnyMap = {
         metodoPago: esEfectivo ? "Efectivo" : (esTransferencia ? "Transferencia" : "Tarjeta"),
         estadoPago: esEfectivo
-          ? "pagado"
+          ? "pendiente"
           : (esTarjeta && tarjetaCapturada ? "verificado" : "pendiente"),
         precio_cents: precioCents,
         comision_cents: comisionCents,
@@ -1399,7 +1466,8 @@ export const finalizarViajeSeguro = onCall(async (request) => {
       };
 
       if (esEfectivo) {
-        cierrePago["payment.status"] = "cash_collected";
+        cierrePago.pagoEfectivoConfirmadoPorTaxista = false;
+        cierrePago["payment.status"] = "cash_pending_driver_confirm";
         cierrePago["payment.provider"] = "cash";
         cierrePago["payment.updatedAt"] = FieldValue.serverTimestamp();
       } else if (esTarjeta) {
@@ -1913,6 +1981,64 @@ export const confirmarTransferenciaTaxistaSeguro = onCall(async (request) => {
   return { ok: true, viajeId };
 });
 
+/** Taxista: confirmó que recibió el efectivo del cliente (post-cierre o cambio desde tarjeta). */
+export const confirmarCobroEfectivoTaxistaSeguro = onCall(async (request) => {
+  if (!request.auth?.uid) {
+    throw new HttpsError("unauthenticated", "No autenticado");
+  }
+  const uidActor = request.auth.uid;
+  const role = await getRole(uidActor);
+
+  const viajeId = String(request.data?.viajeId ?? "").trim();
+  if (!viajeId) throw new HttpsError("invalid-argument", "Falta viajeId");
+
+  const viajeRef = db().collection("viajes").doc(viajeId);
+  let sinCambios = false;
+
+  await db().runTransaction(async (tx) => {
+    const snap = await tx.get(viajeRef);
+    if (!snap.exists) {
+      throw new HttpsError("not-found", "Viaje no existe");
+    }
+    const d = (snap.data() ?? {}) as AnyMap;
+
+    const val = validarActorConfirmarCobroEfectivo({ uidActor, role, viaje: d });
+    if (!val.ok) {
+      throw new HttpsError(val.code, val.message);
+    }
+
+    if (!metodoViajeEsEfectivo(d)) {
+      throw new HttpsError("failed-precondition", "Este viaje no está en efectivo");
+    }
+
+    const plan = calcularPatchConfirmarCobroEfectivo(d, role);
+    if (plan.yaConfirmado) {
+      sinCambios = true;
+      return;
+    }
+
+    tx.update(viajeRef, plan.viajePatch);
+
+    if (plan.limpiaDeuda && plan.uidCliente) {
+      const userRef = db().collection("usuarios").doc(plan.uidCliente);
+      const uSnap = await tx.get(userRef);
+      const u = (uSnap.data() ?? {}) as AnyMap;
+      const next = simularLimpiezaDeudaCliente(u, plan.montoRd);
+      tx.set(
+        userRef,
+        {
+          tieneCobroViajePendiente: next.tieneCobroViajePendiente,
+          deudaViajesClienteRd: next.deudaViajesClienteRd,
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true },
+      );
+    }
+  });
+
+  return { ok: true, viajeId, sinCambios };
+});
+
 export const rechazarTransferenciaAdminSeguro = onCall(async (request) => {
   if (!request.auth?.uid) throw new HttpsError("unauthenticated", "No autenticado");
   const uidActor = request.auth.uid;
@@ -2341,6 +2467,13 @@ export const aceptarViajeSeguro = onCall(async (request) => {
 
     const uidCliente = String(d.uidCliente ?? d.clienteId ?? "").trim();
 
+    const tipoCondClaim = tipoVehiculo || String(uData.tipoVehiculo ?? "");
+    if (!esTurismoPool && viajeTipo === "normal") {
+      if (!conductorPuedeTomarPorVehiculo(d, tipoCondClaim)) {
+        throw new HttpsError("failed-precondition", "vehiculo-no-compatible");
+      }
+    }
+
     const tel = telefono || String(uData.telefono ?? "");
     const placaFinal =
       placa ||
@@ -2380,9 +2513,9 @@ export const aceptarViajeSeguro = onCall(async (request) => {
       pinExistente.length === 6
         ? {}
         : {
-            codigoVerificacion: String(
-              100000 + Math.floor(Math.random() * 900000),
-            ),
+            codigoVerificacion: uidCliente
+              ? resolverPinCliente(uidCliente, uData)
+              : String(100000 + Math.floor(Math.random() * 900000)),
             codigoVerificado: false,
           };
 
@@ -2546,27 +2679,7 @@ export const cancelarViajeTaxistaSeguro = onCall(async (request) => {
       );
     }
 
-    const estadoNorm = normalizeEstadoViajeDoc(d.estado);
-    if (estadoNorm === "completado" || estadoNorm === "cancelado") {
-      throw new HttpsError("failed-precondition", "El viaje ya está cerrado");
-    }
-    if (estadoNorm === "a_bordo" || estadoNorm === "en_curso") {
-      throw new HttpsError(
-        "failed-precondition",
-        "No se puede cancelar después de abordar o con el viaje en curso",
-      );
-    }
-    const cancelable =
-      estadoNorm === "pendiente" ||
-      estadoNorm === "pendiente_pago" ||
-      estadoNorm === "pendiente_admin" ||
-      estadoNorm === "buscando" ||
-      estadoNorm === "disponible" ||
-      estadoNorm === "aceptado" ||
-      estadoNorm === "en_camino_pickup";
-    if (!cancelable) {
-      throw new HttpsError("failed-precondition", "No se puede cancelar en este estado");
-    }
+    const motivoCancelacionTaxista = resolverMotivoCancelacionTaxistaSeguro(d);
 
     const uidCliente = uidClienteDesdeViajeDoc(d);
     const esTurismo = String(d.tipoServicio ?? "").trim() === "turismo";
@@ -2597,6 +2710,9 @@ export const cancelarViajeTaxistaSeguro = onCall(async (request) => {
       republicado: false,
       canceladoPor: "taxista",
       canceladoTaxistaEn: FieldValue.serverTimestamp(),
+      ...(motivoCancelacionTaxista
+        ? { canceladoMotivo: motivoCancelacionTaxista }
+        : {}),
       updatedAt: FieldValue.serverTimestamp(),
       actualizadoEn: FieldValue.serverTimestamp(),
       pickupConfirmadoEn: FieldValue.delete(),
@@ -2712,15 +2828,7 @@ export const cancelarViajeClienteSeguro = onCall(async (request) => {
       );
     }
 
-    const cancelable =
-      estadoNorm === "pendiente" ||
-      estadoNorm === "pendiente_pago" ||
-      estadoNorm === "pendiente_admin" ||
-      estadoNorm === "buscando" ||
-      estadoNorm === "disponible" ||
-      estadoNorm === "aceptado" ||
-      estadoNorm === "en_camino_pickup";
-    if (!cancelable) {
+    if (!viajeCancelableAntesAbordarApp(estadoNorm)) {
       throw new HttpsError("failed-precondition", "No se puede cancelar en este estado");
     }
 
@@ -3194,7 +3302,7 @@ export const registrarImpagoPasajeroViaje = onCall(async (request) => {
     const tarjetaPagada = ep === "verificado" || payStatus === "captured";
     const cobroEstado = String(d.cobroClienteEstado ?? "").trim().toLowerCase();
 
-    if (cobroEstado === "impago_registrado") {
+    if (d.incidenciaPago === true || cobroEstado === "impago_registrado") {
       return;
     }
     if (esTarjeta && tarjetaPagada) {
@@ -3217,6 +3325,10 @@ export const registrarImpagoPasajeroViaje = onCall(async (request) => {
     // Efectivo/transferencia: el taxista verifica el cobro; no bloqueamos al cliente.
     // Solo tarjeta sin cobrar AZUL bloquea nuevos pedidos (cobro RAI automático).
     const viajePatch: AnyMap = {
+      incidenciaPago: true,
+      incidenciaPagoEn: FieldValue.serverTimestamp(),
+      incidenciaPagoPor: uidActor,
+      incidenciaResuelta: false,
       cobroClienteEstado: "impago_registrado",
       cobroClienteMontoRd: montoRd,
       cobroClienteRegistradoPor: uidActor,
@@ -3229,6 +3341,8 @@ export const registrarImpagoPasajeroViaje = onCall(async (request) => {
             ? "Taxista no confirmó la transferencia del pasajero"
             : "Taxista reportó que el pasajero no entregó efectivo"),
       cobroClientePendiente: esTarjeta,
+      pagoATaxistaPendiente: false,
+      pagoTaxistaPendiente: false,
       updatedAt: FieldValue.serverTimestamp(),
       actualizadoEn: FieldValue.serverTimestamp(),
     };

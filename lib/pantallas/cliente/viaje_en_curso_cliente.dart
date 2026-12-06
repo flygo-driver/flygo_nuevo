@@ -6,6 +6,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart'
     show TargetPlatform, debugPrint, defaultTargetPlatform, kIsWeb;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -49,13 +50,17 @@ import 'package:flygo_nuevo/widgets/viaje_chat_mapa_overlay.dart';
 import 'package:flygo_nuevo/navegacion/post_viaje_cliente_nav.dart';
 import 'package:flygo_nuevo/widgets/cliente_post_viaje_reopen_guard.dart';
 import 'package:flygo_nuevo/servicios/distancia_service.dart';
+import 'package:flygo_nuevo/servicios/drivers_location_nearby_config.dart';
 import 'package:flygo_nuevo/servicios/drivers_location_nearby_repo.dart';
 import 'package:flygo_nuevo/servicios/gps_service.dart';
 import 'package:flygo_nuevo/widgets/cliente_espera_taxista_panel.dart';
 import 'package:flygo_nuevo/widgets/cliente_viaje_conductor_asignado_panel.dart';
 import 'package:flygo_nuevo/widgets/cliente_viaje_espera_cronometro.dart';
 import 'package:flygo_nuevo/widgets/cliente_viaje_live_conductores.dart';
+import 'package:flygo_nuevo/widgets/cliente_conductor_top_chip.dart';
+import 'package:flygo_nuevo/widgets/cliente_abordo_pin_hero_bar.dart';
 import 'package:flygo_nuevo/widgets/mapa_tiempo_real.dart';
+import 'package:flygo_nuevo/utils/rai_polyline_bearing.dart';
 import 'package:flygo_nuevo/utils/rai_live_marker_animator.dart';
 import 'package:flygo_nuevo/widgets/rai_live_driver_map_animator.dart';
 import 'package:flygo_nuevo/widgets/rai_map_vehicle_icons.dart';
@@ -71,6 +76,12 @@ import 'package:flygo_nuevo/utils/transferencia_recaudo_ui.dart';
 import 'package:flygo_nuevo/utils/viaje_codigo_verificacion_helper.dart';
 import 'package:flygo_nuevo/widgets/viaje_flujo_orientacion.dart';
 import 'package:flygo_nuevo/widgets/rai_viaje_en_curso_ui.dart';
+import 'package:flygo_nuevo/widgets/cliente_viaje_sheet_policy.dart';
+import 'package:flygo_nuevo/widgets/cliente_viaje_fase_navegacion_ui.dart';
+import 'package:flygo_nuevo/widgets/cliente_viaje_sheet_scroll_host.dart';
+import 'package:flygo_nuevo/widgets/cliente/evidencia_seguridad_pin_button.dart';
+import 'package:flygo_nuevo/servicios/calculadora_costos_service.dart';
+import 'package:flygo_nuevo/servicios/cliente_evidencia_seguridad_host.dart';
 
 part 'viaje_en_curso_cliente_pin_sync.dart';
 part 'viaje_en_curso_cliente_pin_widgets.dart';
@@ -239,6 +250,8 @@ class _ViajeEnCursoClienteState extends State<ViajeEnCursoCliente>
 
   final Map<PolylineId, Polyline> _polylines = {};
   Timer? _routeDebounce;
+  Timer? _routeLiveGpsDebounce;
+  String _routeLiveGpsSig = '';
 
   String _lastRouteKey = '';
   String _lastBoundsKey = '';
@@ -294,59 +307,14 @@ class _ViajeEnCursoClienteState extends State<ViajeEnCursoCliente>
   /// Última fase UI del sheet (pickup vs a bordo) para re-expandir al marcar abordo.
   String? _sheetFaseUiViajeId;
   bool _sheetFaseUiEsAbordo = false;
+
+  /// Tarjeta PIN en fase a bordo: el usuario la pliega/despliega (solo UI).
+  bool _pinVerificacionExpandido = false;
+
   final DraggableScrollableController _viajeSheetCtrl =
       DraggableScrollableController();
-  static const double _kViajeSheetMinNormal = 0.22;
-static const double _kViajeSheetMinMultiparada = 0.30;
 
-  /// Panel inicial con conductor asignado / en ruta.
-  static const double _kViajeSheetInitial = 0.52;
-
-  /// Fase pickup (taxista viene al cliente): sheet bajo para ver más mapa.
-  static const double _kViajeSheetPickupCompact = 0.48;
-
-  /// A bordo + PIN: altura inicial para ver código sin pelear con el scroll.
-  static const double _kViajeSheetAbordoPin = 0.78;
-
-  /// Mínimo en abordo+PIN: evita tarjeta tan baja que el gesto quede atascado.
-  static const double _kViajeSheetMinAbordoPin = 0.40;
-
-  /// Esperando que un taxista acepte: más alto para que el mensaje y acciones se lean bien.
-  static const double _kViajeSheetEsperaConductor = 0.56;
-
-  static const Duration _kViajeSheetSnapDuration =
-      Duration(milliseconds: 360);
-
-  static const Duration _kViajeSheetAnimDuration = _kViajeSheetSnapDuration;
-  static const Curve _kViajeSheetAnimCurve = Curves.easeOutCubic;
-
-  /// Snap graduado: varios escalones para que el arrastre se sienta suave.
-  static List<double> _snapSizesViajeCliente({
-    required double minSize,
-    required List<double> hitos,
-    double max = 0.94,
-  }) {
-    final Set<double> unicos = <double>{minSize, max};
-    for (final double h in hitos) {
-      unicos.add(h.clamp(minSize, max));
-    }
-    final List<double> orden = unicos.toList()..sort();
-    final List<double> graduado = <double>[];
-    for (int i = 0; i < orden.length; i++) {
-      graduado.add(orden[i]);
-      if (i < orden.length - 1) {
-        final double a = orden[i];
-        final double b = orden[i + 1];
-        if (b - a > 0.11) {
-          graduado.add(double.parse(((a + b) / 2).toStringAsFixed(3)));
-        }
-      }
-    }
-    return graduado.toSet().toList()..sort();
-  }
-
-  static const int _kSheetExpandMaxReintentos = 60;
-  double _sheetExpandedTarget = _kViajeSheetInitial;
+  double _sheetExpandedTarget = ClienteViajeSheetPolicy.kInicialFase;
 
   /// Si el controlador no estaba listo, reintentar en el próximo frame.
   double? _sheetExpandPendienteTarget;
@@ -358,11 +326,23 @@ static const double _kViajeSheetMinMultiparada = 0.30;
   /// Touch/scroll activo: bloquea animateTo programático (causa #1 de touch muerto en device).
   bool _sheetPointerActivo = false;
   bool _sheetScrollArrastrando = false;
+
+  /// Bloquea el mapa al arrastrar el sheet sin [setState] (evita reset del sheet).
+  final ValueNotifier<bool> _sheetBloqueaMapaPuntero = ValueNotifier<bool>(false);
   DateTime? _sheetUltimaRecuperacionAtascado;
   String? _sheetUltimoExpandSigProgramado;
+  /// Evita encolar trabajo de cámara/ETA en cada tick del stream o rebuild leve.
+  String? _streamMapWorkSig;
 
-  /// El cliente colapsó el sheet en abordo+PIN: no forzar re-expansión automática.
-  bool _sheetAbordoColapsoUsuario = false;
+  /// El cliente bajó la tarjeta para ver el mapa: no re-expandir en rebuilds.
+  bool _sheetUsuarioPrefiereMapa = false;
+
+  /// Gesto temporal en mapa (bajar al tocar, subir al soltar) — no bloquea restore.
+  bool _sheetMapaGestoActivo = false;
+  double? _sheetTargetRestaurarTrasMapa;
+
+  /// Tras desplegar manualmente, no bajar la tarjeta por debajo de esta altura.
+  double? _sheetAlturaMinimaUsuario;
 
   /// Evita re-forzar expand al mismo PIN en cada rebuild.
   String? _sheetPinAbordoExpandSig;
@@ -373,10 +353,14 @@ static const double _kViajeSheetMinMultiparada = 0.30;
   /// Cache de fase abordo+PIN para callbacks del mapa (se actualiza en build).
   bool _faseAbordoPinUiCache = false;
 
+  /// Snaps vigentes del sheet (para cerrar en el hito más cercano tras arrastrar el handle).
+  List<double> _sheetSnapSizesActuales = const <double>[];
+
   /// ETA taxista → pickup (Directions con tráfico, con fallback).
   String? _pickupEtaTitulo;
   String? _pickupEtaDetalle;
-  bool _pickupEtaMinimizado = false;
+  /// Por defecto minimizado: más mapa libre y el sheet desliza mejor.
+  bool _pickupEtaMinimizado = true;
   Timer? _pickupEtaDebounce;
   String _pickupEtaSigPendiente = '';
   DateTime? _pickupEtaUltimoHttp;
@@ -427,6 +411,13 @@ static const double _kViajeSheetMinMultiparada = 0.30;
   // Conductores disponibles (consulta geohash — escala)
   DriversLocationNearbySession? _nearbyDriversSession;
   List<DocumentSnapshot<Map<String, dynamic>>> _driversList = [];
+
+  /// Posición en vivo del conductor asignado (`drivers_location`, más rápida que el doc del viaje).
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>?
+      _assignedDriverLocSub;
+  String? _assignedDriverLocUid;
+  LatLng? _assignedDriverLivePos;
+  double? _assignedDriverLiveHeading;
   String _lastDriversPoolSig = '';
   Map<String, String?> _driverFotoPorUid = <String, String?>{};
   Timer? _fotosDebounce;
@@ -448,7 +439,7 @@ static const double _kViajeSheetMinMultiparada = 0.30;
   int _mapaAutoRetryIntentos = 0;
   static const int _kMapaAutoRetryMax = 6;
 
-   @override
+  @override
   void initState() {
     super.initState();
     final String vidInicial =
@@ -470,7 +461,7 @@ static const double _kViajeSheetMinMultiparada = 0.30;
     )..repeat();
     _taxistaAnim = RaiLiveMarkerAnimator(
       vsync: this,
-      duration: const Duration(milliseconds: 1100),
+      duration: const Duration(milliseconds: 1200),
       onTick: () {
         if (!mounted) return;
         setState(() {});
@@ -586,11 +577,11 @@ static const double _kViajeSheetMinMultiparada = 0.30;
 
       if (resolvedViajeId.isNotEmpty) {
         try {
-          final vs = await FirebaseFirestore.instance
-              .collection('viajes')
-              .doc(resolvedViajeId)
-              .get(const GetOptions(source: Source.server));
-          if (vs.exists) d = vs.data();
+        final vs = await FirebaseFirestore.instance
+            .collection('viajes')
+            .doc(resolvedViajeId)
+            .get(const GetOptions(source: Source.server));
+        if (vs.exists) d = vs.data();
         } on FirebaseException catch (e) {
           if (_esPermisoDenegadoFirestore(e)) lecturaDenegada = true;
         } catch (e) {
@@ -599,19 +590,19 @@ static const double _kViajeSheetMinMultiparada = 0.30;
       }
 
       if (d == null && resolvedViajeId.isNotEmpty && !lecturaDenegada) {
-        for (int i = 0; i < 3; i++) {
-          await Future<void>.delayed(Duration(milliseconds: 350 * (i + 1)));
-          if (!mounted) return;
-          try {
-            final DocumentSnapshot<Map<String, dynamic>> retry =
-                await FirebaseFirestore.instance
-                    .collection('viajes')
-                    .doc(resolvedViajeId)
-                    .get(const GetOptions(source: Source.server));
-            if (retry.exists) {
-              d = retry.data();
-              break;
-            }
+          for (int i = 0; i < 3; i++) {
+            await Future<void>.delayed(Duration(milliseconds: 350 * (i + 1)));
+            if (!mounted) return;
+            try {
+              final DocumentSnapshot<Map<String, dynamic>> retry =
+                  await FirebaseFirestore.instance
+                      .collection('viajes')
+                      .doc(resolvedViajeId)
+                      .get(const GetOptions(source: Source.server));
+              if (retry.exists) {
+                d = retry.data();
+                break;
+              }
           } catch (e) {
             if (_esPermisoDenegadoFirestore(e)) {
               lecturaDenegada = true;
@@ -633,12 +624,12 @@ static const double _kViajeSheetMinMultiparada = 0.30;
             resolvedViajeId.isNotEmpty &&
             d == null &&
             !_yendoAlInicio) {
-          unawaited(_salirTrasViajeDesaparecido(
-            viajeId: resolvedViajeId,
-            uid: u.uid,
-            origen: 'initDocInexistente',
-          ));
-        }
+            unawaited(_salirTrasViajeDesaparecido(
+              viajeId: resolvedViajeId,
+              uid: u.uid,
+              origen: 'initDocInexistente',
+            ));
+          }
         return;
       }
 
@@ -661,15 +652,17 @@ static const double _kViajeSheetMinMultiparada = 0.30;
 
 
 
-    @override
+  @override
   void dispose() {
     _mapaAutoRetryTimer?.cancel();
     _map?.dispose();
     _routeDebounce?.cancel();
+    _routeLiveGpsDebounce?.cancel();
     _disposeDocWatch();
     _stopClienteUbicacionEnViaje();
     _mensajeCercaniaTimer?.cancel();
     _nearbyDriversSession?.dispose();
+    _stopAssignedDriverLiveLocation();
     _fotosDebounce?.cancel();
     _radarCtrl.dispose();
     _progresoBrilloCtrl.dispose();
@@ -683,6 +676,7 @@ static const double _kViajeSheetMinMultiparada = 0.30;
     _stopClienteViajeSyncPulse();
     _postViajeTimeoutTimer?.cancel();
     _popScopeSuprimidoTimer?.cancel();
+    _sheetBloqueaMapaPuntero.dispose();
     WidgetsBinding.instance.removeObserver(this);
 
     ActiveTripService.markClienteTripScreenUnmounted();
@@ -695,15 +689,48 @@ static const double _kViajeSheetMinMultiparada = 0.30;
       _taxistaAnim.clear();
       return;
     }
-    final LatLng target = _latLng(v.latTaxista, v.lonTaxista);
-    final double? nuevoBearing = RaiMapVehicleIcons.bearingEntre(
-      _prevTaxistaMarkerPos,
-      target,
+    _syncTaxistaAnimadorDesdePosicion(_latLng(v.latTaxista, v.lonTaxista));
+  }
+
+  void _syncTaxistaAnimadorDesdePosicion(
+    LatLng target, {
+    double? headingGps,
+  }) {
+    final Viaje? viaje = _viajeCamaraFollowCache;
+    final List<LatLng> ruta = _puntosPolylineSnapBearing(
+      viaje: viaje,
+      posTaxista: target,
     );
-    if (nuevoBearing != null) _bearingTaxista = nuevoBearing;
+    LatLng targetAnim = target;
+    if (ruta.length >= 2) {
+      final RaiPolylineSnap? snap = RaiPolylineBearing.snapAlongRoute(
+        polyline: ruta,
+        position: target,
+      );
+      if (snap != null) {
+        targetAnim = snap.position;
+        _bearingTaxista = snap.bearing;
+      } else {
+        _bearingTaxista = RaiMapVehicleIcons.resolverBearing(
+          actual: target,
+          anterior: _prevTaxistaMarkerPos,
+          headingGps: headingGps,
+          rutaPolyline: ruta,
+          fallback: _bearingTaxista,
+        );
+      }
+    } else {
+      _bearingTaxista = RaiMapVehicleIcons.resolverBearing(
+        actual: target,
+        anterior: _prevTaxistaMarkerPos,
+        headingGps: headingGps,
+        rutaPolyline: null,
+        fallback: _bearingTaxista,
+      );
+    }
     _prevTaxistaMarkerPos = target;
     _taxistaAnim.syncTargets(
-      <String, LatLng>{_kTaxistaAnimId: target},
+      <String, LatLng>{_kTaxistaAnimId: targetAnim},
       headings: <String, double?>{_kTaxistaAnimId: _bearingTaxista},
     );
   }
@@ -716,18 +743,335 @@ static const double _kViajeSheetMinMultiparada = 0.30;
     return _taxistaAnim.position(_kTaxistaAnimId, raw);
   }
 
+  String _uidTaxistaAsignado(Viaje v) {
+    final String uid = v.uidTaxista.trim();
+    if (uid.isNotEmpty) return uid;
+    return v.taxistaId.trim();
+  }
+
+  LatLng? _posTaxistaParaMapa(Viaje v) {
+    final String uid = _uidTaxistaAsignado(v);
+    if (uid.isNotEmpty &&
+        uid == (_assignedDriverLocUid ?? '') &&
+        _assignedDriverLivePos != null) {
+      return _taxistaAnim.position(_kTaxistaAnimId, _assignedDriverLivePos!);
+    }
+    if (_isValidCoord(v.latTaxista, v.lonTaxista)) {
+      return _posTaxistaAnimada(v);
+    }
+    if (_assignedDriverLivePos != null) {
+      return _taxistaAnim.position(_kTaxistaAnimId, _assignedDriverLivePos!);
+    }
+    return null;
+  }
+
+  /// Posición del conductor en mapa (snap + animación); web y nativo usan la misma.
+  LatLng? _ubicacionTaxistaGpsSinAnimar(Viaje v) => _posTaxistaParaMapa(v);
+
+  LatLng? _puntoNavegacionMapaCliente(Viaje v, String estadoBase) {
+    final bool haciaDestino = _mostrarRutaHaciaDestinoCliente(v) ||
+        estadoBase == EstadosViaje.enCurso ||
+        estadoBase == EstadosViaje.aBordo;
+    if (haciaDestino && _isValidCoord(v.latDestino, v.lonDestino)) {
+      return _latLng(v.latDestino, v.lonDestino);
+    }
+    if (_isValidCoord(v.latCliente, v.lonCliente)) {
+      return _latLng(v.latCliente, v.lonCliente);
+    }
+    return null;
+  }
+
+  bool _tienePosTaxistaParaMapa(Viaje v) => _posTaxistaParaMapa(v) != null;
+
+  void _ensureAssignedDriverLiveLocation(Viaje v) {
+    final String uid = _uidTaxistaAsignado(v);
+    if (uid.isEmpty) {
+      _stopAssignedDriverLiveLocation();
+      return;
+    }
+    if (_assignedDriverLocUid == uid && _assignedDriverLocSub != null) {
+        return;
+    }
+    _stopAssignedDriverLiveLocation();
+    _assignedDriverLocUid = uid;
+    _assignedDriverLocSub = FirebaseFirestore.instance
+        .collection('drivers_location')
+        .doc(uid)
+        .snapshots()
+        .listen(
+      _onAssignedDriverLocationSnap,
+      onError: (_) {},
+    );
+  }
+
+  void _onAssignedDriverLocationSnap(
+    DocumentSnapshot<Map<String, dynamic>> snap,
+  ) {
+    if (!snap.exists) return;
+    final Map<String, dynamic>? data = snap.data();
+    if (data == null) return;
+    final dynamic rawLoc = data['location'];
+    if (rawLoc is! GeoPoint) return;
+    final double lat = rawLoc.latitude;
+    final double lon = rawLoc.longitude;
+    if (!_isValidCoord(lat, lon)) return;
+    final LatLng pos = LatLng(lat, lon);
+    final double? headingGps = (data['heading'] is num)
+        ? (data['heading'] as num).toDouble()
+        : null;
+    _syncTaxistaAnimadorDesdePosicion(pos, headingGps: headingGps);
+    if (!mounted) return;
+    setState(() {
+      _assignedDriverLivePos = pos;
+      _assignedDriverLiveHeading = headingGps;
+    });
+    final Viaje? v = _viajeCamaraFollowCache;
+    if (v != null) {
+      _maybeRefreshRutaLiveDesdeGpsLive(v, pos);
+      if (_seguirTaxistaCamara) {
+        _maybeAnimarCamaraAlTaxista(v, _estadoCamaraFollowCache);
+      }
+    }
+  }
+
+  LatLng? _origenRutaLiveParaViaje(Viaje v) {
+    if (_assignedDriverLivePos != null &&
+        _uidTaxistaAsignado(v) == (_assignedDriverLocUid ?? '')) {
+      return _assignedDriverLivePos;
+    }
+    if (_isValidCoord(v.latTaxista, v.lonTaxista)) {
+      return _latLng(v.latTaxista, v.lonTaxista);
+    }
+    return null;
+  }
+
+  void _programarRefreshRutaLiveGps({
+    required String sigPrefix,
+    required LatLng livePos,
+    required Future<void> Function() draw,
+  }) {
+    final String sig =
+        '$sigPrefix|${livePos.latitude.toStringAsFixed(3)},${livePos.longitude.toStringAsFixed(3)}';
+    if (sig == _routeLiveGpsSig) return;
+    _routeLiveGpsDebounce?.cancel();
+    _routeLiveGpsDebounce = Timer(const Duration(milliseconds: 4200), () {
+      if (!mounted) return;
+      _routeLiveGpsSig = sig;
+      unawaited(draw().then((_) {
+        if (mounted) setState(() {});
+      }));
+    });
+  }
+
+  /// Pickup o destino: recalcula polyline activa sin vaciar el resto del mapa.
+  void _maybeRefreshRutaLiveDesdeGpsLive(Viaje v, LatLng livePos) {
+    final String est = EstadosViaje.normalizar(v.estado);
+    final bool fasePickup = est == EstadosViaje.aceptado ||
+        est == EstadosViaje.enCaminoPickup;
+
+    if (fasePickup) {
+      if (!_isValidCoord(v.latCliente, v.lonCliente)) return;
+      _programarRefreshRutaLiveGps(
+        sigPrefix: 'pickup',
+        livePos: livePos,
+        draw: () => _drawRoute(
+          livePos,
+          _latLng(v.latCliente, v.lonCliente),
+          id: 'pickup',
+        ),
+      );
+      return;
+    }
+
+    final bool faseDestino = est == EstadosViaje.enCurso ||
+        est == EstadosViaje.aBordo;
+    if (!faseDestino) return;
+
+    final bool multiEnCurso = _esViajeMultiparada(v) &&
+        faseDestino &&
+        !_multiparadaRutaCompletaCliente(v);
+    if (multiEnCurso) {
+      final leg = _destinoMultiActualCliente(v);
+      if (leg == null || !_isValidCoord(leg.lat, leg.lon)) return;
+      _programarRefreshRutaLiveGps(
+        sigPrefix: 'leg',
+        livePos: livePos,
+        draw: () => _drawRoute(
+          livePos,
+          _latLng(leg.lat, leg.lon),
+          id: 'ruta_leg_actual',
+        ),
+      );
+      return;
+    }
+
+    if (!_isValidCoord(v.latDestino, v.lonDestino)) return;
+    final List<({double lat, double lon})>? vias =
+        _coordsWaypointsValidos(v);
+    _programarRefreshRutaLiveGps(
+      sigPrefix: 'ruta',
+      livePos: livePos,
+      draw: () => _drawRoute(
+        livePos,
+        _latLng(v.latDestino, v.lonDestino),
+        id: 'ruta',
+        viaIntermediate: vias,
+      ),
+    );
+  }
+
+  void _stopAssignedDriverLiveLocation() {
+    unawaited(_assignedDriverLocSub?.cancel());
+    _assignedDriverLocSub = null;
+    _assignedDriverLocUid = null;
+    _assignedDriverLivePos = null;
+    _assignedDriverLiveHeading = null;
+  }
+
+  Polyline? _polylineActivaPorId(String id) {
+    for (final Polyline p in _polylines.values) {
+      if (p.polylineId.value == id) return p;
+    }
+    return null;
+  }
+
+  /// Polyline de la fase activa (pickup o ruta al destino), no la más larga al azar.
+  List<LatLng> _puntosPolylineSnapBearing({
+    Viaje? viaje,
+    LatLng? posTaxista,
+  }) {
+    if (viaje != null) {
+      final String est = EstadosViaje.normalizar(viaje.estado);
+      final bool fasePickup = est == EstadosViaje.aceptado ||
+          est == EstadosViaje.enCaminoPickup;
+
+      if (fasePickup &&
+          posTaxista != null &&
+          _isValidCoord(viaje.latCliente, viaje.lonCliente)) {
+        final Polyline? pickup = _polylineActivaPorId('pickup');
+        if (pickup != null && pickup.points.length >= 2) {
+          return pickup.points;
+        }
+        return <LatLng>[
+          posTaxista,
+          _latLng(viaje.latCliente, viaje.lonCliente),
+        ];
+      }
+
+      if (_mostrarRutaHaciaDestinoCliente(viaje)) {
+        final Polyline? leg = _polylineActivaPorId('ruta_leg_actual');
+        if (leg != null && leg.points.length >= 2) return leg.points;
+        final Polyline? ruta = _polylineActivaPorId('ruta');
+        if (ruta != null && ruta.points.length >= 2) return ruta.points;
+      }
+    }
+
+    if (viaje != null) {
+      final String est = EstadosViaje.normalizar(viaje.estado);
+      if (est == EstadosViaje.aBordo || est == EstadosViaje.enCurso) {
+        final Polyline? ruta = _polylineActivaPorId('ruta');
+        if (ruta != null && ruta.points.length >= 2) return ruta.points;
+        final Polyline? leg = _polylineActivaPorId('ruta_leg_actual');
+        if (leg != null && leg.points.length >= 2) return leg.points;
+      }
+    }
+
+    final Polyline? pickup = _polylineActivaPorId('pickup');
+    if (pickup != null && pickup.points.length >= 2) return pickup.points;
+    final Polyline? preview = _polylineActivaPorId('preview_viaje');
+    if (preview != null && preview.points.length >= 2) return preview.points;
+
+    List<LatLng>? mejor;
+    int mejorLen = 0;
+    for (final Polyline p in _polylines.values) {
+      final String id = p.polylineId.value;
+      if (id.endsWith('_glow')) continue;
+      if (id == 'pickup_live_taxista' ||
+          id == 'preview_origen_destino_live' ||
+          id == 'preview_viaje') {
+        continue;
+      }
+      if (p.points.length >= 2 && p.points.length > mejorLen) {
+        mejorLen = p.points.length;
+        mejor = p.points;
+      }
+    }
+    return mejor ?? const <LatLng>[];
+  }
+
+  Set<Polyline> _polylinesConPickupEnVivo(Viaje v, LatLng? posTaxista) {
+    final Set<Polyline> out = Set<Polyline>.of(_polylines.values);
+    final String est = EstadosViaje.normalizar(v.estado);
+
+    final bool yaHayRutaDestino = out.any((Polyline p) {
+      final String id = p.polylineId.value;
+      return id == 'ruta' ||
+          id == 'preview_viaje' ||
+          id == 'ruta_leg_actual';
+    });
+    final bool mostrarPreviewDestino =
+        !_mostrarRutaHaciaDestinoCliente(v) &&
+            _isValidCoord(v.latCliente, v.lonCliente) &&
+            _isValidCoord(v.latDestino, v.lonDestino);
+    if (mostrarPreviewDestino && !yaHayRutaDestino) {
+      out.add(
+        Polyline(
+          polylineId: const PolylineId('preview_origen_destino_live'),
+          points: <LatLng>[
+            _latLng(v.latCliente, v.lonCliente),
+            _latLng(v.latDestino, v.lonDestino),
+          ],
+          color: const Color(0xFF0A0A0A),
+          width: 5,
+          geodesic: true,
+          patterns: <PatternItem>[
+            PatternItem.dash(22),
+            PatternItem.gap(12),
+          ],
+          zIndex: 1,
+        ),
+      );
+    }
+
+    final bool fasePickup = posTaxista != null &&
+        _isValidCoord(v.latCliente, v.lonCliente) &&
+        (est == EstadosViaje.aceptado || est == EstadosViaje.enCaminoPickup);
+    if (!fasePickup || posTaxista == null) return out;
+    final bool yaHayPickupReal =
+        out.any((Polyline p) => p.polylineId.value == 'pickup');
+    if (yaHayPickupReal) return out;
+    final LatLng taxista = posTaxista;
+    out.add(
+      Polyline(
+        polylineId: const PolylineId('pickup_live_taxista'),
+        points: <LatLng>[
+          taxista,
+          _latLng(v.latCliente, v.lonCliente),
+        ],
+        color: const Color(0xFF49F18B),
+        width: 5,
+        geodesic: true,
+        patterns: <PatternItem>[
+          PatternItem.dash(16),
+          PatternItem.gap(10),
+        ],
+        zIndex: 3,
+      ),
+    );
+    return out;
+  }
+
   double _bearingTaxistaAnimado() {
     return _taxistaAnim.bearing(_kTaxistaAnimId, fallback: _bearingTaxista);
   }
 
+  bool _clienteFacturaPostViajeYaMostrada() {
+    return _postViajeFlujoIniciadoParaViajeId.isNotEmpty;
+  }
+
   bool _clienteEnFlujoPostViajeOCompletado() {
-    if (_abriendoFlujoPostViaje ||
-        _navPostViajeParaId != null ||
-        _postViajeFlujoIniciadoParaViajeId.isNotEmpty) {
-      return true;
-    }
-    final Map<String, dynamic>? cache = _lastViajeUiCache?.data();
-    if (cache != null && _viajeClienteCompletadoParaPostViaje(cache)) {
+    if (_clienteFacturaPostViajeYaMostrada()) return true;
+    if (_abriendoFlujoPostViaje || _navPostViajeParaId != null) {
       return true;
     }
     return false;
@@ -737,23 +1081,23 @@ static const double _kViajeSheetMinMultiparada = 0.30;
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
     if (state == AppLifecycleState.resumed) {
-      print('[VIAJE_ACTIVO] cliente lifecycle resumed');
+    print('[VIAJE_ACTIVO] cliente lifecycle resumed');
       ActiveTripService.mantenerOverlayViajeEnShell(
         NavigationService.kOverlayClienteViajeActivo,
       );
-      if (_clienteEnFlujoPostViajeOCompletado()) {
-        ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
-        return;
-      }
-      if (_mapaDesactivadoPorError || !_mapaPermitido) {
-        _programarReintentoMapaAutomatico(
-          delay: const Duration(milliseconds: 400),
-          resetIntentos: true,
-        );
-      }
-      _clienteViajeUbicacionPermisoDenegadoViajeId = null;
+      if (_clienteFacturaPostViajeYaMostrada()) {
+      ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
+      return;
+    }
+    if (_mapaDesactivadoPorError || !_mapaPermitido) {
+      _programarReintentoMapaAutomatico(
+        delay: const Duration(milliseconds: 400),
+        resetIntentos: true,
+      );
+    }
+    _clienteViajeUbicacionPermisoDenegadoViajeId = null;
       // Al volver de la app taxista: cache→server y PIN sin salir/entrar.
-      unawaited(_refrescarViajeActivoClienteResume());
+    unawaited(_refrescarViajeActivoClienteResume());
       return;
     }
     if (state == AppLifecycleState.inactive ||
@@ -888,26 +1232,49 @@ static const double _kViajeSheetMinMultiparada = 0.30;
     _ejecutarSeguimientoCamaraTaxista(v, _estadoCamaraFollowCache);
   }
 
+  bool _clienteDebeUsarCamaraNavegacion(Viaje v, String estadoBase) {
+    if (!_seguirTaxistaCamara || v.uidTaxista.trim().isEmpty) return false;
+    if (estadoBase == EstadosViaje.aceptado ||
+        estadoBase == EstadosViaje.enCaminoPickup ||
+        estadoBase == EstadosViaje.enCurso) {
+      return true;
+    }
+    if (estadoBase == EstadosViaje.aBordo &&
+        _tienePosTaxistaParaMapa(v)) {
+      return true;
+    }
+    return false;
+  }
+
   void _ejecutarSeguimientoCamaraTaxista(Viaje v, String estadoBase) {
     if (!_seguirTaxistaCamara) return;
-    if (!_isValidCoord(v.latTaxista, v.lonTaxista)) return;
+    final LatLng? taxiLive = _posTaxistaParaMapa(v);
+    if (taxiLive == null) return;
     if (v.uidTaxista.isEmpty) return;
     if (!(estadoBase == EstadosViaje.aceptado ||
         estadoBase == EstadosViaje.enCaminoPickup ||
         estadoBase == EstadosViaje.enCurso ||
-        (estadoBase == EstadosViaje.aBordo && v.codigoVerificado))) {
+        estadoBase == EstadosViaje.aBordo)) {
       return;
     }
 
     final DateTime now = DateTime.now();
     if (_ultimoSeguimientoTaxistaMs != null &&
         now.difference(_ultimoSeguimientoTaxistaMs!) <
-            const Duration(milliseconds: 520)) {
+            const Duration(milliseconds: 220)) {
       return;
     }
 
+    if (_assignedDriverLivePos != null &&
+        _uidTaxistaAsignado(v) == (_assignedDriverLocUid ?? '')) {
+      _syncTaxistaAnimadorDesdePosicion(
+        _assignedDriverLivePos!,
+        headingGps: _assignedDriverLiveHeading,
+      );
+    } else {
     _syncTaxistaAnimador(v);
-    final LatLng taxiPos = _posTaxistaAnimada(v);
+    }
+    final LatLng taxiPos = taxiLive;
 
     if (_ultimoSeguimientoTaxLat != null && _ultimoSeguimientoTaxLon != null) {
       final double dKm = _haversineKm(
@@ -916,7 +1283,7 @@ static const double _kViajeSheetMinMultiparada = 0.30;
         taxiPos.latitude,
         taxiPos.longitude,
       );
-      if (dKm < 0.002) {
+      if (dKm < 0.0004) {
         return;
       }
     }
@@ -928,46 +1295,66 @@ static const double _kViajeSheetMinMultiparada = 0.30;
     final GoogleMapController? c = _map;
     if (c == null) return;
 
-    final List<LatLng> framePts = <LatLng>[taxiPos];
-    final bool haciaDestino = estadoBase == EstadosViaje.enCurso ||
-        (estadoBase == EstadosViaje.aBordo && v.codigoVerificado);
-    if (haciaDestino && _isValidCoord(v.latDestino, v.lonDestino)) {
-      framePts.add(_latLng(v.latDestino, v.lonDestino));
-    } else if (_isValidCoord(v.latCliente, v.lonCliente)) {
-      framePts.add(_latLng(v.latCliente, v.lonCliente));
+    final bool fasePickupCam = estadoBase == EstadosViaje.aceptado ||
+        estadoBase == EstadosViaje.enCaminoPickup;
+    final bool haciaDestino = !fasePickupCam &&
+        (estadoBase == EstadosViaje.enCurso ||
+            estadoBase == EstadosViaje.aBordo) &&
+        _isValidCoord(v.latDestino, v.lonDestino);
+
+    final List<LatLng> rutaCam = _puntosPolylineSnapBearing(
+      viaje: v,
+      posTaxista: taxiPos,
+    );
+    double camBearing = _bearingTaxistaAnimado();
+    LatLng camAnchor = taxiPos;
+    if (rutaCam.length >= 2) {
+      final RaiPolylineSnap? snap = RaiPolylineBearing.snapAlongRoute(
+        polyline: rutaCam,
+        position: taxiPos,
+      );
+      if (snap != null) {
+        camAnchor = snap.position;
+        camBearing = snap.bearing;
+      }
+    } else if (!haciaDestino && _isValidCoord(v.latCliente, v.lonCliente)) {
+      camBearing = Geolocator.bearingBetween(
+        taxiPos.latitude,
+        taxiPos.longitude,
+        v.latCliente,
+        v.lonCliente,
+      );
+    } else if (haciaDestino && _isValidCoord(v.latDestino, v.lonDestino)) {
+      camBearing = Geolocator.bearingBetween(
+        taxiPos.latitude,
+        taxiPos.longitude,
+        v.latDestino,
+        v.lonDestino,
+      );
     }
+
+    final LatLng camTarget = RaiMapPresentation.cameraTargetNavigation(
+      vehicle: camAnchor,
+      bearingDegrees: camBearing,
+      haciaDestino: haciaDestino,
+    );
 
     _programmaticCameraDepth++;
-    if (framePts.length >= 2) {
-      final LatLngBounds bounds = RaiMapPresentation.boundsFromPoints(framePts);
-      final double padding = haciaDestino ? 108.0 : 124.0;
-      unawaited(
-        RaiMapPresentation.fitBounds(
-          c,
-          bounds,
-          padding: padding,
-          maxZoom: haciaDestino ? 16.2 : 16.0,
-        ).then((_) {}, onError: (_) {
-          if (_programmaticCameraDepth > 0) _programmaticCameraDepth--;
-        }),
-      );
-      return;
-    }
-
-    c
-        .animateCamera(
-      CameraUpdate.newCameraPosition(
-        CameraPosition(
-          target: taxiPos,
-          zoom: RaiMapPresentation.followZoomDriver,
-          bearing: _bearingTaxistaAnimado(),
-          tilt: haciaDestino ? 0 : 28,
-        ),
-      ),
-    )
-        .then((_) {}, onError: (_) {
-      if (_programmaticCameraDepth > 0) _programmaticCameraDepth--;
-    });
+    unawaited(
+      RaiMapPresentation.animateNavigationFollow(
+        c,
+        target: camTarget,
+        bearing: camBearing,
+        tilt: haciaDestino
+            ? RaiMapPresentation.followTiltNavigationTrip
+            : RaiMapPresentation.followTiltNavigationPickup,
+        zoom: haciaDestino
+            ? RaiMapPresentation.followZoomNavigationTrip
+            : RaiMapPresentation.followZoomNavigationPickup,
+      ).then((_) {}, onError: (_) {
+        if (_programmaticCameraDepth > 0) _programmaticCameraDepth--;
+      }),
+    );
   }
 
   void _onViajeSheetUsuarioGest() {
@@ -977,44 +1364,82 @@ static const double _kViajeSheetMinMultiparada = 0.30;
     _sheetTamanoPrevio = size;
     if (prev != null && (size - prev).abs() > 0.008) {
       _sheetUltimoGestUsuario = DateTime.now();
-      if (_sheetFaseUiEsAbordo) {
-        _sheetAbordoColapsoUsuario = size < _kViajeSheetAbordoPin - 0.06;
+      final bool bajando = size < prev - 0.006;
+      if (bajando) {
+        _sheetExpandedTarget = size;
+        if (ClienteViajeSheetPolicy.usuarioPrefiereMapaPorTamano(size)) {
+          _sheetUsuarioPrefiereMapa = true;
+          _sheetExpandPendienteTarget = null;
+        }
+      } else if (size > _sheetExpandedTarget) {
+        _sheetExpandedTarget = size;
+      }
+      if (ClienteViajeSheetPolicy.usuarioPrefiereMapaPorTamano(size)) {
+        _sheetAlturaMinimaUsuario = null;
+        _sheetUsuarioPrefiereMapa = true;
+      } else if (size >= ClienteViajeSheetPolicy.kContenidoExpandido - 0.04) {
+        _sheetUsuarioPrefiereMapa = false;
       }
     }
   }
 
-  /// Colapso por tap en mapa: posición compacta (~48%), no el mínimo absoluto.
-  double _targetColapsoSheetPorTapMapa() {
-    if (_sheetExpandedTarget >= _kViajeSheetInitial - 0.02) {
-      return _kViajeSheetInitial;
-    }
-    if (_sheetExpandedTarget >= _kViajeSheetEsperaConductor - 0.02) {
-      return _kViajeSheetEsperaConductor;
-    }
-    return _kViajeSheetPickupCompact;
-  }
+  /// Colapso por tap en mapa: altura estándar de fase (~48%).
+  double _targetColapsoSheetPorTapMapa() =>
+      ClienteViajeSheetPolicy.kInicialFase;
 
   bool _sheetUsuarioInteractuandoAhora() {
     return _sheetPointerActivo || _sheetScrollArrastrando;
   }
 
-  void _finalizarInteraccionSheetUsuario() {
+  void _marcarSheetArrastrando({required bool activo}) {
+    if (activo) {
+      _sheetBloqueaMapaPuntero.value = true;
+      return;
+    }
     _sheetPointerActivo = false;
     _sheetScrollArrastrando = false;
-    if (_sheetFaseUiEsAbordo &&
-        _viajeSheetCtrl.isAttached &&
-        _viajeSheetCtrl.size < _kViajeSheetAbordoPin - 0.06) {
-      _sheetAbordoColapsoUsuario = true;
-      _sheetExpandPendienteTarget = null;
+    if (_sheetBloqueaMapaPuntero.value) {
+      _sheetBloqueaMapaPuntero.value = false;
     }
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      if (_usuarioAcabaDeAjustarSheet() || _sheetAbordoColapsoUsuario) {
+  }
+
+  void _finalizarInteraccionSheetUsuario() {
+    final bool estabaActivo =
+        _sheetPointerActivo || _sheetScrollArrastrando || _sheetBloqueaMapaPuntero.value;
+    _marcarSheetArrastrando(activo: false);
+    if (!estabaActivo) return;
+    if (_viajeSheetCtrl.isAttached) {
+      final double size = _viajeSheetCtrl.size;
+      if (ClienteViajeSheetPolicy.usuarioPrefiereMapaPorTamano(size)) {
+        _sheetUsuarioPrefiereMapa = true;
         _sheetExpandPendienteTarget = null;
-        return;
+      } else if (size >= ClienteViajeSheetPolicy.kContenidoExpandido + 0.10) {
+        _sheetUsuarioPrefiereMapa = false;
       }
-      _procesarSheetExpandPendiente();
-    });
+    }
+    _snapSheetAlHitoMasCercano();
+  }
+
+  void _snapSheetAlHitoMasCercano() {
+    if (!_viajeSheetCtrl.isAttached || _sheetSnapSizesActuales.isEmpty) {
+      return;
+    }
+    final double size = _viajeSheetCtrl.size;
+    double nearest = _sheetSnapSizesActuales.first;
+    double best = (nearest - size).abs();
+    for (final double s in _sheetSnapSizesActuales) {
+      final double d = (s - size).abs();
+      if (d < best) {
+        best = d;
+        nearest = s;
+      }
+    }
+    if (best < 0.018) return;
+    _viajeSheetCtrl.animateTo(
+      nearest,
+      duration: ClienteViajeSheetPolicy.kSnapDuration,
+      curve: ClienteViajeSheetPolicy.kAnimCurve,
+    );
   }
 
   bool _puedeAnimarSheetProgramatico({required bool forzar}) {
@@ -1026,7 +1451,10 @@ static const double _kViajeSheetMinMultiparada = 0.30;
   bool _usuarioAcabaDeAjustarSheet() {
     final DateTime? t = _sheetUltimoGestUsuario;
     if (t == null) return false;
-    return DateTime.now().difference(t) < const Duration(seconds: 10);
+    final Duration ventana = _sheetFaseUiEsAbordo
+        ? const Duration(seconds: 20)
+        : const Duration(seconds: 10);
+    return DateTime.now().difference(t) < ventana;
   }
 
   void _colapsarSheetPorTapMapa({double? target}) {
@@ -1035,32 +1463,101 @@ static const double _kViajeSheetMinMultiparada = 0.30;
     if (_sheetUsuarioInteractuandoAhora()) return;
     ctrl.animateTo(
       target ?? _targetColapsoSheetPorTapMapa(),
-      duration: _kViajeSheetAnimDuration,
-      curve: _kViajeSheetAnimCurve,
+      duration: ClienteViajeSheetPolicy.kAnimDuration,
+      curve: ClienteViajeSheetPolicy.kAnimCurve,
     );
+  }
+
+  /// Al explorar el mapa: tarjeta al mínimo (como taxista); al soltar, vuelve a altura de fase.
+  void _colapsarSheetPorMapaCliente({
+    required double minChildSize,
+    required double restaurarTarget,
+  }) {
+    final DraggableScrollableController ctrl = _viajeSheetCtrl;
+    if (!ctrl.isAttached) return;
+    if (_sheetUsuarioInteractuandoAhora()) return;
+    final double actual = ctrl.size;
+    if (actual <= minChildSize + 0.02) return;
+    _sheetMapaGestoActivo = true;
+    _sheetTargetRestaurarTrasMapa = restaurarTarget;
+    unawaited(
+      ctrl.animateTo(
+        minChildSize,
+        duration: ClienteViajeSheetPolicy.kAnimDuration,
+        curve: ClienteViajeSheetPolicy.kAnimCurve,
+      ),
+    );
+  }
+
+  void _expandirSheetTrasMapaCliente() {
+    final DraggableScrollableController ctrl = _viajeSheetCtrl;
+    if (!ctrl.isAttached) return;
+    if (!_sheetMapaGestoActivo) return;
+    if (_sheetUsuarioInteractuandoAhora()) return;
+    final double target = _sheetTargetRestaurarTrasMapa ??
+        _sheetExpandedTarget.clamp(
+          ClienteViajeSheetPolicy.kMinNormal,
+          ClienteViajeSheetPolicy.kMax,
+        );
+    _sheetMapaGestoActivo = false;
+    _sheetTargetRestaurarTrasMapa = null;
+    final double actual = ctrl.size;
+    if (actual >= target - 0.03) return;
+    unawaited(
+      ctrl.animateTo(
+        target,
+        duration: ClienteViajeSheetPolicy.kAnimDuration,
+        curve: ClienteViajeSheetPolicy.kAnimCurve,
+      ),
+    );
+    _sheetExpandedTarget = target;
   }
 
   DraggableScrollableController _sheetCtrlActivoCliente() => _viajeSheetCtrl;
 
-  /// Al mostrar PIN a bordo: expandir tarjeta y resetear scroll (zona fija arriba).
+  void _alternarSheetMapaVsContenido() {
+    final DraggableScrollableController ctrl = _viajeSheetCtrl;
+    if (!ctrl.isAttached) return;
+    final double actual = ctrl.size;
+    final bool expandir =
+        actual < ClienteViajeSheetPolicy.kContenidoExpandido - 0.10;
+    final double target = expandir
+        ? ClienteViajeSheetPolicy.kContenidoExpandido
+        : ClienteViajeSheetPolicy.kInicialFase;
+    _sheetUsuarioPrefiereMapa =
+        target <= ClienteViajeSheetPolicy.kInicialFase + 0.05;
+    _sheetUltimoGestUsuario = DateTime.now();
+    ctrl.animateTo(
+      target,
+      duration: ClienteViajeSheetPolicy.kAnimDuration,
+      curve: ClienteViajeSheetPolicy.kAnimCurve,
+    );
+  }
+
+  /// Al mostrar PIN a bordo: expandir tarjeta casi completa (pago/chat visibles) y
+  /// permitir colapsar después hacia abajo para ver el mapa.
   void prepararSheetPinAbordoVisible({
     required String viajeId,
     required String pin,
-    bool forzar = true,
+    bool forzar = false,
   }) {
     final String id = viajeId.trim();
     if (id.isEmpty) return;
     final String sig = '$id|${pin.trim()}';
-    if (_sheetPinAbordoExpandSig == sig && !forzar) return;
+    final bool esPrimeraVezPin = _sheetPinAbordoExpandSig != sig;
+    if (!esPrimeraVezPin && !forzar) return;
     _sheetPinAbordoExpandSig = sig;
-    _sheetAbordoColapsoUsuario = false;
-    _sheetUltimoGestUsuario = null;
-    _sheetExpandedTarget = _kViajeSheetAbordoPin;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (esPrimeraVezPin || forzar) {
+      _pinVerificacionExpandido = true;
+    }
+    _sheetAlturaMinimaUsuario = null;
+    _sheetExpandedTarget = ClienteViajeSheetPolicy.kAbordoSheetInicial;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      if (_sheetUsuarioPrefiereMapa) return;
       _solicitarExpandirSheetCliente(
-        target: _kViajeSheetAbordoPin,
-        forzar: true,
+        target: ClienteViajeSheetPolicy.kAbordoSheetInicial,
+        forzar: false,
       );
       final ScrollController? sc = _viajeSheetScrollCtrl;
       if (sc != null && sc.hasClients) {
@@ -1074,10 +1571,9 @@ static const double _kViajeSheetMinMultiparada = 0.30;
     bool forzar = false,
     int intento = 0,
   }) {
-    if (_sheetFaseUiEsAbordo &&
-        _sheetAbordoColapsoUsuario &&
+    if (_sheetUsuarioPrefiereMapa &&
         !forzar &&
-        target >= _kViajeSheetAbordoPin - 0.02) {
+        target > ClienteViajeSheetPolicy.kInicialFase + 0.02) {
       return;
     }
     _sheetExpandedTarget = target;
@@ -1090,7 +1586,7 @@ static const double _kViajeSheetMinMultiparada = 0.30;
 
     if (!ctrl.isAttached) {
       _sheetExpandPendienteTarget = target;
-      if (intento >= _kSheetExpandMaxReintentos) return;
+      if (intento >= ClienteViajeSheetPolicy.kExpandMaxReintentos) return;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
           _solicitarExpandirSheetCliente(
@@ -1105,21 +1601,39 @@ static const double _kViajeSheetMinMultiparada = 0.30;
 
     _sheetExpandPendienteTarget = null;
 
-    if (!forzar) {
-      final double actual = ctrl.size;
-      if ((actual - target).abs() < 0.02) return;
+    final double actual = ctrl.size;
+    // No bloquear colapso manual: el piso solo aplica si el usuario está subiendo otra vez.
+    final double? piso = _sheetAlturaMinimaUsuario;
+    if (piso != null &&
+        target > actual + 0.02 &&
+        target < piso - 0.03 &&
+        actual >= piso - 0.03) {
+      return;
+    }
+    if ((actual - target).abs() < 0.02) return;
+    // Solo subir automáticamente: si el usuario desplegó más arriba, no bajar sola.
+    if (actual > target + 0.025) {
+      if (actual > _sheetExpandedTarget) {
+        _sheetExpandedTarget = actual;
+      }
+      return;
+    }
+
+    if (forzar && _faseAbordoPinUiCache) {
+      ctrl.jumpTo(target);
+      return;
     }
 
     ctrl.animateTo(
       target,
-      duration: _kViajeSheetAnimDuration,
-      curve: _kViajeSheetAnimCurve,
+      duration: ClienteViajeSheetPolicy.kAnimDuration,
+      curve: ClienteViajeSheetPolicy.kAnimCurve,
     );
   }
 
   void _procesarSheetExpandPendiente() {
     if (_sheetUsuarioInteractuandoAhora()) return;
-    if (_usuarioAcabaDeAjustarSheet() || _sheetAbordoColapsoUsuario) {
+    if (_usuarioAcabaDeAjustarSheet() || _sheetUsuarioPrefiereMapa) {
       _sheetExpandPendienteTarget = null;
       return;
     }
@@ -1130,9 +1644,10 @@ static const double _kViajeSheetMinMultiparada = 0.30;
 
   /// Re-expande tras eventos (taxista más cerca, ETA) — con debounce para no pelear con touch.
   void _intentarRecuperarSheetTrasEvento({bool forzar = false}) {
-    if (_sheetFaseUiEsAbordo && _sheetAbordoColapsoUsuario && !forzar) return;
+    if (_sheetUsuarioPrefiereMapa && !forzar) return;
     if (!forzar && _usuarioAcabaDeAjustarSheet()) return;
     if (_sheetUsuarioInteractuandoAhora()) return;
+    if (_sheetMapaGestoActivo && !forzar) return;
     final DateTime now = DateTime.now();
     if (!forzar &&
         _sheetUltimaRecuperacionAtascado != null &&
@@ -1173,16 +1688,10 @@ static const double _kViajeSheetMinMultiparada = 0.30;
             estadoBase == EstadosViaje.enCaminoPickup);
 
     if (faseAbordoPin && !codigoVerificado) {
-      return _kViajeSheetAbordoPin;
+      return ClienteViajeSheetPolicy.kAbordoSheetInicial;
     }
-    if (faseEnRuta) {
-      return _kViajeSheetInitial;
-    }
-    if (fasePickup) {
-      return _kViajeSheetPickupCompact;
-    }
-    if (esperandoPool || turismoSinConductor) {
-      return _kViajeSheetEsperaConductor;
+    if (faseEnRuta || fasePickup || esperandoPool || turismoSinConductor) {
+      return ClienteViajeSheetPolicy.kInicialFase;
     }
     return null;
   }
@@ -1202,13 +1711,12 @@ static const double _kViajeSheetMinMultiparada = 0.30;
     return null;
   }
 
-  bool _sheetClienteAtascado(double target) {
-    if (!_viajeSheetCtrl.isAttached) return _sheetExpandPendienteTarget != null;
-    final double size = _viajeSheetCtrl.size;
-    return size < target - 0.035 || size <= _kViajeSheetMinNormal + 0.03;
-  }
-
   void _expandirSheetTrasMapaInteract({int intento = 0, bool forzar = false}) {
+    if (_sheetMapaGestoActivo || forzar) {
+      _expandirSheetTrasMapaCliente();
+      return;
+    }
+    if (_sheetUsuarioPrefiereMapa && !forzar) return;
     _solicitarExpandirSheetCliente(
       target: _sheetExpandedTarget,
       forzar: forzar,
@@ -1216,8 +1724,7 @@ static const double _kViajeSheetMinMultiparada = 0.30;
     );
   }
 
-  /// Auto-expande la tarjeta al cambiar de fase (espera → pickup → abordo → en curso)
-  /// o si quedó atascada bajo el objetivo.
+  /// Auto-expande la tarjeta solo al **cambiar de fase** (espera → pickup → abordo → en curso).
   void _maybeAutoExpandirSheetPorFaseCliente({
     required Viaje v,
     required String estadoBase,
@@ -1245,39 +1752,28 @@ static const double _kViajeSheetMinMultiparada = 0.30;
 
     if (target == null || faseClave == null) return;
 
-    _sheetExpandedTarget = target;
-
     final bool faseCambio = _sheetAutoExpandFaseClave != faseClave;
-    if (faseAbordoPin && faseCambio) {
-      _sheetAbordoColapsoUsuario = false;
-    }
-
-    final bool sheetAtascado = _sheetClienteAtascado(target);
-
-    if (!faseCambio && !sheetAtascado) return;
-    if (!faseCambio && _usuarioAcabaDeAjustarSheet()) return;
-    if (sheetAtascado && !faseCambio) {
-      final DateTime now = DateTime.now();
-      if (_sheetUltimaRecuperacionAtascado != null &&
-          now.difference(_sheetUltimaRecuperacionAtascado!) <
-              const Duration(seconds: 3)) {
-        return;
-      }
-      _sheetUltimaRecuperacionAtascado = now;
-    }
+    if (!faseCambio) return;
 
     _sheetAutoExpandFaseClave = faseClave;
     _sheetFaseUiViajeId = v.id;
     _sheetFaseUiEsAbordo = faseAbordoPin;
+    _sheetUsuarioPrefiereMapa = false;
+    _sheetAlturaMinimaUsuario = null;
+    final double autoTarget = faseAbordoPin
+        ? ClienteViajeSheetPolicy.kAbordoSheetInicial
+        : ClienteViajeSheetPolicy.kInicialFase;
+    _sheetExpandedTarget = autoTarget;
+    if (faseAbordoPin) {
+      _pinVerificacionExpandido = true;
+    }
 
-    // Abordo+PIN: forzar expand al entrar; resto solo en cambio de fase.
     _solicitarExpandirSheetCliente(
-      target: target,
-      forzar: faseCambio || (faseAbordoPin && !codigoVerificado),
+      target: autoTarget,
+      forzar: true,
     );
 
     if (fasePickupConductor &&
-        faseCambio &&
         _isValidCoord(v.latTaxista, v.lonTaxista) &&
         !_seguirTaxistaCamara) {
       setState(() => _seguirTaxistaCamara = true);
@@ -1285,19 +1781,13 @@ static const double _kViajeSheetMinMultiparada = 0.30;
   }
 
 
-  List<Widget> _buildClienteAbordoSheetBodyChildren({
+  List<Widget> _buildClientePagoYDetallesSheetWidgets({
     required Viaje v,
     required Map<String, dynamic> data,
     required String estadoBase,
-    required String estadoEfectivo,
-    required bool panelConductorAsignado,
-    required bool mostrarCodigoCliente,
     required bool codigoVerificado,
-    required String codigoVerificacion,
-    required bool mostrarBotonTocaPinGrande,
-    bool pinEnZonaFija = false,
   }) {
-    final List<Widget> pagoYDetalles = <Widget>[
+    return <Widget>[
       _wrapSelectorMetodoPago(
         v: v,
         data: data,
@@ -1318,8 +1808,8 @@ static const double _kViajeSheetMinMultiparada = 0.30;
             ),
             child: Text(
               PagoTarjetaClienteGate.bloqueado
-                  ? 'Pago con tarjeta (en desarrollo): cuando subas al vehículo y verifiques el código '
-                      'con el conductor, verás el botón para pagar desde la app antes de llegar al destino.'
+                  ? 'Pago con tarjeta: cuando esté activo, al subir al vehículo y verificar el código '
+                      'con el conductor verás el botón para pagar desde la app antes de llegar al destino.'
                   : 'Pago con tarjeta: cuando subas al vehículo y verifiques el código '
                       'con el conductor, verás el botón para pagar desde la app antes de llegar al destino.',
               style: const TextStyle(
@@ -1398,7 +1888,7 @@ static const double _kViajeSheetMinMultiparada = 0.30;
         RaiPagoTarjetaPanel(
           viajeId: v.id,
           viajeData: data,
-          montoRd: v.precio,
+          montoRd: _montoTotalClienteMostrado(v, data),
           fondoOscuro: true,
           role: 'cliente',
           modoViajeEnCurso: true,
@@ -1449,9 +1939,56 @@ static const double _kViajeSheetMinMultiparada = 0.30;
         const SizedBox(height: 16),
       ],
     ];
+  }
+
+  /// A bordo + PIN: bloque de pago (el conductor, llamada y PIN van arriba en el sheet).
+  List<Widget> _buildClienteAbordoEssencialWidgets({
+    required Viaje v,
+    required Map<String, dynamic> data,
+    required String estadoBase,
+    required bool codigoVerificado,
+  }) {
+    // El selector vive solo en [_buildClientePagoYDetallesSheetWidgets].
+    return <Widget>[
+      ..._buildClientePagoYDetallesSheetWidgets(
+        v: v,
+        data: data,
+        estadoBase: estadoBase,
+        codigoVerificado: codigoVerificado,
+      ),
+      const SizedBox(height: 12),
+    ];
+  }
+
+  List<Widget> _buildClienteAbordoSheetBodyChildren({
+    required Viaje v,
+    required Map<String, dynamic> data,
+    required String estadoBase,
+    required String estadoEfectivo,
+    required bool panelConductorAsignado,
+    required bool mostrarCodigoCliente,
+    required bool codigoVerificado,
+    required String codigoVerificacion,
+    required bool mostrarBotonTocaPinGrande,
+    bool omitirPagoEnScroll = false,
+    bool conductorCompactoPin = false,
+  }) {
+    final List<Widget> pagoYDetalles = omitirPagoEnScroll
+        ? const <Widget>[]
+        : _buildClientePagoYDetallesSheetWidgets(
+            v: v,
+            data: data,
+            estadoBase: estadoBase,
+            codigoVerificado: codigoVerificado,
+          );
+
+    final String miUidChat =
+        FirebaseAuth.instance.currentUser?.uid ?? '';
+    final String otroUidChat = _uidTaxistaDelViaje(v, data);
 
     return <Widget>[
-      if (panelConductorAsignado && pinEnZonaFija) ...<Widget>[
+      if (panelConductorAsignado && conductorCompactoPin) ...<Widget>[
+        _viajeSheetDivider('Tu conductor'),
         _buildDriverCard(v, soloDatosConductor: true),
         const SizedBox(height: 10),
         Row(
@@ -1466,14 +2003,25 @@ static const double _kViajeSheetMinMultiparada = 0.30;
             const SizedBox(width: 8),
             Expanded(
               child: OutlinedButton.icon(
-                onPressed: () => _whatsAppConductorCliente(v),
+                onPressed: () => _abrirChatConductorCliente(v),
                 icon: const Icon(Icons.chat, size: 18),
                 label: const Text('Chat'),
               ),
             ),
           ],
         ),
-        const SizedBox(height: 12),
+        if (miUidChat.isNotEmpty && otroUidChat.isNotEmpty) ...<Widget>[
+          const SizedBox(height: 10),
+          ViajeChatMensajesEnVivo(
+            viajeId: v.id,
+            miUid: miUidChat,
+            otroUid: otroUidChat,
+            otroNombre: v.nombreTaxista.isNotEmpty
+                ? v.nombreTaxista
+                : 'Conductor',
+          ),
+        ],
+        const SizedBox(height: 8),
       ] else if (panelConductorAsignado) ...<Widget>[
         ClienteViajeConductorAsignadoPanel(
           viaje: v,
@@ -1498,114 +2046,83 @@ static const double _kViajeSheetMinMultiparada = 0.30;
           enEsperaAbordo: false,
         ),
       ],
-      if (pinEnZonaFija && pagoYDetalles.isNotEmpty)
-        Theme(
-          data: Theme.of(context).copyWith(dividerColor: Colors.white12),
-          child: ExpansionTile(
-            tilePadding: EdgeInsets.zero,
-            collapsedIconColor: Colors.white54,
-            iconColor: Colors.white70,
-            title: const Text(
-              'Pago y detalles del viaje',
-              style: TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.w700,
-                fontSize: 14,
-              ),
-            ),
-            subtitle: Text(
-              'Toca para ver método de pago y cuenta',
-              style: TextStyle(
-                color: Colors.white.withValues(alpha: 0.45),
-                fontSize: 12,
-              ),
-            ),
-            children: pagoYDetalles,
-          ),
-        )
-      else ...pagoYDetalles,
+      if (pagoYDetalles.isNotEmpty) ...pagoYDetalles,
     ];
   }
 
+  /// Handle del sheet (misma idea que taxista: agarre opaco + arrastre suave).
   Widget _viajeSheetHandleCliente({
     bool mostrarHintDeslizar = false,
-    bool arrastreManualHabilitado = true,
     required double minSize,
-    DraggableScrollableController? sheetController,
-    double maxSize = 0.94,
   }) {
-    Widget handle = Semantics(
+    return _wrapZonaArrastreSheet(
+      minSize: minSize,
+      child: Semantics(
       label: 'Deslizar tarjeta del viaje',
+      button: true,
       child: SizedBox(
         width: double.infinity,
-        height: mostrarHintDeslizar ? 56 : 48,
+        height: (mostrarHintDeslizar ? 72 : 64) +
+            ClienteViajeSheetPolicy.kHandleDragOvershoot,
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Container(
-              width: 48,
-              height: 5,
-              decoration: BoxDecoration(
-                color: Colors.white38,
-                borderRadius: BorderRadius.circular(3),
+            SizedBox(
+              width: double.infinity,
+              height: 36 + ClienteViajeSheetPolicy.kHandleDragOvershoot,
+              child: Center(
+                child: Container(
+                  width: 48,
+                  height: 5,
+                  decoration: BoxDecoration(
+                    color: Colors.white38,
+                    borderRadius: BorderRadius.circular(3),
+                  ),
+                ),
               ),
             ),
             if (mostrarHintDeslizar) ...[
               const SizedBox(height: 6),
-              Text(
-                'Desliza hacia arriba o abajo',
+              const Text(
+                'Deslizá con la barrita gris (no sobre los botones de pago)',
                 textAlign: TextAlign.center,
                 style: TextStyle(
-                  color: Colors.white.withValues(alpha: 0.42),
+                  color: Color(0x6BFFFFFF),
                   fontSize: 11,
                   fontWeight: FontWeight.w500,
                 ),
               ),
             ],
+            const SizedBox(height: 4),
           ],
         ),
       ),
-    );
-
-    if (!arrastreManualHabilitado) return handle;
-
-    return _wrapArrastreManualSheet(
-      habilitado: true,
-      minSize: minSize,
-      maxSize: maxSize,
-      sheetController: sheetController,
-      child: handle,
+    ),
     );
   }
 
-  Widget _wrapArrastreManualSheet({
+  /// Zona que mueve el [DraggableScrollableSheet] sin pelear con InkWell del contenido.
+  Widget _wrapZonaArrastreSheet({
     required Widget child,
-    required bool habilitado,
     required double minSize,
-    DraggableScrollableController? sheetController,
-    double maxSize = 0.94,
+    double maxSize = ClienteViajeSheetPolicy.kMax,
   }) {
-    if (!habilitado) return child;
-
-    final DraggableScrollableController ctrl =
-        sheetController ?? _viajeSheetCtrl;
-
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onVerticalDragStart: (_) {
         _sheetPointerActivo = true;
+        _sheetBloqueaMapaPuntero.value = true;
         _sheetUltimoGestUsuario = DateTime.now();
       },
       onVerticalDragUpdate: (DragUpdateDetails details) {
+        final DraggableScrollableController ctrl = _viajeSheetCtrl;
         if (!ctrl.isAttached) return;
+        _sheetPointerActivo = true;
+        _sheetUltimoGestUsuario = DateTime.now();
         final double h = MediaQuery.sizeOf(context).height;
         if (h <= 0) return;
         final double next =
             (ctrl.size - details.delta.dy / h).clamp(minSize, maxSize);
-        if (_sheetFaseUiEsAbordo && next < _kViajeSheetAbordoPin - 0.06) {
-          _sheetAbordoColapsoUsuario = true;
-          _sheetExpandPendienteTarget = null;
-        }
         ctrl.jumpTo(next);
       },
       onVerticalDragEnd: (_) => _finalizarInteraccionSheetUsuario(),
@@ -1614,25 +2131,14 @@ static const double _kViajeSheetMinMultiparada = 0.30;
     );
   }
 
-  bool _sheetAutoExpandPorMapaPermitido({
-    required bool esMotor,
-    required bool faseAbordoPin,
-    required bool fasePickupConductor,
-  }) {
-    return !esMotor && !faseAbordoPin && !fasePickupConductor;
-  }
-
   void _colapsarSheetPorMapaEnFase({
-    required bool fasePickupConductor,
-    required bool faseAbordoPin,
-    required bool faseEnRuta,
+    required double minChildSize,
+    required double restaurarTarget,
   }) {
-    // En abordo+PIN el cliente debe ver el código: no colapsar por cámara/mapa.
-    if (faseAbordoPin) return;
-    final double? target = fasePickupConductor
-        ? _kViajeSheetPickupCompact
-        : (faseEnRuta ? _kViajeSheetInitial : null);
-    _colapsarSheetPorTapMapa(target: target);
+    _colapsarSheetPorMapaCliente(
+      minChildSize: minChildSize,
+      restaurarTarget: restaurarTarget,
+    );
   }
 
   Widget _viajeSheetDivider([String label = 'Detalles del viaje']) {
@@ -1672,6 +2178,7 @@ static const double _kViajeSheetMinMultiparada = 0.30;
     bool cancelarHabilitado, {
     bool compacto = false,
     bool reforzarComunicacionEnSticky = false,
+    bool ocultarVolverARai = false,
   }) {
     final bool multiparada = _clienteNavegacionMultiparadaActiva(v, estadoBase);
     final bool mostrarNavDestino = estadoBase == EstadosViaje.enCurso &&
@@ -1687,7 +2194,7 @@ static const double _kViajeSheetMinMultiparada = 0.30;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (!EstadosViaje.esTerminal(estadoBase)) ...[
+        if (!EstadosViaje.esTerminal(estadoBase) && !ocultarVolverARai) ...[
           _botonVolverARaiEnPanel(v),
           const SizedBox(height: 10),
         ],
@@ -1811,8 +2318,8 @@ static const double _kViajeSheetMinMultiparada = 0.30;
                       context: context,
                       miUid: miUid,
                       otroUid: uidTx,
-                      otroNombre: nombreCond,
-                      viajeId: v.id,
+                          otroNombre: nombreCond,
+                          viajeId: v.id,
                     ));
                   },
                 ),
@@ -1994,8 +2501,8 @@ static const double _kViajeSheetMinMultiparada = 0.30;
       context: context,
       miUid: miUid,
       otroUid: uidTx,
-      otroNombre: nombreCond,
-      viajeId: v.id,
+          otroNombre: nombreCond,
+          viajeId: v.id,
     ));
   }
 
@@ -2013,7 +2520,7 @@ static const double _kViajeSheetMinMultiparada = 0.30;
           EstadosViaje.esEnCurso(estadoBase),
       fasePickupConductor: v.uidTaxista.isNotEmpty &&
           !v.codigoVerificado &&
-          (estadoBase == EstadosViaje.aceptado ||
+        (estadoBase == EstadosViaje.aceptado ||
               estadoBase == EstadosViaje.enCaminoPickup),
       esperandoConductor: v.uidTaxista.isEmpty &&
           (estadoBase == EstadosViaje.pendiente ||
@@ -2113,10 +2620,16 @@ static const double _kViajeSheetMinMultiparada = 0.30;
       initialCenter: LatLng(pickupLat, pickupLon),
       uidCliente: FirebaseAuth.instance.currentUser?.uid,
       tipoServicioViaje: tipoServicioViaje,
-      radiusKm: _kRadioKmConductoresCerca,
-      maxResultados: 50,
+      radiusKm: _kRadioKmConductoresMapa,
+      maxResultados: DriversLocationNearbyConfig.maxConductoresMapaCliente,
       onUpdate: (DriversLocationNearbyUpdate update) {
-        _poolDriverAnim.syncTargets(update.conductores);
+        final Viaje? viajePool = _viajeCamaraFollowCache;
+        final List<LatLng> rutaPool =
+            _puntosPolylineSnapBearing(viaje: viajePool);
+        _poolDriverAnim.syncTargets(
+          update.conductores,
+          rutaPolyline: rutaPool.isEmpty ? null : rutaPool,
+        );
         final String sig = update.conductores
             .map(
               (RaiLiveDriverPoint d) =>
@@ -2202,8 +2715,12 @@ static const double _kViajeSheetMinMultiparada = 0.30;
     setState(() => _driverFotoPorUid = next);
   }
 
-  /// Radio real (km) para “cerca de ti” — no contar todo el país.
+  /// Lista UI «cerca del pickup» (metros / chips).
   static const double _kRadioKmConductoresCerca = 20;
+
+  /// Marcadores en mapa + consulta Firestore (cobertura regional / país).
+  static const double _kRadioKmConductoresMapa =
+      DriversLocationNearbyConfig.radioKmMapaCliente;
 
   List<DocumentSnapshot<Map<String, dynamic>>> _conductoresCercaPickup(
     Viaje v,
@@ -2583,8 +3100,20 @@ static const double _kViajeSheetMinMultiparada = 0.30;
       _destinoMultiActualCliente(Viaje v) {
     final List<({double lat, double lon, String label, bool esFinal})> legs =
         _destinosOrdenadosMultiparadaCliente(v);
-    if (_multiLegCompletadas >= legs.length) return null;
-    return legs[_multiLegCompletadas];
+    if (legs.isEmpty) return null;
+    if (v.multiparadaCompleta) return null;
+    final Set<int> visitados = multiparadaLegsVisitadosDesdeViaje(
+      v,
+      totalLegs: legs.length,
+    );
+    if (visitados.length >= legs.length) return null;
+    for (var i = 0; i < legs.length; i++) {
+      if (visitados.contains(i)) continue;
+      final leg = legs[i];
+      if (!_isValidCoord(leg.lat, leg.lon)) continue;
+      return leg;
+    }
+    return null;
   }
 
   bool _clienteNavegacionMultiparadaActiva(Viaje v, String estadoBase) {
@@ -2677,7 +3206,7 @@ static const double _kViajeSheetMinMultiparada = 0.30;
       return;
     }
     if (legIndex != null) {
-      _marcarClienteNavOrientacionOk(multiparada: true);
+    _marcarClienteNavOrientacionOk(multiparada: true);
     }
     await showNavegacionWazeMapsSheet(
       context,
@@ -2853,7 +3382,7 @@ static const double _kViajeSheetMinMultiparada = 0.30;
     final int hechos = visitados.length.clamp(0, total);
     final bool completa = hechos >= total || v.multiparadaCompleta;
 
-    return MultiparadaNavegacionTarjetasPanel(
+    return MultiparadaNavegacionTarjetasPanelColapsable(
       tituloProgreso: completa
           ? 'Tu ruta: todos los destinos ($hechos/$total)'
           : 'Tu ruta: $hechos de $total visitados',
@@ -2864,29 +3393,31 @@ static const double _kViajeSheetMinMultiparada = 0.30;
           ? const <Widget>[]
           : <Widget>[
               const SizedBox(height: 4),
-              OutlinedButton.icon(
-                onPressed: () =>
-                    unawaited(_abrirGoogleMapsRutaMultiRestanteCliente(v)),
-                icon: const Icon(Icons.map, size: 20),
-                label: const Text('Ver ruta completa restante (Google Maps)'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: Colors.lightBlueAccent,
-                  side: BorderSide(
+          OutlinedButton.icon(
+            onPressed: () =>
+                unawaited(_abrirGoogleMapsRutaMultiRestanteCliente(v)),
+            icon: const Icon(Icons.map, size: 20),
+            label: const Text('Ver ruta completa restante (Google Maps)'),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: Colors.lightBlueAccent,
+              side: BorderSide(
                     color: Colors.lightBlueAccent.withValues(alpha: 0.5),
                   ),
-                  minimumSize: const Size(double.infinity, 46),
-                ),
-              ),
-            ],
+              minimumSize: const Size(double.infinity, 46),
+            ),
+          ),
+      ],
     );
   }
 
   bool _mostrarRutaHaciaDestinoCliente(Viaje v) {
     final estado = _normEstadoViaje(v);
     if (estado == EstadosViaje.enCurso) return true;
-    if (estado == EstadosViaje.aBordo && v.codigoVerificado) return true;
-    // Multiparada: vista previa de la ruta completa en mapa al subir / validar PIN.
-    if (_esViajeMultiparada(v) && estado == EstadosViaje.aBordo) return true;
+    // Al subir: ruta real taxista→destino (aunque el PIN no esté verificado aún).
+    if (estado == EstadosViaje.aBordo &&
+        _isValidCoord(v.latDestino, v.lonDestino)) {
+      return true;
+    }
     return false;
   }
 
@@ -2915,49 +3446,76 @@ static const double _kViajeSheetMinMultiparada = 0.30;
 
     if ((estado == EstadosViaje.aceptado ||
             estado == EstadosViaje.enCaminoPickup) &&
-        _isValidCoord(v.latTaxista, v.lonTaxista) &&
         _isValidCoord(v.latCliente, v.lonCliente)) {
+      final LatLng? origenPickup = _origenRutaLiveParaViaje(v);
+      if (origenPickup != null) {
+        await _drawRoute(
+          origenPickup,
+          _latLng(v.latCliente, v.lonCliente),
+          id: 'pickup',
+          into: nextPolys,
+        );
+      }
+    }
+
+    // Ruta del viaje (origen → destino) visible desde que el cliente confirma,
+    // y mientras el taxista se acerca al pickup. No sustituye la ruta en curso.
+    final bool previewOrigenDestino = !_mostrarRutaHaciaDestinoCliente(v) &&
+        _isValidCoord(v.latCliente, v.lonCliente) &&
+        _isValidCoord(v.latDestino, v.lonDestino) &&
+        (estado == EstadosViaje.pendiente ||
+            estado == EstadosViaje.pendientePago ||
+            estado == 'pendiente_admin' ||
+            estado == EstadosViaje.aceptado ||
+            estado == EstadosViaje.enCaminoPickup);
+    if (previewOrigenDestino) {
       await _drawRoute(
-        _latLng(v.latTaxista, v.lonTaxista),
         _latLng(v.latCliente, v.lonCliente),
-        id: 'pickup',
+        _latLng(v.latDestino, v.lonDestino),
+        id: 'preview_viaje',
         into: nextPolys,
       );
     }
 
     if (_mostrarRutaHaciaDestinoCliente(v) &&
         _isValidCoord(v.latDestino, v.lonDestino)) {
+      final bool faseDestino = estado == EstadosViaje.enCurso ||
+          estado == EstadosViaje.aBordo;
       final bool multiEnCurso = _esViajeMultiparada(v) &&
-          estado == EstadosViaje.enCurso &&
+          faseDestino &&
           !_multiparadaRutaCompletaCliente(v);
       if (multiEnCurso) {
         final leg = _destinoMultiActualCliente(v);
-        final double oLat = _isValidCoord(v.latTaxista, v.lonTaxista)
-            ? v.latTaxista
-            : v.latCliente;
-        final double oLon = _isValidCoord(v.latTaxista, v.lonTaxista)
-            ? v.lonTaxista
-            : v.lonCliente;
+        final LatLng? origenLeg = _origenRutaLiveParaViaje(v) ??
+            (_isValidCoord(v.latCliente, v.lonCliente)
+                ? _latLng(v.latCliente, v.lonCliente)
+                : null);
         if (leg != null &&
-            _isValidCoord(oLat, oLon) &&
+            origenLeg != null &&
             _isValidCoord(leg.lat, leg.lon)) {
           await _drawRoute(
-            _latLng(oLat, oLon),
+            origenLeg,
             _latLng(leg.lat, leg.lon),
             id: 'ruta_leg_actual',
             into: nextPolys,
           );
         }
-      } else if (_isValidCoord(v.latCliente, v.lonCliente)) {
-        final List<({double lat, double lon})>? vias =
-            _coordsWaypointsValidos(v);
-        await _drawRoute(
-          _latLng(v.latCliente, v.lonCliente),
-          _latLng(v.latDestino, v.lonDestino),
-          id: 'ruta',
-          viaIntermediate: vias,
-          into: nextPolys,
-        );
+      } else {
+        final LatLng? origenRuta = _origenRutaLiveParaViaje(v) ??
+            (_isValidCoord(v.latCliente, v.lonCliente)
+                ? _latLng(v.latCliente, v.lonCliente)
+                : null);
+        if (origenRuta != null) {
+          final List<({double lat, double lon})>? vias =
+              _coordsWaypointsValidos(v);
+          await _drawRoute(
+            origenRuta,
+            _latLng(v.latDestino, v.lonDestino),
+            id: 'ruta',
+            viaIntermediate: vias,
+            into: nextPolys,
+          );
+        }
       }
     }
 
@@ -2995,18 +3553,32 @@ static const double _kViajeSheetMinMultiparada = 0.30;
     final GoogleMapController? mapRef = _map;
     if (mapRef == null) return;
 
+    final String est = EstadosViaje.normalizar(
+      v.estado.isNotEmpty
+          ? v.estado
+          : (v.completado
+              ? EstadosViaje.completado
+              : (v.aceptado ? EstadosViaje.enCurso : EstadosViaje.pendiente)),
+    );
+    if (_clienteDebeUsarCamaraNavegacion(v, est)) {
+      _maybeAnimarCamaraAlTaxista(v, est);
+      return;
+    }
+
+    final bool incluirDestinoEnCuadro = _mostrarRutaHaciaDestinoCliente(v) ||
+        v.uidTaxista.trim().isEmpty;
     final List<LatLng> pts = <LatLng>[
       if (_isValidCoord(v.latCliente, v.lonCliente))
         _latLng(v.latCliente, v.lonCliente),
       ...(() {
-        if (!_mostrarRutaHaciaDestinoCliente(v)) {
+        if (!incluirDestinoEnCuadro) {
           return const <LatLng>[];
         }
         return _paradasIntermediasResueltas(v)
             .map((p) => LatLng(p.lat, p.lon))
             .toList(growable: false);
       })(),
-      if (_mostrarRutaHaciaDestinoCliente(v) &&
+      if (incluirDestinoEnCuadro &&
           _isValidCoord(v.latDestino, v.lonDestino))
         _latLng(v.latDestino, v.lonDestino),
       if (_isValidCoord(v.latTaxista, v.lonTaxista))
@@ -3038,7 +3610,8 @@ static const double _kViajeSheetMinMultiparada = 0.30;
             estFit == EstadosViaje.enCaminoPickup) &&
         _isValidCoord(v.latTaxista, v.lonTaxista) &&
         _isValidCoord(v.latCliente, v.lonCliente);
-    final double edgePad = fasePickupCam ? 128.0 : 104.0;
+    final double edgePad =
+        ClienteViajeSheetPolicy.mapFitBoundsPaddingPx(context);
 
     try {
       _programmaticCameraDepth++;
@@ -3412,6 +3985,22 @@ static const double _kViajeSheetMinMultiparada = 0.30;
     }
   }
 
+  String _hintViajeClienteSalida() {
+    final String ultimo = _lastNonEmptyViajeActivoId.trim();
+    if (ultimo.isNotEmpty) return ultimo;
+    return ActiveTripService.viajeOperativoClienteConocido.trim();
+  }
+
+  /// Atrás / «Volver a RAI» en pantalla vacía → inicio; con viaje operativo → aviso (no cancela).
+  void _manejarEscapeClienteEnCurso() {
+    if (_yendoAlInicio) return;
+    if (_hintViajeClienteSalida().isEmpty) {
+      unawaited(_irAlInicioSeguro(forzarLimpiarViajeActivo: true));
+      return;
+    }
+    _avisoViajeSigueActivo();
+  }
+
   void _avisoViajeSigueActivo() {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -3470,6 +4059,12 @@ static const double _kViajeSheetMinMultiparada = 0.30;
   void _programarSalidaAutomaticaSinViaje({bool forzarLimpiar = false}) {
     if (_salidaAutoSinViajeDisparada || _yendoAlInicio) return;
     if (ActiveTripService.debeForzarInicioClienteShell) {
+      return;
+    }
+    if (!forzarLimpiar &&
+        (ActiveTripService.clienteBlindajeEntradaViajeEnCurso ||
+            ActiveTripService.debeMantenerOverlayViajeEnShell ||
+            ActiveTripService.viajeOperativoClienteConocido.isNotEmpty)) {
       return;
     }
     _salidaAutoSinViajeDisparada = true;
@@ -3660,7 +4255,7 @@ static const double _kViajeSheetMinMultiparada = 0.30;
         }
 
         if (hint.isEmpty) {
-          _programarSalidaAutomaticaSinViaje();
+          _programarSalidaAutomaticaSinViaje(forzarLimpiar: true);
         } else {
           return _cargaViajeConEscape(
             mensaje: 'Conectando con tu viaje…',
@@ -3718,7 +4313,15 @@ static const double _kViajeSheetMinMultiparada = 0.30;
                 SizedBox(
                   width: double.infinity,
                   child: OutlinedButton.icon(
-                    onPressed: _yendoAlInicio ? null : _avisoViajeSigueActivo,
+                    onPressed: _yendoAlInicio
+                        ? null
+                        : (hint.isEmpty
+                            ? () => unawaited(
+                                  _irAlInicioSeguro(
+                                    forzarLimpiarViajeActivo: true,
+                                  ),
+                                )
+                            : _manejarEscapeClienteEnCurso),
                     icon: _yendoAlInicio
                         ? const SizedBox(
                             width: 20,
@@ -3757,7 +4360,6 @@ static const double _kViajeSheetMinMultiparada = 0.30;
     required String uid,
     Map<String, dynamic>? viajeDataSemilla,
   }) async {
-    ActiveTripService.marcarFlujoPostViajeCliente(viajeId);
     if (await CorporativoTaxistaService.debeOcultarEnAppClientePorId(
       viajeId,
       semilla: viajeDataSemilla,
@@ -3786,18 +4388,24 @@ static const double _kViajeSheetMinMultiparada = 0.30;
     _postViajeRequiereAccionManual = false;
     _postViajeManualViajeId = null;
     _postViajeManualSemilla = null;
-    ClientePostViajeReopenGuard.markOpened(viajeId);
 
     if (!mounted) return;
     ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
 
+    var facturaMostrada = false;
     try {
+      ClientePostViajeReopenGuard.markOpened(viajeId);
       // Factura primero (navigator raíz): no depende del overlay del shell.
+      final bool facturaAbierta =
       await PostViajeClienteNav.abrirFacturaYFlujo(
         context: context,
         viajeId: viajeId,
         viajeDataSemilla: viajeDataSemilla,
       );
+      if (!facturaAbierta) {
+        throw StateError('No se pudo abrir la factura (app en segundo plano).');
+      }
+      facturaMostrada = true;
       _postViajeFlujoIniciadoParaViajeId = viajeId;
       final String? uidCierre = uid.trim().isNotEmpty ? uid : null;
       await ClientePostViajeReopenGuard.markCompleted(
@@ -3806,6 +4414,8 @@ static const double _kViajeSheetMinMultiparada = 0.30;
       );
     } catch (e, st) {
       debugPrint('[PostViaje] navegación post-viaje falló: $e\n$st');
+      ActiveTripService.cerrarFlujoPostViajeCliente();
+      ClientePostViajeReopenGuard.clearOpened(viajeId);
       _postViajeFlujoIniciadoParaViajeId = '';
       _navPostViajeParaId = null;
       _postViajeRequiereAccionManual = true;
@@ -3816,6 +4426,7 @@ static const double _kViajeSheetMinMultiparada = 0.30;
       if (mounted) setState(() {});
     } finally {
       ActiveTripService.cancelarMantenimientoOverlayViaje();
+      if (facturaMostrada) {
       try {
         await ActiveTripService.prepararSalidaClienteAlInicio(
           uid: uid,
@@ -3827,6 +4438,7 @@ static const double _kViajeSheetMinMultiparada = 0.30;
         );
       } catch (_) {}
       if (mounted) setState(_limpiarCacheCierreViaje);
+      }
     }
   }
 
@@ -4159,7 +4771,9 @@ static const double _kViajeSheetMinMultiparada = 0.30;
     Map<String, dynamic>? viajeDataSemilla,
   }) {
     if (_abriendoFlujoPostViaje) return;
-    if (_navPostViajeParaId == viajeId) return;
+    if (_navPostViajeParaId == viajeId && !_postViajeRequiereAccionManual) {
+      return;
+    }
     if (ClientePostViajeReopenGuard.shouldSuppress(
       viajeId,
       viajeData: viajeDataSemilla,
@@ -4168,12 +4782,12 @@ static const double _kViajeSheetMinMultiparada = 0.30;
     }
     _navPostViajeParaId = viajeId;
     _abriendoFlujoPostViaje = true;
-    ActiveTripService.marcarFlujoPostViajeCliente(viajeId);
     _postViajeTimeoutTimer?.cancel();
     _postViajeTimeoutTimer = Timer(const Duration(seconds: 18), () {
       if (!mounted) return;
       if (_postViajeFlujoIniciadoParaViajeId == viajeId) return;
       if (_postViajeRequiereAccionManual) return;
+      ActiveTripService.cerrarFlujoPostViajeCliente();
       _postViajeRequiereAccionManual = true;
       _postViajeManualViajeId = viajeId;
       _postViajeManualSemilla = viajeDataSemilla != null
@@ -4287,6 +4901,19 @@ static const double _kViajeSheetMinMultiparada = 0.30;
     );
   }
 
+  double _tarifaBaseViaje(Viaje v, Map<String, dynamic> data) {
+    final p = data['precio'];
+    if (p is num && p.isFinite && p > 0) return p.toDouble();
+    return v.precio;
+  }
+
+  /// Total mostrado al cliente (tarjeta = tarifa + cargo servicio).
+  double _montoTotalClienteMostrado(Viaje v, Map<String, dynamic> data) {
+    final base = _tarifaBaseViaje(v, data);
+    final cat = MetodoPagoViaje.asientoCategoria(_metodoPagoViaje(v, data));
+    return CalculadoraCostosService.totalPasajero(base, cat);
+  }
+
   /// El selector ya guardó la elección en [ClienteMetodoPagoViajeUi]; aquí solo
   /// se repinta el sheet (datos de transferencia, avisos de tarjeta, etc.).
   void _aplicarMetodoPagoUiOptimista(String categoria) {
@@ -4304,11 +4931,15 @@ static const double _kViajeSheetMinMultiparada = 0.30;
     }
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
+      child: Material(
+        type: MaterialType.transparency,
       child: ViajeMetodoPagoSelector(
         viajeId: v.id,
         metodoPagoActual: (data['metodoPago'] ?? v.metodoPago).toString(),
+          tarifaBaseRd: _tarifaBaseViaje(v, data),
         fondoOscuro: true,
         onMetodoSeleccionado: _aplicarMetodoPagoUiOptimista,
+        ),
       ),
     );
   }
@@ -4396,6 +5027,22 @@ static const double _kViajeSheetMinMultiparada = 0.30;
     if (_cancelandoViajeCliente) return;
     final String uid = FirebaseAuth.instance.currentUser?.uid ?? '';
     if (uid.isEmpty) return;
+
+    if (!EstadosViaje.estadoEsCancelableApp(v.estado)) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              EstadosViaje.esEstadoSinCancelacionApp(v.estado)
+                  ? EstadosViaje.mensajeNoCancelarViajeTrasAbordarApp
+                  : 'No se puede cancelar este viaje en su estado actual.',
+            ),
+          ),
+        );
+      return;
+    }
 
     final TextEditingController motivoCtrl = TextEditingController();
     String? errorMotivo;
@@ -4793,13 +5440,13 @@ static const double _kViajeSheetMinMultiparada = 0.30;
       ),
       const SizedBox(height: 14),
       _buildCodigoVerificacionClienteSection(
-        codigoVerificacion: codigoVerificacion,
-  codigoVerificado: codigoVerificado,
-  estadoBase: estadoEfectivo,
-  mostrarCodigo: mostrarCodigoCliente,
-  esMotor: v.esMotor,
+          codigoVerificacion: codigoVerificacion,
+          codigoVerificado: codigoVerificado,
+          estadoBase: estadoEfectivo,
+          mostrarCodigo: mostrarCodigoCliente,
+          esMotor: v.esMotor,
   viajeIdParaActualizar: v.id,
-),
+      ),
       _viajeSheetDivider('Forma de pago'),
       _wrapSelectorMetodoPago(
         v: v,
@@ -4820,7 +5467,7 @@ static const double _kViajeSheetMinMultiparada = 0.30;
         RaiPagoTarjetaPanel(
           viajeId: v.id,
           viajeData: data,
-          montoRd: v.precio,
+          montoRd: _montoTotalClienteMostrado(v, data),
           fondoOscuro: true,
           role: 'cliente',
           modoViajeEnCurso: true,
@@ -4841,9 +5488,8 @@ static const double _kViajeSheetMinMultiparada = 0.30;
             ),
             child: Text(
               PagoTarjetaClienteGate.bloqueado
-                  ? 'Pago con tarjeta (en desarrollo): por ahora usá efectivo o '
-                      'transferencia al conductor. Cuando AZUL esté activo podrás '
-                      'pagar aquí antes de llegar al destino.'
+                  ? 'Pago con tarjeta: por ahora usá efectivo o transferencia al conductor. '
+                      'Cuando esté activo podrás pagar aquí antes de llegar al destino.'
                   : 'Pago con tarjeta: al verificar el código con el '
                       'conductor podrás pagar desde aquí antes de llegar al destino.',
               style: const TextStyle(
@@ -4918,8 +5564,8 @@ static const double _kViajeSheetMinMultiparada = 0.30;
             ),
             child: Text(
               PagoTarjetaClienteGate.bloqueado
-                  ? 'Pago con tarjeta (en desarrollo): al subir al vehículo verás el '
-                      'código. Por ahora elegí efectivo o transferencia al conductor.'
+                  ? 'Pago con tarjeta: al subir al vehículo verás el código. '
+                      'Por ahora elegí efectivo o transferencia al conductor.'
                   : 'Pago con tarjeta: al subir al vehículo verás el código y podrás '
                       'pagar con AZUL desde esta pantalla.',
               style: const TextStyle(
@@ -4977,13 +5623,13 @@ static const double _kViajeSheetMinMultiparada = 0.30;
         const SizedBox(height: 16),
       ],
       _buildCodigoVerificacionClienteSection(
-        codigoVerificacion: codigoVerificacion,
-  codigoVerificado: codigoVerificado,
-  estadoBase: estadoEfectivo,   
-  mostrarCodigo: mostrarCodigoCliente,
-  esMotor: v.esMotor,
+          codigoVerificacion: codigoVerificacion,
+          codigoVerificado: codigoVerificado,
+          estadoBase: estadoEfectivo,
+          mostrarCodigo: mostrarCodigoCliente,
+          esMotor: v.esMotor,
   viajeIdParaActualizar: v.id,
-),
+      ),
       _wrapSelectorMetodoPago(
         v: v,
         data: data,
@@ -5004,8 +5650,8 @@ static const double _kViajeSheetMinMultiparada = 0.30;
             ),
             child: Text(
               PagoTarjetaClienteGate.bloqueado
-                  ? 'Pago con tarjeta (en desarrollo): cuando subas al vehículo '
-                      'verás el código. Por ahora usá efectivo o transferencia al conductor.'
+                  ? 'Pago con tarjeta: cuando subas al vehículo verás el código. '
+                      'Por ahora usá efectivo o transferencia al conductor.'
                   : 'Pago con tarjeta: cuando subas al vehículo y verifiques el código '
                       'con el conductor, verás el botón para pagar desde la app.',
               style: const TextStyle(
@@ -5055,7 +5701,7 @@ static const double _kViajeSheetMinMultiparada = 0.30;
         RaiPagoTarjetaPanel(
           viajeId: v.id,
           viajeData: data,
-          montoRd: v.precio,
+          montoRd: _montoTotalClienteMostrado(v, data),
           fondoOscuro: true,
           role: 'cliente',
           modoViajeEnCurso: true,
@@ -5567,7 +6213,11 @@ static const double _kViajeSheetMinMultiparada = 0.30;
     return t.isEmpty ? null : t;
   }
 
-  Widget _buildTripInfoCard(Viaje v, String estadoBase) {
+  Widget _buildTripInfoCard(
+    Viaje v,
+    String estadoBase, {
+    Map<String, dynamic>? data,
+  }) {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -5668,7 +6318,15 @@ static const double _kViajeSheetMinMultiparada = 0.30;
                   const Text('TOTAL',
                       style: TextStyle(color: Colors.white54, fontSize: 12)),
                   const SizedBox(height: 4),
-                  Text(_safeMoney(v.precio),
+                  Text(
+                      _safeMoney(
+                        data != null
+                            ? _montoTotalClienteMostrado(v, data)
+                            : CalculadoraCostosService.totalPasajero(
+                                v.precio,
+                                MetodoPagoViaje.asientoCategoria(v.metodoPago),
+                              ),
+                      ),
                       style: const TextStyle(
                           color: Colors.greenAccent,
                           fontSize: 18,
@@ -6117,8 +6775,8 @@ static const double _kViajeSheetMinMultiparada = 0.30;
                             context: context,
                             miUid: miUid,
                             otroUid: uidTx,
-                            otroNombre: nombre,
-                            viajeId: v.id,
+                                otroNombre: nombre,
+                                viajeId: v.id,
                           ));
                         },
                       ),
@@ -6403,9 +7061,9 @@ static const double _kViajeSheetMinMultiparada = 0.30;
     );
   }
 
- @override
-Widget build(BuildContext context) {
-  final User? u = FirebaseAuth.instance.currentUser;
+  @override
+  Widget build(BuildContext context) {
+    final User? u = FirebaseAuth.instance.currentUser;
 
 return PopScope(
   canPop: false,
@@ -6417,36 +7075,36 @@ return PopScope(
         ActiveTripService.pausaClienteBloqueadaPorRetomar()) {
       return;
     }
-    print('[VIAJE_ACTIVO] PopScope back → viaje pegado (sin pausa)');
-    _avisoViajeSigueActivo();
+    print('[VIAJE_ACTIVO] PopScope back → escape cliente en curso');
+    _manejarEscapeClienteEnCurso();
   },
-  child: Scaffold(
-      backgroundColor: Colors.black,
-      appBar: RaiAppBar(
-        title: 'Mi viaje en curso',
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        appBar: RaiAppBar(
+          title: 'Mi viaje en curso',
         leading: IconButton(
           icon: const Icon(Icons.arrow_back_rounded, color: Colors.white70),
-          onPressed: _yendoAlInicio ? null : _avisoViajeSigueActivo,
+          onPressed: _yendoAlInicio ? null : _manejarEscapeClienteEnCurso,
         ),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh, color: Colors.white70),
-            onPressed: () => setState(() {}),
-          ),
-        ],
-      ),
-      body: (u == null)
-          ? const Center(
-              child: Text('Inicia sesión para ver tu viaje.',
-                  style: TextStyle(color: Colors.white70)),
-            )
-          : StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-              stream: FirebaseFirestore.instance
-                  .collection('usuarios')
-                  .doc(u.uid)
-                  .snapshots()
-                  .distinct(),
-              builder: (context, userSnap) {
+          actions: [
+            IconButton(
+              icon: const Icon(Icons.refresh, color: Colors.white70),
+              onPressed: () => setState(() {}),
+            ),
+          ],
+        ),
+        body: (u == null)
+            ? const Center(
+                child: Text('Inicia sesión para ver tu viaje.',
+                    style: TextStyle(color: Colors.white70)),
+              )
+            : StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+                stream: FirebaseFirestore.instance
+                    .collection('usuarios')
+                    .doc(u.uid)
+                    .snapshots()
+                    .distinct(),
+                builder: (context, userSnap) {
                 final bool usuarioStreamFallo = userSnap.hasError;
                 if (!usuarioStreamFallo) {
                   if (userSnap.connectionState == ConnectionState.waiting &&
@@ -6462,18 +7120,18 @@ return PopScope(
                   return _cargaLinealOscura(
                     mensaje: 'Conectando con tu viaje…',
                   );
-                }
+                  }
 
-                final Map<String, dynamic> userData =
+                  final Map<String, dynamic> userData =
                     userSnap.hasData && userSnap.data!.exists
                         ? (userSnap.data!.data() ?? <String, dynamic>{})
                         : <String, dynamic>{};
-                final String viajeIdUsuario =
-                    (userData['viajeActivoId'] ?? '').toString().trim();
-                String viajeIdSeguimiento = viajeIdUsuario;
-                if (viajeIdSeguimiento.isEmpty) {
-                  viajeIdSeguimiento = _lastNonEmptyViajeActivoId.trim();
-                }
+                  final String viajeIdUsuario =
+                      (userData['viajeActivoId'] ?? '').toString().trim();
+                  String viajeIdSeguimiento = viajeIdUsuario;
+                  if (viajeIdSeguimiento.isEmpty) {
+                    viajeIdSeguimiento = _lastNonEmptyViajeActivoId.trim();
+                  }
                 if (viajeIdSeguimiento.isEmpty) {
                   viajeIdSeguimiento =
                       ActiveTripService.viajeOperativoClienteConocido;
@@ -6481,60 +7139,62 @@ return PopScope(
                 if (viajeIdSeguimiento.isEmpty) {
                   viajeIdSeguimiento =
                       ActiveTripService.viajeIdPausaVoluntariaCliente;
-                }
+                  }
 
-                if (viajeIdSeguimiento.isEmpty) {
-                  _disposeDocWatch();
-                  _stopClienteUbicacionEnViaje();
+                  if (viajeIdSeguimiento.isEmpty) {
+                    _disposeDocWatch();
+                    _stopClienteUbicacionEnViaje();
                   if (ActiveTripService.viajeOperativoClienteConocido.isNotEmpty) {
                     return _cargaLinealOscura(
                       mensaje: 'Conectando con tu viaje…',
                     );
                   }
-                  return _bodySinViajeActivo(
-                    mensaje: 'No tienes viaje activo en este momento.',
-                  );
-                }
-
-                // Si `viajeActivoId` se borró por error pero el viaje sigue (p. ej. taxista
-                // marcó abordo), seguimos escuchando Firestore en tiempo real y reparamos el enlace.
-                if (viajeIdUsuario.isEmpty) {
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    unawaited(
-                      ActiveTripService.repararViajeActivoClienteSiHuerfano(
-                        u.uid,
-                        viajeIdHint: viajeIdSeguimiento,
-                      ),
+                    return _bodySinViajeActivo(
+                      mensaje: 'No tienes viaje activo en este momento.',
                     );
-                  });
-                }
+                  }
 
-                if (_viajeCierreDocSnap != null &&
-                    _viajeCierreDocSnap!.id != viajeIdSeguimiento) {
-                  _viajeCierreDocSnap = null;
-                  _viajeCierreFetchKey = null;
-                }
-                if (_lastNonEmptyViajeActivoId.isNotEmpty &&
-                    _lastNonEmptyViajeActivoId != viajeIdSeguimiento) {
-                  _navPostViajeParaId = null;
-                  _lastViajeUiCache = null;
-                }
-                _lastNonEmptyViajeActivoId = viajeIdSeguimiento;
+                  // Si `viajeActivoId` se borró por error pero el viaje sigue (p. ej. taxista
+                  // marcó abordo), seguimos escuchando Firestore en tiempo real y reparamos el enlace.
+                  if (viajeIdUsuario.isEmpty) {
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      unawaited(
+                        ActiveTripService.repararViajeActivoClienteSiHuerfano(
+                          u.uid,
+                          viajeIdHint: viajeIdSeguimiento,
+                        ),
+                      );
+                    });
+                  }
 
-                return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-                  stream: FirebaseFirestore.instance
-                      .collection('viajes')
-                      .doc(viajeIdSeguimiento)
-                      .snapshots(includeMetadataChanges: true),
-                  builder: (context, vSnap) {
-                    if (ActiveTripService.flujoPostViajeClienteBloquea(
-                      viajeIdSeguimiento,
-                    )) {
-                      return const SizedBox.shrink();
-                    }
-                    // Mantener el último frame del viaje (mapa) si el stream reconecta.
-                    if (vSnap.connectionState == ConnectionState.waiting &&
-                        !vSnap.hasData) {
+                  if (_viajeCierreDocSnap != null &&
+                      _viajeCierreDocSnap!.id != viajeIdSeguimiento) {
+                    _viajeCierreDocSnap = null;
+                    _viajeCierreFetchKey = null;
+                  }
+                  if (_lastNonEmptyViajeActivoId.isNotEmpty &&
+                      _lastNonEmptyViajeActivoId != viajeIdSeguimiento) {
+                    _navPostViajeParaId = null;
+                    _lastViajeUiCache = null;
+                  }
+                  _lastNonEmptyViajeActivoId = viajeIdSeguimiento;
+
+                  return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+                    stream: FirebaseFirestore.instance
+                        .collection('viajes')
+                        .doc(viajeIdSeguimiento)
+                        .snapshots(includeMetadataChanges: true),
+                    builder: (context, vSnap) {
+                      if (ActiveTripService.flujoPostViajeClienteBloquea(
+                        viajeIdSeguimiento,
+                        ) &&
+                        _postViajeFlujoIniciadoParaViajeId ==
+                            viajeIdSeguimiento) {
+                        return const SizedBox.shrink();
+                      }
+                      // Mantener el último frame del viaje (mapa) si el stream reconecta.
+                      if (vSnap.connectionState == ConnectionState.waiting &&
+                          !vSnap.hasData) {
                       final bool tieneDatosLocales =
                           _lastViajeUiCache != null ||
                               (_viajeDatosOfflineId == viajeIdSeguimiento &&
@@ -6546,28 +7206,28 @@ return PopScope(
                           unawaited(_bootstrapViajeClienteAlAbrir());
                         });
                         return _cargaViajeConEscape(
-                          mensaje: 'Conectando con tu viaje…',
+                            mensaje: 'Conectando con tu viaje…',
                           viajeId: viajeIdSeguimiento,
-                        );
+                          );
+                        }
                       }
-                    }
 
-                    if (vSnap.hasData &&
-                        vSnap.data != null &&
-                        !vSnap.data!.exists) {
-                      _lastViajeUiCache = null;
-                      WidgetsBinding.instance.addPostFrameCallback((_) async {
-                        if (!mounted) return;
+                      if (vSnap.hasData &&
+                          vSnap.data != null &&
+                          !vSnap.data!.exists) {
+                        _lastViajeUiCache = null;
+                        WidgetsBinding.instance.addPostFrameCallback((_) async {
+                          if (!mounted) return;
                         bool ausente = false;
-                        try {
-                          final DocumentSnapshot<Map<String, dynamic>>
-                              server = await FirebaseFirestore.instance
-                                  .collection('viajes')
-                                  .doc(viajeIdSeguimiento)
-                                  .get(const GetOptions(
-                                      source: Source.server));
+                          try {
+                            final DocumentSnapshot<Map<String, dynamic>>
+                                server = await FirebaseFirestore.instance
+                                    .collection('viajes')
+                                    .doc(viajeIdSeguimiento)
+                                    .get(const GetOptions(
+                                        source: Source.server));
                           ausente = !server.exists;
-                        } catch (_) {
+                          } catch (_) {
                           ausente = await ActiveTripService
                               .confirmarViajeAusenteEnFirestore(
                             viajeIdSeguimiento,
@@ -6575,20 +7235,20 @@ return PopScope(
                           );
                         }
                         if (!mounted || !ausente) return;
-                        unawaited(_salirTrasViajeDesaparecido(
-                          viajeId: viajeIdSeguimiento,
-                          uid: u.uid,
-                          origen: 'streamViajeEliminado',
-                        ));
-                      });
-                      return _pantallaTransicionCierre(
-                        mensaje:
-                            'El viaje ya no está disponible. Volviendo al inicio…',
-                        mostrarBotonInicio: true,
-                      );
-                    }
+                          unawaited(_salirTrasViajeDesaparecido(
+                            viajeId: viajeIdSeguimiento,
+                            uid: u.uid,
+                            origen: 'streamViajeEliminado',
+                          ));
+                        });
+                        return _pantallaTransicionCierre(
+                          mensaje:
+                              'El viaje ya no está disponible. Volviendo al inicio…',
+                          mostrarBotonInicio: true,
+                        );
+                      }
 
-                    if ((vSnap.hasError || !vSnap.hasData) &&
+                      if ((vSnap.hasError || !vSnap.hasData) &&
                         _lastViajeUiCache == null &&
                         !(_viajeDatosOfflineId == viajeIdSeguimiento &&
                             _viajeDatosOffline != null) &&
@@ -6625,14 +7285,14 @@ return PopScope(
                           viajeId: viajeIdSeguimiento,
                         );
                       }
-                    }
+                      }
 
-                    final DocumentSnapshot<Map<String, dynamic>>?
-                        docViajeRaw = (vSnap.hasData &&
-                                vSnap.data != null &&
-                                vSnap.data!.exists)
-                            ? vSnap.data
-                            : _lastViajeUiCache;
+                      final DocumentSnapshot<Map<String, dynamic>>?
+                          docViajeRaw = (vSnap.hasData &&
+                                  vSnap.data != null &&
+                                  vSnap.data!.exists)
+                              ? vSnap.data
+                              : _lastViajeUiCache;
                     final bool usarDatosOffline =
                         (docViajeRaw == null || !docViajeRaw.exists) &&
                             _viajeDatosOfflineId == viajeIdSeguimiento &&
@@ -6665,436 +7325,489 @@ return PopScope(
                               ? _viajeDatosOffline!
                               : _syncPulseViajeData!,
                     );
-                    if (_sheetFaseUiViajeId != null &&
+                      if (_sheetFaseUiViajeId != null &&
                         _sheetFaseUiViajeId != viajeDocId) {
-                      _sheetFaseUiViajeId = null;
+                        _sheetFaseUiViajeId = null;
                       _sheetAutoExpandFaseClave = null;
                       _sheetUltimoExpandSigProgramado = null;
-                      _sheetFaseUiEsAbordo = false;
-                      _sheetAbordoColapsoUsuario = false;
+                        _sheetFaseUiEsAbordo = false;
+                      _sheetUsuarioPrefiereMapa = false;
                       _sheetExpandPendienteTarget = null;
                       _sheetPinAbordoExpandSig = null;
-                      _pinAbordoLiveViajeId = null;
+                        _pinAbordoLiveViajeId = null;
                       _snackPinAbordoLiveMostrado = null;
-                    }
-                    if (vSnap.hasData &&
-                        vSnap.data != null &&
-                        vSnap.data!.exists) {
-                      _lastViajeUiCache = vSnap.data;
-                    }
+                      }
+                      if (vSnap.hasData &&
+                          vSnap.data != null &&
+                          vSnap.data!.exists) {
+                        _lastViajeUiCache = vSnap.data;
+                      }
 
                     _startClienteViajeSyncPulse(viajeDocId);
 
-                    final Map<String, dynamic> streamData =
+                      final Map<String, dynamic> streamData =
                         Map<String, dynamic>.from(streamDataBase);
-                    _maybeForzarPulseServidorPorStreamAtrasado(
+                      _maybeForzarPulseServidorPorStreamAtrasado(
                       viajeId: viajeDocId,
-                      streamData: streamData,
-                    );
+                        streamData: streamData,
+                      );
 
-                    final Map<String, dynamic> data =
-                        _mergeViajeDataConPulsoServidor(
+                      final Map<String, dynamic> data =
+                          _mergeViajeDataConPulsoServidor(
                       viajeDocId,
-                      streamData,
-                    );
-                    _encolarAbordoPinEnVivoDesdeBuild(
+                        streamData,
+                      );
+                      _encolarAbordoPinEnVivoDesdeBuild(
                       viajeId: viajeDocId,
-                      d: data,
-                    );
+                        d: data,
+                      );
                     _syncTurismoReasignacion(viajeDocId, data);
 
-                    final Viaje v;
-                    try {
-                      v = Viaje.fromMap(
+                      final Viaje v;
+                      try {
+                        v = Viaje.fromMap(
                         viajeDocId,
-                        Map<String, dynamic>.from(data),
-                      );
-                    } catch (e, st) {
-                      debugPrint(
-                        '[VIAJE_ACTIVO] cliente Viaje.fromMap: $e\n$st',
-                      );
-                      return _ClienteCargaViajeGate(
-                        mensaje: 'Cargando datos del viaje…',
-                        onVolverInicio: () => unawaited(
-                          _irAlInicioSeguro(forzarLimpiarViajeActivo: true),
-                        ),
-                        onReintentar: () {
-                          if (!mounted) return;
-                          setState(() {
-                            _lastViajeUiCache = null;
-                          });
-                        },
-                      );
-                    }
-
-                    final String uidClienteViaje =
-                        ViajesRepo.uidClienteDesdeDocViaje(data);
-                    if (uidClienteViaje.isNotEmpty &&
-                        uidClienteViaje != u.uid) {
-                      WidgetsBinding.instance.addPostFrameCallback((_) async {
-                        ActiveTripService.prepararSalidaClientePostViaje(
-                          viajeId: viajeIdSeguimiento,
+                          Map<String, dynamic>.from(data),
                         );
-                        await _limpiarActivoDelUsuario(u.uid);
-                      });
-                      return _bodySinViajeActivo(
-                        mensaje: 'No tienes viaje activo en este momento.',
-                      );
-                    }
-
-                    _watchViajeDoc(v.id);
-
-                    if (_multiNavLoadedForViajeId != v.id) {
-                      _multiNavLoadedForViajeId = v.id;
-                      _clienteNavDestinoUsado = false;
-                      _clienteNavOrientacionLegDismissed = -1;
-                      _syncMultiLegClienteDesdeViaje(v);
-                    } else {
-                      _syncMultiLegClienteDesdeViaje(v);
-                    }
-
-                    final String estadoBase = EstadosViaje.normalizar(
-                      v.estado.isNotEmpty
-                          ? v.estado
-                          : (v.completado
-                              ? EstadosViaje.completado
-                              : (v.aceptado
-                                  ? EstadosViaje.aceptado
-                                  : EstadosViaje.pendiente)),
-                    );
-                    final String estadoEfectivo =
-                        _estadoEfectivoFlujoCliente(v, data);
-
-                    if (_viajeClienteCompletadoParaPostViaje(data)) {
-                      ActiveTripService.marcarFlujoPostViajeCliente(v.id);
-                      _stopClienteViajeSyncPulse();
-                      _stopClienteUbicacionEnViaje();
-                      _programarFlujoPostViaje(
-                        viajeId: v.id,
-                        uid: u.uid,
-                        viajeDataSemilla: Map<String, dynamic>.from(data),
-                      );
-                      return _pantallaTransicionCierre(
-                        mensaje: 'Preparando resumen del viaje…',
-                      );
-                    }
-                    if (_viajeClienteCanceladoORechazado(data)) {
-                      _stopClienteUbicacionEnViaje();
-                      if (_viajeIdCanceladoPorCliente != v.id) {
-                        _manejarViajeCerradoSiCorresponde(
-                          viajeId: v.id,
-                          uid: u.uid,
-                          data: data,
-                          origen: 'streamViaje',
+                      } catch (e, st) {
+                        debugPrint(
+                          '[VIAJE_ACTIVO] cliente Viaje.fromMap: $e\n$st',
+                        );
+                        return _ClienteCargaViajeGate(
+                          mensaje: 'Cargando datos del viaje…',
+                          onVolverInicio: () => unawaited(
+                            _irAlInicioSeguro(forzarLimpiarViajeActivo: true),
+                          ),
+                          onReintentar: () {
+                            if (!mounted) return;
+                            setState(() {
+                              _lastViajeUiCache = null;
+                            });
+                          },
                         );
                       }
-                      return _pantallaTransicionCierre(
-                        mensaje: 'Viaje cancelado. Volviendo al inicio…',
-                        mostrarBotonInicio: true,
-                      );
-                    }
 
-                    // Viaje propio, no terminal: libera el candado post-viaje
-                    // si venía de un viaje anterior (shell y PIN de abordaje).
-                    ActiveTripService.registrarViajeOperativoCliente(v.id);
+                      final String uidClienteViaje =
+                          ViajesRepo.uidClienteDesdeDocViaje(data);
+                      if (uidClienteViaje.isNotEmpty &&
+                          uidClienteViaje != u.uid) {
+                        WidgetsBinding.instance.addPostFrameCallback((_) async {
+                          ActiveTripService.prepararSalidaClientePostViaje(
+                            viajeId: viajeIdSeguimiento,
+                          );
+                          await _limpiarActivoDelUsuario(u.uid);
+                        });
+                        return _bodySinViajeActivo(
+                          mensaje: 'No tienes viaje activo en este momento.',
+                        );
+                      }
+
+                      _watchViajeDoc(v.id);
+
+                      if (_multiNavLoadedForViajeId != v.id) {
+                        _multiNavLoadedForViajeId = v.id;
+                        _clienteNavDestinoUsado = false;
+                        _clienteNavOrientacionLegDismissed = -1;
+                        _syncMultiLegClienteDesdeViaje(v);
+                      } else {
+                        _syncMultiLegClienteDesdeViaje(v);
+                      }
+
+                      final String estadoBase = EstadosViaje.normalizar(
+                        v.estado.isNotEmpty
+                            ? v.estado
+                            : (v.completado
+                                ? EstadosViaje.completado
+                                : (v.aceptado
+                                    ? EstadosViaje.aceptado
+                                    : EstadosViaje.pendiente)),
+                      );
+                      final String estadoEfectivo =
+                          _estadoEfectivoFlujoCliente(v, data);
+
+                      if (_viajeClienteCompletadoParaPostViaje(data)) {
+                        _stopClienteViajeSyncPulse();
+                        _stopClienteUbicacionEnViaje();
+                        _programarFlujoPostViaje(
+                          viajeId: v.id,
+                          uid: u.uid,
+                          viajeDataSemilla: Map<String, dynamic>.from(data),
+                        );
+                        return _pantallaTransicionCierre(
+                        mensaje: _postViajeRequiereAccionManual
+                            ? 'No se pudo abrir el recibo. Tocá el botón de abajo.'
+                            : 'Preparando resumen del viaje…',
+                        );
+                      }
+                      if (_viajeClienteCanceladoORechazado(data)) {
+                        _stopClienteUbicacionEnViaje();
+                        if (_viajeIdCanceladoPorCliente != v.id) {
+                          _manejarViajeCerradoSiCorresponde(
+                            viajeId: v.id,
+                            uid: u.uid,
+                            data: data,
+                            origen: 'streamViaje',
+                          );
+                        }
+                        return _pantallaTransicionCierre(
+                          mensaje: 'Viaje cancelado. Volviendo al inicio…',
+                          mostrarBotonInicio: true,
+                        );
+                      }
+
+                      // Viaje propio, no terminal: libera el candado post-viaje
+                      // si venía de un viaje anterior (shell y PIN de abordaje).
+                      ActiveTripService.registrarViajeOperativoCliente(v.id);
                     ActiveTripService.mantenerOverlayViajeEnShell(
                       NavigationService.kOverlayClienteViajeActivo,
                     );
 
-                    // Ubicación del cliente en Firestore en tiempo real durante el viaje activo.
-                    _ensureClienteUbicacionEnViaje(v.id);
+                      // Ubicación del cliente en Firestore en tiempo real durante el viaje activo.
+                      _ensureClienteUbicacionEnViaje(v.id);
 
-                    // Pool de conductores: solo viajes normales/motor en espera (turismo va por ADM)
-                    final bool esperandoTaxista = !v.esTurismo &&
-                        v.uidTaxista.isEmpty &&
-                        (estadoBase == EstadosViaje.pendiente ||
-                            estadoBase == EstadosViaje.pendientePago);
+                      // Pool de conductores: solo viajes normales/motor en espera (turismo va por ADM)
+                      final bool esperandoTaxista = !v.esTurismo &&
+                          v.uidTaxista.isEmpty &&
+                          (estadoBase == EstadosViaje.pendiente ||
+                              estadoBase == EstadosViaje.pendientePago);
 
-                    // Iniciar o detener escucha de conductores según corresponda.
-                    // Nunca setState síncrono aquí: al aceptar el taxista se corta
-                    // el pool y antes crasheaba con ErrorWidget.
-                    if (esperandoTaxista &&
-                        _nearbyDriversSession == null &&
-                        _isValidCoord(v.latCliente, v.lonCliente)) {
-                      WidgetsBinding.instance.addPostFrameCallback((_) {
-                        if (mounted) {
-                          _startListeningDrivers(
-                            v.latCliente,
-                            v.lonCliente,
-                            tipoServicioViaje: v.tipoServicio,
-                          );
-                        }
-                      });
-                    } else if (!esperandoTaxista &&
-                        _nearbyDriversSession != null) {
-                      _stopListeningDrivers(deferSetState: true);
-                    }
-
-                    final bool faseRecogidaTaxista =
-                        RaiMapVehicleIcons.faseRecogidaDesdeEstado(
-                            estadoEfectivo);
-                    if (v.uidTaxista.isNotEmpty &&
-                        _isValidCoord(v.latTaxista, v.lonTaxista)) {
-                      _syncTaxistaAnimador(v);
-                    }
-                    final LatLng? posTaxistaMapa = v.uidTaxista.isNotEmpty &&
-                            _isValidCoord(v.latTaxista, v.lonTaxista)
-                        ? _posTaxistaAnimada(v)
-                        : null;
-                    final BitmapDescriptor? iconoTaxistaAsignado =
-                        v.uidTaxista.isNotEmpty &&
-                                _isValidCoord(v.latTaxista, v.lonTaxista)
-                            ? RaiMapVehicleIcons.iconoVistaCliente(
-                                esMiConductor: true,
-                                faseRecogida: faseRecogidaTaxista,
-                              )
-                            : null;
-
-                    final Set<Marker> markers = <Marker>{
-                      if (_isValidCoord(v.latDestino, v.lonDestino))
-                        Marker(
-                          markerId: const MarkerId('destino'),
-                          position: _latLng(v.latDestino, v.lonDestino),
-                          infoWindow: InfoWindow(
-                            title: 'DESTINO',
-                            snippet: v.destino.trim().isEmpty
-                                ? 'Punto de llegada'
-                                : v.destino,
-                          ),
-                          icon: BitmapDescriptor.defaultMarkerWithHue(
-                              BitmapDescriptor.hueGreen),
-                          zIndexInt: 6,
-                        ),
-                      if (_isValidCoord(v.latCliente, v.lonCliente))
-                        Marker(
-                          markerId: const MarkerId('pickup'),
-                          position: _latLng(v.latCliente, v.lonCliente),
-                          infoWindow: InfoWindow(
-                            title: 'ORIGEN · Recogida',
-                            snippet: v.origen.trim().isEmpty
-                                ? 'Punto de recogida'
-                                : v.origen,
-                          ),
-                          icon: BitmapDescriptor.defaultMarkerWithHue(
-                              BitmapDescriptor.hueAzure),
-                          zIndexInt: 5,
-                        ),
-                      ..._paradasIntermediasResueltas(v).asMap().entries.map(
-                        (MapEntry<int,
-                                ({double lat, double lon, String label})>
-                            e) {
-                          return Marker(
-                            markerId: MarkerId('parada_${e.key}'),
-                            position: LatLng(e.value.lat, e.value.lon),
-                            infoWindow: InfoWindow(
-                              title: 'PARADA ${e.key + 1}',
-                              snippet: e.value.label,
-                            ),
-                            icon: BitmapDescriptor.defaultMarkerWithHue(
-                              BitmapDescriptor.hueOrange,
-                            ),
-                            zIndexInt: 4,
-                          );
-                        },
-                      ),
-                      if (posTaxistaMapa != null)
-                        Marker(
-                          markerId: const MarkerId('taxista'),
-                          position: posTaxistaMapa,
-                          infoWindow: InfoWindow(
-                            title: faseRecogidaTaxista
-                                ? 'Tu conductor viene hacia ti'
-                                : 'Tu conductor',
-                          ),
-                          icon: iconoTaxistaAsignado ??
-                              BitmapDescriptor.defaultMarkerWithHue(
-                                _taxistaHueByEstado(estadoBase),
-                              ),
-                          rotation: iconoTaxistaAsignado != null
-                              ? RaiMapVehicleIcons.rotationTaxiCliente(
-                                  _bearingTaxistaAnimado(),
-                                )
-                              : 0,
-                          flat: iconoTaxistaAsignado != null,
-                          anchor: iconoTaxistaAsignado != null
-                              ? const Offset(0.5, 0.5)
-                              : const Offset(0.5, 1.0),
-                          zIndexInt: 8,
-                        ),
-                    };
-                    final Set<Circle> circles = <Circle>{
-                      if (_isValidCoord(v.latCliente, v.lonCliente))
-                        Circle(
-                          circleId: const CircleId('halo_origen'),
-                          center: _latLng(v.latCliente, v.lonCliente),
-                          radius: 55,
-                          fillColor: const Color(0x4400B0FF),
-                          strokeColor: const Color(0xFF00B0FF),
-                          strokeWidth: 3,
-                          zIndex: 1,
-                        ),
-                      if (_isValidCoord(v.latDestino, v.lonDestino))
-                        Circle(
-                          circleId: const CircleId('halo_destino'),
-                          center: _latLng(v.latDestino, v.lonDestino),
-                          radius: 55,
-                          fillColor: const Color(0x4400C853),
-                          strokeColor: const Color(0xFF00C853),
-                          strokeWidth: 3,
-                          zIndex: 1,
-                        ),
-                    };
-
-                    // Conductores en pool: solo los cerca del pickup (coherente / real).
-                    final List<DocumentSnapshot<Map<String, dynamic>>>
-                        driversSortedMapa = esperandoTaxista &&
-                                _isValidCoord(v.latCliente, v.lonCliente)
-                            ? _conductoresCercaPickup(v)
-                            : const <DocumentSnapshot<
-                                Map<String, dynamic>>>[];
-
-                    if (esperandoTaxista) {
-                      for (final DocumentSnapshot<Map<String, dynamic>> doc
-                          in driversSortedMapa) {
-                        final Map<String, dynamic>? docData = doc.data();
-                        final GeoPoint? location =
-                            _geoPointSeguro(docData?['location']);
-                        if (location != null &&
-                            _isValidCoord(
-                                location.latitude, location.longitude)) {
-                          final double? heading = (docData?['heading'] is num)
-                              ? (docData!['heading'] as num).toDouble()
-                              : null;
-                          final bool enViaje = (docData?['viajeId'] ?? '')
-                              .toString()
-                              .trim()
-                              .isNotEmpty;
-                          final LatLng pos = _poolDriverAnim
-                                  .displayPositions[doc.id] ??
-                              LatLng(location.latitude, location.longitude);
-                          final double poolHeading =
-                              _poolDriverAnim.bearingFor(
-                            doc.id,
-                            fallback: heading ?? 0,
-                          );
-                          markers.add(
-                            Marker(
-                              markerId: MarkerId('pool_${doc.id}'),
-                              position: pos,
-                              icon: RaiMapVehicleIcons.taxiCliente ??
-                                  BitmapDescriptor.defaultMarkerWithHue(
-                                    BitmapDescriptor.hueGreen,
-                                  ),
-                              rotation: RaiMapVehicleIcons.taxiCliente != null
-                                  ? RaiMapVehicleIcons.rotationTaxiCliente(
-                                      poolHeading,
-                                    )
-                                  : 0,
-                              flat: RaiMapVehicleIcons.taxiCliente != null,
-                              anchor: RaiMapVehicleIcons.taxiCliente != null
-                                  ? const Offset(0.5, 0.5)
-                                  : const Offset(0.5, 1.0),
-                              infoWindow: InfoWindow(
-                                title: enViaje ? 'Ocupado' : 'Disponible',
-                              ),
-                              zIndexInt: enViaje ? 1 : 2,
-                            ),
-                          );
-                        }
+                      // Iniciar o detener escucha de conductores según corresponda.
+                      // Nunca setState síncrono aquí: al aceptar el taxista se corta
+                      // el pool y antes crasheaba con ErrorWidget.
+                      if (esperandoTaxista &&
+                          _nearbyDriversSession == null &&
+                          _isValidCoord(v.latCliente, v.lonCliente)) {
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (mounted) {
+                            _startListeningDrivers(
+                              v.latCliente,
+                              v.lonCliente,
+                              tipoServicioViaje: v.tipoServicio,
+                            );
+                          }
+                        });
+                      } else if (!esperandoTaxista &&
+                          _nearbyDriversSession != null) {
+                        _stopListeningDrivers(deferSetState: true);
                       }
-                    }
 
-                    // Banner / FABs: conductor yendo al pickup o en viaje al destino.
-                    final bool pulsoTaxistaEnMapa = v.uidTaxista.isNotEmpty &&
-                        _isValidCoord(v.latTaxista, v.lonTaxista) &&
+                    final bool trackingTaxistaAsignado = v.uidTaxista.isNotEmpty &&
                         (estadoBase == EstadosViaje.aceptado ||
                             estadoBase == EstadosViaje.enCaminoPickup ||
                             estadoBase == EstadosViaje.enCurso);
+                    if (trackingTaxistaAsignado) {
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (mounted) _ensureAssignedDriverLiveLocation(v);
+                      });
+                    } else if (v.uidTaxista.isEmpty) {
+                      _stopAssignedDriverLiveLocation();
+                      }
 
-                    final LatLng initialTarget =
-                        _isValidCoord(v.latCliente, v.lonCliente)
-                            ? _latLng(v.latCliente, v.lonCliente)
-                            : (_isValidCoord(v.latDestino, v.lonDestino)
-                                ? _latLng(v.latDestino, v.lonDestino)
-                                : const LatLng(18.4861, -69.9312));
-
-                    // No incluir GPS del taxista: cada ping redibujaba Directions y vaciaba el mapa.
-                    // Redibuja al aceptar (aparece tid) o al cambiar estado / origen-destino.
-                    final String tidRuta =
-                        (v.uidTaxista.isNotEmpty ? v.uidTaxista : v.taxistaId)
-                            .trim();
-                    final String routeKey =
-                        '${v.id}|${EstadosViaje.normalizar(v.estado)}|'
-                        '${v.latCliente.toStringAsFixed(4)},${v.lonCliente.toStringAsFixed(4)}|'
-                        '${v.latDestino.toStringAsFixed(4)},${v.lonDestino.toStringAsFixed(4)}|'
-                        '${tidRuta.isEmpty ? '0' : '1'}|'
-                        '${_firmaWaypointsViaje(v)}|'
-                        '${v.multiparadaLegCompletadas}|${v.multiparadaCompleta}';
-                    if (routeKey != _lastRouteKey) {
-                      _lastRouteKey = routeKey;
-                      _scheduleDrawRoute(v);
+                      final bool faseRecogidaTaxista =
+                          RaiMapVehicleIcons.faseRecogidaDesdeEstado(
+                              estadoEfectivo);
+                    if (_uidTaxistaAsignado(v).isNotEmpty) {
+                      if (_assignedDriverLivePos != null &&
+                          _uidTaxistaAsignado(v) ==
+                              (_assignedDriverLocUid ?? '')) {
+                        _syncTaxistaAnimadorDesdePosicion(
+                          _assignedDriverLivePos!,
+                          headingGps: _assignedDriverLiveHeading,
+                        );
+                      } else if (_isValidCoord(v.latTaxista, v.lonTaxista)) {
+                        _syncTaxistaAnimador(v);
+                      }
                     }
+                    final LatLng? posTaxistaMapa =
+                        v.uidTaxista.isNotEmpty ? _posTaxistaParaMapa(v) : null;
+                      final BitmapDescriptor? iconoTaxistaAsignado =
+                        posTaxistaMapa != null
+                              ? RaiMapVehicleIcons.iconoVistaCliente(
+                                  esMiConductor: true,
+                                  faseRecogida: faseRecogidaTaxista,
+                                )
+                              : null;
+                    _viajeCamaraFollowCache = v;
 
-                    // Encuadre automático: NO incluir cada ping del taxista (provoca zoom in/out
-                    // compitiendo con «Seguir conductor» y parpadeo). El movimiento del conductor
-                    // se refleja en marcador + [_maybeAnimarCamaraAlTaxista]; «Centrar ambos» sigue
-                    // disponible para ver pickup+conductor en una vista.
-                    final String boundsKey =
-                        '${v.id}|$estadoBase|${v.latCliente},${v.lonCliente}|'
-                        '${v.latDestino},${v.lonDestino}|'
-                        '${_firmaWaypointsViaje(v)}';
-                    if (_map != null && boundsKey != _lastBoundsKey) {
-                      _lastBoundsKey = boundsKey;
-                      WidgetsBinding.instance
-                          .addPostFrameCallback((_) => _fitBoundsFor(v));
-                    }
+                      final Set<Marker> markers = <Marker>{
+                        if (_isValidCoord(v.latDestino, v.lonDestino))
+                          Marker(
+                            markerId: const MarkerId('destino'),
+                            position: _latLng(v.latDestino, v.lonDestino),
+                            infoWindow: InfoWindow(
+                              title: 'DESTINO',
+                              snippet: v.destino.trim().isEmpty
+                                  ? 'Punto de llegada'
+                                  : v.destino,
+                            ),
+                            icon: BitmapDescriptor.defaultMarkerWithHue(
+                                BitmapDescriptor.hueGreen),
+                            zIndexInt: 6,
+                          ),
+                        if (_isValidCoord(v.latCliente, v.lonCliente))
+                          Marker(
+                            markerId: const MarkerId('pickup'),
+                            position: _latLng(v.latCliente, v.lonCliente),
+                            infoWindow: InfoWindow(
+                              title: 'ORIGEN · Recogida',
+                              snippet: v.origen.trim().isEmpty
+                                  ? 'Punto de recogida'
+                                  : v.origen,
+                            ),
+                            icon: BitmapDescriptor.defaultMarkerWithHue(
+                                BitmapDescriptor.hueAzure),
+                            zIndexInt: 5,
+                          ),
+                        ..._paradasIntermediasResueltas(v).asMap().entries.map(
+                          (MapEntry<int,
+                                  ({double lat, double lon, String label})>
+                              e) {
+                            return Marker(
+                              markerId: MarkerId('parada_${e.key}'),
+                              position: LatLng(e.value.lat, e.value.lon),
+                              infoWindow: InfoWindow(
+                                title: 'PARADA ${e.key + 1}',
+                                snippet: e.value.label,
+                              ),
+                              icon: BitmapDescriptor.defaultMarkerWithHue(
+                                BitmapDescriptor.hueOrange,
+                              ),
+                              zIndexInt: 4,
+                            );
+                          },
+                        ),
+                        if (posTaxistaMapa != null &&
+                            _uidTaxistaAsignado(v).isNotEmpty)
+                          Marker(
+                            markerId: const MarkerId('taxista'),
+                            position: posTaxistaMapa,
+                            infoWindow: InfoWindow(
+                              title: faseRecogidaTaxista
+                                  ? 'Tu conductor viene hacia ti'
+                                  : 'Tu conductor',
+                            ),
+                            icon: iconoTaxistaAsignado ??
+                                BitmapDescriptor.defaultMarkerWithHue(
+                                  _taxistaHueByEstado(estadoBase),
+                                ),
+                            rotation: iconoTaxistaAsignado != null
+                                ? RaiMapVehicleIcons.rotationTaxiCliente(
+                                    _bearingTaxistaAnimado(),
+                                  )
+                                : 0,
+                            flat: iconoTaxistaAsignado != null,
+                            anchor: iconoTaxistaAsignado != null
+                                ? const Offset(0.5, 0.5)
+                                : const Offset(0.5, 1.0),
+                            zIndexInt: 10,
+                          ),
+                      };
+                      final Set<Circle> circles = <Circle>{
+                        if (_isValidCoord(v.latCliente, v.lonCliente))
+                          Circle(
+                            circleId: const CircleId('halo_origen'),
+                            center: _latLng(v.latCliente, v.lonCliente),
+                            radius: 55,
+                            fillColor: const Color(0x4400B0FF),
+                            strokeColor: const Color(0xFF00B0FF),
+                            strokeWidth: 3,
+                            zIndex: 1,
+                          ),
+                        if (_isValidCoord(v.latDestino, v.lonDestino))
+                          Circle(
+                            circleId: const CircleId('halo_destino'),
+                            center: _latLng(v.latDestino, v.lonDestino),
+                            radius: 55,
+                            fillColor: const Color(0x4400C853),
+                            strokeColor: const Color(0xFF00C853),
+                            strokeWidth: 3,
+                            zIndex: 1,
+                          ),
+                      };
 
-                    final bool cancelarHabilitado =
-                        EstadosViaje.clientePuedeCancelarViajeDesdeApp(
-                            estadoEfectivo);
-                    final String codigoVerificacion =
-                        _codigoVerificacionDesdeDoc(v, data);
-                    final bool codigoVerificado =
-                        _codigoVerificadoEnDoc(v, data);
-                   final bool mostrarCodigoCliente =
+                      final List<DocumentSnapshot<Map<String, dynamic>>>
+                          driversSortedMapa = esperandoTaxista &&
+                                  _isValidCoord(v.latCliente, v.lonCliente)
+                              ? _conductoresCercaPickup(v)
+                              : const <DocumentSnapshot<
+                                  Map<String, dynamic>>>[];
+                      final List<DocumentSnapshot<Map<String, dynamic>>>
+                          driversEnMapaPool = esperandoTaxista
+                              ? _driversList
+                              : const <DocumentSnapshot<
+                                  Map<String, dynamic>>>[];
+
+                      if (esperandoTaxista) {
+                        for (final DocumentSnapshot<Map<String, dynamic>> doc
+                            in driversEnMapaPool) {
+                          final Map<String, dynamic>? docData = doc.data();
+                          final GeoPoint? location =
+                              _geoPointSeguro(docData?['location']);
+                          if (location != null &&
+                              _isValidCoord(
+                                  location.latitude, location.longitude)) {
+                            final double? heading = (docData?['heading'] is num)
+                                ? (docData!['heading'] as num).toDouble()
+                                : null;
+                            final bool enViaje = (docData?['viajeId'] ?? '')
+                                .toString()
+                                .trim()
+                                .isNotEmpty;
+                            final LatLng pos = _poolDriverAnim
+                                    .displayPositions[doc.id] ??
+                                LatLng(location.latitude, location.longitude);
+                            final double poolHeading =
+                                _poolDriverAnim.bearingFor(
+                              doc.id,
+                              fallback: heading ?? 0,
+                            );
+                            final BitmapDescriptor? iconoPool =
+                                RaiMapVehicleIcons.iconoPoolMapa(
+                              ocupado: enViaje,
+                            );
+                            markers.add(
+                              Marker(
+                                markerId: MarkerId('pool_${doc.id}'),
+                                position: pos,
+                                icon: iconoPool ??
+                                    BitmapDescriptor.defaultMarkerWithHue(
+                                      enViaje
+                                          ? BitmapDescriptor.hueOrange
+                                          : BitmapDescriptor.hueGreen,
+                                    ),
+                                rotation: iconoPool != null
+                                    ? RaiMapVehicleIcons.rotationTaxiCliente(
+                                        poolHeading,
+                                      )
+                                    : 0,
+                                flat: iconoPool != null,
+                                anchor: iconoPool != null
+                                    ? const Offset(0.5, 0.5)
+                                    : const Offset(0.5, 1.0),
+                                infoWindow: InfoWindow(
+                                  title: enViaje ? 'Ocupado' : 'Disponible',
+                                ),
+                                zIndexInt: enViaje ? 1 : 2,
+                              ),
+                            );
+                          }
+                        }
+                      }
+
+                    // Banner / FABs: conductor yendo al pickup o en viaje al destino.
+                      final bool pulsoTaxistaEnMapa = v.uidTaxista.isNotEmpty &&
+                        _tienePosTaxistaParaMapa(v) &&
+                          (estadoBase == EstadosViaje.aceptado ||
+                              estadoBase == EstadosViaje.enCaminoPickup ||
+                              estadoBase == EstadosViaje.enCurso);
+                    final Set<Polyline> polylinesMapa =
+                        _polylinesConPickupEnVivo(v, posTaxistaMapa);
+
+                      final LatLng initialTarget =
+                          _isValidCoord(v.latCliente, v.lonCliente)
+                              ? _latLng(v.latCliente, v.lonCliente)
+                              : (_isValidCoord(v.latDestino, v.lonDestino)
+                                  ? _latLng(v.latDestino, v.lonDestino)
+                                  : const LatLng(18.4861, -69.9312));
+
+                      // No incluir GPS del taxista: cada ping redibujaba Directions y vaciaba el mapa.
+                      // Redibuja al aceptar (aparece tid) o al cambiar estado / origen-destino.
+                      final String tidRuta =
+                          (v.uidTaxista.isNotEmpty ? v.uidTaxista : v.taxistaId)
+                              .trim();
+                      final String routeKey =
+                          '${v.id}|${EstadosViaje.normalizar(v.estado)}|'
+                          '${v.latCliente.toStringAsFixed(4)},${v.lonCliente.toStringAsFixed(4)}|'
+                          '${v.latDestino.toStringAsFixed(4)},${v.lonDestino.toStringAsFixed(4)}|'
+                          '${tidRuta.isEmpty ? '0' : '1'}|'
+                          '${_firmaWaypointsViaje(v)}|'
+                          '${v.multiparadaLegCompletadas}|${v.multiparadaCompleta}';
+                      if (routeKey != _lastRouteKey) {
+                        _lastRouteKey = routeKey;
+                        _routeLiveGpsSig = '';
+                        _scheduleDrawRoute(v);
+                        final LatLng? live = _assignedDriverLivePos;
+                        if (live != null &&
+                            _uidTaxistaAsignado(v) ==
+                                (_assignedDriverLocUid ?? '')) {
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            if (!mounted) return;
+                            _maybeRefreshRutaLiveDesdeGpsLive(v, live);
+                            if (_seguirTaxistaCamara) {
+                              _maybeAnimarCamaraAlTaxista(v, estadoBase);
+                            }
+                          });
+                        }
+                      }
+
+                      // Encuadre automático: NO incluir cada ping del taxista (provoca zoom in/out
+                      // compitiendo con «Seguir conductor» y parpadeo). El movimiento del conductor
+                      // se refleja en marcador + [_maybeAnimarCamaraAlTaxista]; «Centrar ambos» sigue
+                      // disponible para ver pickup+conductor en una vista.
+                      final String boundsKey =
+                          '${v.id}|$estadoBase|${v.latCliente},${v.lonCliente}|'
+                          '${v.latDestino},${v.lonDestino}|'
+                          '${_firmaWaypointsViaje(v)}';
+                      if (_map != null && boundsKey != _lastBoundsKey) {
+                        _lastBoundsKey = boundsKey;
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (_clienteDebeUsarCamaraNavegacion(v, estadoBase)) {
+                            if (!_seguirTaxistaCamara) {
+                              setState(() => _seguirTaxistaCamara = true);
+                            }
+                            _maybeAnimarCamaraAlTaxista(v, estadoBase);
+                          } else {
+                            unawaited(_fitBoundsFor(v));
+                          }
+                        });
+                      }
+
+                      final bool cancelarHabilitado =
+                          EstadosViaje.clientePuedeCancelarViajeDesdeApp(
+                              estadoEfectivo);
+                      final String codigoVerificacion =
+                          _codigoVerificacionDesdeDoc(v, data);
+                      final bool codigoVerificado =
+                          _codigoVerificadoEnDoc(v, data);
+                      final bool mostrarCodigoCliente =
   (_pinAbordoLiveViajeId == v.id && !codigoVerificado) ||
-  _clienteDebeMostrarCodigoVerificacion(
-    v,
-    estadoBase,
-    codigoVerificacion,
-    data,
+                              _clienteDebeMostrarCodigoVerificacion(
+                                v,
+                                estadoBase,
+                                codigoVerificacion,
+                                data,
   ) ||
   (_clienteAbordoEnViajeDoc(data, v) && !codigoVerificado);
-                    _solicitarEnsureCodigoSiFalta(
-                        v, codigoVerificacion, data);
-                    final String? orientacionFlujo =
-                        _mensajeOrientacionCliente(
-                      v,
-                      estadoEfectivo,
-                      mostrarCodigoCliente: mostrarCodigoCliente,
-                    );
+                      _solicitarEnsureCodigoSiFalta(
+                          v, codigoVerificacion, data);
+                      final String? orientacionFlujo =
+                          _mensajeOrientacionCliente(
+                        v,
+                        estadoEfectivo,
+                        mostrarCodigoCliente: mostrarCodigoCliente,
+                      );
 
-                    final bool esperandoConductor = v.uidTaxista.isEmpty &&
-                        (estadoBase == EstadosViaje.pendiente ||
-                            estadoBase == EstadosViaje.pendientePago ||
+                      final bool esperandoConductor = v.uidTaxista.isEmpty &&
+                          (estadoBase == EstadosViaje.pendiente ||
+                              estadoBase == EstadosViaje.pendientePago ||
                             estadoBase == 'pendiente_admin' ||
                             (v.esTurismo &&
                                 !widget.delegarEsperaTurismoAlRouter));
-                    final bool panelConductorAsignado =
-                        v.uidTaxista.isNotEmpty &&
-                            !EstadosViaje.esTerminal(estadoEfectivo);
-                    final bool fasePickupConductor = panelConductorAsignado &&
-                        !codigoVerificado &&
-                        (estadoEfectivo == EstadosViaje.aceptado ||
-                            estadoEfectivo == EstadosViaje.enCaminoPickup);
-                    final bool faseEnRuta = panelConductorAsignado &&
-                        codigoVerificado &&
-                        EstadosViaje.esEnCurso(estadoEfectivo);
-                    final bool faseAbordoPin = panelConductorAsignado &&
-                        (EstadosViaje.esAbordo(estadoEfectivo) ||
-                            _clienteAbordoEnViajeDoc(data, v) ||
-                            _pinAbordoLiveViajeId == v.id) &&
-                        !codigoVerificado;
+                      final bool panelConductorAsignado =
+                          v.uidTaxista.isNotEmpty &&
+                              !EstadosViaje.esTerminal(estadoEfectivo);
+                      final bool fasePickupConductor = panelConductorAsignado &&
+                          !codigoVerificado &&
+                          (estadoEfectivo == EstadosViaje.aceptado ||
+                              estadoEfectivo == EstadosViaje.enCaminoPickup);
+                      final bool faseEnRuta = panelConductorAsignado &&
+                          codigoVerificado &&
+                          EstadosViaje.esEnCurso(estadoEfectivo);
+                      final bool faseAbordoPin = panelConductorAsignado &&
+                          (EstadosViaje.esAbordo(estadoEfectivo) ||
+                              _clienteAbordoEnViajeDoc(data, v) ||
+                              _pinAbordoLiveViajeId == v.id) &&
+                          !codigoVerificado;
                     _faseAbordoPinUiCache = faseAbordoPin;
                     final bool mostrarBotonTocaPin =
                         panelConductorAsignado &&
@@ -7110,95 +7823,98 @@ return PopScope(
                       esperandoPinAbordo: faseAbordoPin,
                       codigoVerificado: codigoVerificado,
                     );
-                    final DateTime inicioEsperaBusqueda =
-                        ViajeEsperaTiempoResolver.inicioBusqueda(data);
-                    final DateTime inicioCaminoConductor =
-                        ViajeEsperaTiempoResolver.inicioConductor(data);
-                    final double sheetInitial = esperandoConductor
-                        ? _kViajeSheetEsperaConductor
-                        : (fasePickupConductor
-                            ? _kViajeSheetPickupCompact
-                            : (faseAbordoPin
-                                ? _kViajeSheetAbordoPin
-                                : (faseEnRuta
-                                    ? _kViajeSheetInitial
-                                    : _kViajeSheetInitial)));
-                    final double minSize = _esViajeMultiparada(v)
-                        ? _kViajeSheetMinMultiparada
-                        : _kViajeSheetMinNormal;
-                    final double sheetMinChild =
-                        faseAbordoPin && mostrarCodigoCliente
-                            ? (minSize > _kViajeSheetMinAbordoPin
-                                ? minSize
-                                : _kViajeSheetMinAbordoPin)
-                            : minSize;
-
-                    if (faseAbordoPin &&
+                      final DateTime inicioEsperaBusqueda =
+                          ViajeEsperaTiempoResolver.inicioBusqueda(data);
+                      final DateTime inicioCaminoConductor =
+                          ViajeEsperaTiempoResolver.inicioConductor(data);
+                    final bool pinAbordoActivo = faseAbordoPin &&
                         mostrarCodigoCliente &&
-                        !codigoVerificado) {
+                        !codigoVerificado;
+                      final double sheetInitial = faseAbordoPin
+                          ? ClienteViajeSheetPolicy.kAbordoSheetInicial
+                          : ClienteViajeSheetPolicy.kInicialFase;
+                    final double minSize = _esViajeMultiparada(v)
+                        ? ClienteViajeSheetPolicy.kMinMultiparada
+                        : ClienteViajeSheetPolicy.kMinNormal;
+                    final double sheetMinChild = minSize;
+
+                    if (faseAbordoPin && !codigoVerificado) {
                       prepararSheetPinAbordoVisible(
                         viajeId: v.id,
                         pin: codigoVerificacion,
                       );
                     }
 
-final List<double> sheetSnapSizes = esperandoConductor
-  ? _snapSizesViajeCliente(
+                      final List<double> sheetSnapSizes = esperandoConductor
+  ? ClienteViajeSheetPolicy.snapSizes(
       minSize: sheetMinChild,
       hitos: <double>[
         0.34,
         0.42,
         0.48,
-        _kViajeSheetEsperaConductor,
+                              ClienteViajeSheetPolicy.kEsperaConductor,
         0.64,
         0.74,
         0.84,
+        0.92,
+        ClienteViajeSheetPolicy.kMax,
       ],
     )
-  : fasePickupConductor
-      ? _snapSizesViajeCliente(
+                          : fasePickupConductor
+      ? ClienteViajeSheetPolicy.snapSizes(
           minSize: minSize,
           hitos: <double>[
             0.32,
-            0.40,
-            _kViajeSheetPickupCompact,
+                                      0.40,
+                                  ClienteViajeSheetPolicy.kPickupCompact,
             0.55,
             0.64,
             0.74,
             0.84,
+            0.92,
+            ClienteViajeSheetPolicy.kMax,
           ],
         )
-      : faseAbordoPin
-          ? _snapSizesViajeCliente(
+                              : faseAbordoPin
+          ? ClienteViajeSheetPolicy.snapSizes(
               minSize: sheetMinChild,
               hitos: <double>[
-                sheetMinChild,
-                0.48,
-                0.58,
-                _kViajeSheetAbordoPin,
-                0.84,
-                0.90,
+                0.28,
+                0.38,
+                ClienteViajeSheetPolicy.kAbordoSheetInicial,
+                ClienteViajeSheetPolicy.kContenidoExpandido,
+                ClienteViajeSheetPolicy.kMax,
               ],
             )
-          : _snapSizesViajeCliente(
+          : ClienteViajeSheetPolicy.snapSizes(
               minSize: minSize,
               hitos: <double>[
                 0.30,
                 0.36,
                 0.44,
-                _kViajeSheetInitial,
+                                      ClienteViajeSheetPolicy.kInicialFase,
                 0.58,
                 0.66,
                 0.74,
                 0.84,
+                0.92,
+                ClienteViajeSheetPolicy.kMax,
               ],
             );
+                      _sheetSnapSizesActuales = sheetSnapSizes;
 
-                    WidgetsBinding.instance.addPostFrameCallback((_) {
-                      if (!mounted) return;
-                      _maybeAnimarCamaraAlTaxista(v, estadoEfectivo);
-                      _schedulePickupEtaRefresh(v, estadoEfectivo);
-                    });
+                      final String mapWorkSig =
+                          '${v.id}|$estadoEfectivo|'
+                          '${v.latTaxista.toStringAsFixed(4)},'
+                          '${v.lonTaxista.toStringAsFixed(4)}';
+                      if (_streamMapWorkSig != mapWorkSig) {
+                        _streamMapWorkSig = mapWorkSig;
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (!mounted) return;
+                          _maybeAnimarCamaraAlTaxista(v, estadoEfectivo);
+                          _schedulePickupEtaRefresh(v, estadoEfectivo);
+                        });
+                      }
 
                     final String? faseClaveSheet = _claveFaseSheetCliente(
                       viajeId: v.id,
@@ -7208,24 +7924,15 @@ final List<double> sheetSnapSizes = esperandoConductor
                       fasePickup: fasePickupConductor,
                       esperandoConductor: esperandoConductor,
                     );
-                    final double? targetSheetFase = _targetSheetPorFaseCliente(
-                      v: v,
-                      estadoBase: estadoEfectivo,
-                      faseAbordoPin: faseAbordoPin,
-                      codigoVerificado: codigoVerificado,
-                      faseEnRuta: faseEnRuta,
-                    );
-                    final bool sheetAtascadoAhora = targetSheetFase != null &&
-                        _sheetClienteAtascado(targetSheetFase);
                     final String expandSig =
-                        '${faseClaveSheet ?? 'na'}|$codigoVerificado|$sheetAtascadoAhora|${_sheetExpandPendienteTarget != null}';
+                        '${faseClaveSheet ?? 'na'}|$codigoVerificado';
                     if (faseClaveSheet != null &&
-                        (_sheetUltimoExpandSigProgramado != expandSig ||
-                            _sheetExpandPendienteTarget != null)) {
+                        _sheetUltimoExpandSigProgramado != expandSig) {
                       _sheetUltimoExpandSigProgramado = expandSig;
                       WidgetsBinding.instance.addPostFrameCallback((_) {
                         if (!mounted) return;
-                        _procesarSheetExpandPendiente();
+                        if (_sheetUsuarioInteractuandoAhora()) return;
+                        if (_usuarioAcabaDeAjustarSheet()) return;
                         _maybeAutoExpandirSheetPorFaseCliente(
                           v: v,
                           estadoBase: estadoEfectivo,
@@ -7243,545 +7950,609 @@ final List<double> sheetSnapSizes = esperandoConductor
                       if (ActiveTripService.debeForzarInicioClienteShell) {
                         return;
                       }
-                      if (ActiveTripService.flujoPostViajeClienteBloquea(
-                            v.id,
-                          ) ||
-                          _viajeClienteCompletadoParaPostViaje(data)) {
-                        return;
-                      }
-                      if (_clienteAbordoEnViajeDoc(data, v) &&
-                          !codigoVerificado) {
+                        if (ActiveTripService.flujoPostViajeClienteBloquea(
+                              v.id,
+                            ) ||
+                            _viajeClienteCompletadoParaPostViaje(data)) {
+                          return;
+                        }
+                        if (_clienteAbordoEnViajeDoc(data, v) &&
+                            !codigoVerificado) {
                         ActiveTripService.cancelarForzarInicioClienteShellForzado();
-                        ActiveTripService.mantenerOverlayViajeEnShell(
-                          NavigationService.kOverlayClienteViajeActivo,
+                          ActiveTripService.mantenerOverlayViajeEnShell(
+                            NavigationService.kOverlayClienteViajeActivo,
+                          );
+                        }
+                      });
+
+                      // ===== DETECCIÓN DE CERCANÍA (solo fase pickup; en `en_curso` el cliente en
+                      // Firestore puede quedar congelado si la app pasajero no está en primer plano
+                      // → la distancia taxista-cliente salta y el banner parpadea). =====
+                      if ((estadoEfectivo == EstadosViaje.aceptado ||
+                              estadoEfectivo == EstadosViaje.enCaminoPickup) &&
+                          !codigoVerificado &&
+                          _isValidCoord(v.latTaxista, v.lonTaxista) &&
+                          _isValidCoord(v.latCliente, v.lonCliente)) {
+                        final double distanciaTaxista =
+                            DistanciaService.calcularDistancia(
+                          v.latTaxista,
+                          v.lonTaxista,
+                          v.latCliente,
+                          v.lonCliente,
                         );
-                      }
-                    });
-
-                    // ===== DETECCIÓN DE CERCANÍA (solo fase pickup; en `en_curso` el cliente en
-                    // Firestore puede quedar congelado si la app pasajero no está en primer plano
-                    // → la distancia taxista-cliente salta y el banner parpadea). =====
-                    if ((estadoEfectivo == EstadosViaje.aceptado ||
-                            estadoEfectivo == EstadosViaje.enCaminoPickup) &&
-                        !codigoVerificado &&
-                        _isValidCoord(v.latTaxista, v.lonTaxista) &&
-                        _isValidCoord(v.latCliente, v.lonCliente)) {
-                      final double distanciaTaxista =
-                          DistanciaService.calcularDistancia(
-                        v.latTaxista,
-                        v.lonTaxista,
-                        v.latCliente,
-                        v.lonCliente,
-                      );
-                      final bool cerca = _debugConductorCercaPickup ||
-                          distanciaTaxista < 0.2; // 200 metros
-                      if (_lastPickupProximity != cerca) {
-                        _lastPickupProximity = cerca;
-                        WidgetsBinding.instance.addPostFrameCallback((_) {
-                          if (!mounted) return;
-                          if (cerca && !_mostrarMensajeCercania) {
-                            setState(() => _mostrarMensajeCercania = true);
-                            _mensajeCercaniaTimer?.cancel();
-                            _mensajeCercaniaTimer =
-                                Timer(const Duration(seconds: 10), () {
-                              if (mounted) {
-                                setState(
-                                    () => _mostrarMensajeCercania = false);
-                              }
-                            });
-                          } else if (!cerca && _mostrarMensajeCercania) {
-                            setState(() => _mostrarMensajeCercania = false);
-                            _mensajeCercaniaTimer?.cancel();
-                          }
+                        final bool cerca = _debugConductorCercaPickup ||
+                            distanciaTaxista < 0.2; // 200 metros
+                        if (_lastPickupProximity != cerca) {
+                          _lastPickupProximity = cerca;
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            if (!mounted) return;
+                            if (cerca && !_mostrarMensajeCercania) {
+                              setState(() => _mostrarMensajeCercania = true);
+                              _mensajeCercaniaTimer?.cancel();
+                              _mensajeCercaniaTimer =
+                                  Timer(const Duration(seconds: 10), () {
+                                if (mounted) {
+                                  setState(
+                                      () => _mostrarMensajeCercania = false);
+                                }
+                              });
+                            } else if (!cerca && _mostrarMensajeCercania) {
+                              setState(() => _mostrarMensajeCercania = false);
+                              _mensajeCercaniaTimer?.cancel();
+                            }
                           _intentarRecuperarSheetTrasEvento();
-                        });
+                          });
+                        }
                       }
-                    }
 
-                    return Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        Positioned.fill(
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              RepaintBoundary(
-                                child: (!_mapaPermitido ||
-                                        _mapaDesactivadoPorError)
-                                    ? ColoredBox(
-                                        color: const Color(0xFF0A0A0A),
-                                        child: Center(
-                                          child: Padding(
-                                            padding: const EdgeInsets.all(24),
-                                            child: Column(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                Text(
-                                                  _mapaDesactivadoPorError
-                                                      ? 'Mapa no disponible ahora.\nAbajo tienes llamar, WhatsApp y chat con tu conductor.'
-                                                      : 'Cargando mapa…',
-                                                  textAlign: TextAlign.center,
-                                                  style: const TextStyle(
-                                                    color: Colors.white54,
-                                                    height: 1.35,
+                      final ClienteViajeFaseNavegacion faseNav =
+                          ClienteViajeFaseNavegacionResolver.resolve(
+                        esperandoConductor: esperandoConductor,
+                        fasePickupConductor: fasePickupConductor,
+                        faseAbordoPin: faseAbordoPin,
+                        faseEnRuta: faseEnRuta,
+                      );
+                      final ClienteViajeFaseNavegacionUi faseUi =
+                          ClienteViajeFaseNavegacionUi.para(faseNav);
+                      final String sheetContentSig =
+                          '${v.id}|$estadoEfectivo|$estadoBase|ab:$faseAbordoPin|'
+                          'cv:$codigoVerificado|mc:$mostrarCodigoCliente|'
+                          'pca:$panelConductorAsignado|pick:$fasePickupConductor|'
+                          'fn:${faseNav.name}|'
+                          'ec:$esperandoConductor|enr:$faseEnRuta|'
+                          'mp:${_metodoPagoViaje(v, data)}|'
+                          'pin:${codigoVerificacion.length}|ch:$cancelarHabilitado|'
+                          'pemin:$_pickupEtaMinimizado';
+
+                      return Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          Positioned.fill(
+                            child: ValueListenableBuilder<bool>(
+                              valueListenable: _sheetBloqueaMapaPuntero,
+                              builder: (context, bloquearMapa, child) {
+                                return IgnorePointer(
+                                  ignoring: bloquearMapa,
+                                  child: child,
+                                );
+                              },
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                RepaintBoundary(
+                                  child: (!_mapaPermitido ||
+                                          _mapaDesactivadoPorError)
+                                      ? ColoredBox(
+                                          color: const Color(0xFF0A0A0A),
+                                          child: Center(
+                                            child: Padding(
+                                              padding: const EdgeInsets.all(24),
+                                              child: Column(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Text(
+                                                    _mapaDesactivadoPorError
+                                                        ? 'Mapa no disponible ahora.\nAbajo tienes llamar, WhatsApp y chat con tu conductor.'
+                                                        : 'Cargando mapa…',
+                                                    textAlign: TextAlign.center,
+                                                    style: const TextStyle(
+                                                      color: Colors.white54,
+                                                      height: 1.35,
+                                                    ),
                                                   ),
-                                                ),
-                                                if (_mapaDesactivadoPorError) ...[
-                                                  const SizedBox(height: 16),
-                                                  FilledButton.icon(
-                                                    onPressed:
-                                                        _reintentarMapaViajeManual,
-                                                    icon:
-                                                        const Icon(Icons.map),
-                                                    label: const Text(
-                                                        'Reintentar mapa'),
-                                                  ),
+                                                  if (_mapaDesactivadoPorError) ...[
+                                                    const SizedBox(height: 16),
+                                                    FilledButton.icon(
+                                                      onPressed:
+                                                          _reintentarMapaViajeManual,
+                                                      icon:
+                                                          const Icon(Icons.map),
+                                                      label: const Text(
+                                                          'Reintentar mapa'),
+                                                    ),
+                                                  ],
                                                 ],
-                                              ],
+                                              ),
                                             ),
                                           ),
-                                        ),
-                                      )
-                                    : (kIsWeb
-                                        ? MapaTiempoReal(
-                                            key: ValueKey<String>(
-                                                'osm-viaje-${v.id}'),
-                                            origen: _isValidCoord(
-                                                    v.latCliente,
-                                                    v.lonCliente)
-                                                ? _latLng(v.latCliente,
-                                                    v.lonCliente)
-                                                : null,
-                                            destino: _isValidCoord(
-                                                    v.latDestino,
-                                                    v.lonDestino)
-                                                ? _latLng(v.latDestino,
-                                                    v.lonDestino)
-                                                : null,
-                                            ubicacionTaxista: posTaxistaMapa,
-                                            // Pins vienen en overlay (origen/destino/paradas/pool).
-                                            mostrarOrigen: false,
-                                            mostrarDestino: false,
-                                            mostrarTaxista: false,
-                                            esCliente: true,
-                                            esTaxista: false,
-                                            overlayMarkers: markers,
-                                            overlayPolylines:
-                                                Set<Polyline>.of(
-                                                    _polylines.values),
+                                        )
+                                      : (kIsWeb
+                                          ? MapaTiempoReal(
+                                              key: ValueKey<String>(
+                                                  'osm-viaje-${v.id}'),
+                                              googleMapPadding:
+                                                  ClienteViajeSheetPolicy
+                                                      .googlePaddingForViajeCliente(
+                                                    context,
+                                                    reservarHeroAbordoPin:
+                                                        faseAbordoPin &&
+                                                            v.uidTaxista
+                                                                .isNotEmpty,
+                                                  ),
+                                              initialZoom: ClienteViajeSheetPolicy
+                                                  .kMapInitialZoom,
+                                              origen: _isValidCoord(
+                                                      v.latCliente,
+                                                      v.lonCliente)
+                                                  ? _latLng(v.latCliente,
+                                                      v.lonCliente)
+                                                  : null,
+                                              destino: _isValidCoord(
+                                                      v.latDestino,
+                                                      v.lonDestino)
+                                                  ? _latLng(v.latDestino,
+                                                      v.lonDestino)
+                                                  : null,
+                                              ubicacionTaxista:
+                                                  _ubicacionTaxistaGpsSinAnimar(
+                                                v,
+                                              ),
+                                              puntoNavegacion:
+                                                  _puntoNavegacionMapaCliente(
+                                                v,
+                                                estadoBase,
+                                              ),
+                                              mostrarOrigen: false,
+                                              mostrarDestino: false,
+                                              mostrarTaxista: kIsWeb &&
+                                                  _uidTaxistaAsignado(v)
+                                                      .isNotEmpty &&
+                                                  _ubicacionTaxistaGpsSinAnimar(
+                                                        v,
+                                                      ) !=
+                                                      null,
+                                              esCliente: true,
+                                              esTaxista: false,
+                                              estiloCalleAnchaBlanca: true,
+                                              overlayMarkers: Set<Marker>.from(
+                                                markers,
+                                              )..removeWhere(
+                                                  (Marker m) =>
+                                                      m.markerId.value ==
+                                                      'taxista',
+                                                ),
+                                            overlayPolylines: polylinesMapa,
                                             onUserInteractWithMap: () =>
                                                 _colapsarSheetPorMapaEnFase(
-                                                  fasePickupConductor:
-                                                      fasePickupConductor,
-                                                  faseAbordoPin: faseAbordoPin,
-                                                  faseEnRuta: faseEnRuta,
+                                                  minChildSize: sheetMinChild,
+                                                  restaurarTarget: sheetInitial,
                                                 ),
-                                            onUserMapGestureEnd: v.esMotor ||
-                                                    !_sheetAutoExpandPorMapaPermitido(
-                                                      esMotor: v.esMotor,
-                                                      faseAbordoPin:
-                                                          faseAbordoPin,
-                                                      fasePickupConductor:
-                                                          fasePickupConductor,
-                                                    )
-                                                ? null
-                                                : () =>
-                                                    _expandirSheetTrasMapaInteract(),
-                                          )
-                                        : GoogleMap(
-                                            key: ValueKey<String>(
-                                                'gmap-${v.id}'),
-                                            padding: EdgeInsets.only(
-                                              top: MediaQuery.of(context)
-                                                      .padding
-                                                      .top +
-                                                  56,
-                                              bottom: MediaQuery.of(context)
-                                                      .size
-                                                      .height *
-                                                  0.40,
-                                              left: 32,
-                                              right: 32,
-                                            ),
-                                            initialCameraPosition:
-                                                CameraPosition(
-                                                    target: initialTarget,
-                                                    zoom: 14),
-                                            onMapCreated:
-                                                (GoogleMapController c) {
-                                              _map = c;
-                                              WidgetsBinding.instance
-                                                  .addPostFrameCallback(
-                                                      (_) async {
-                                                final GoogleMapController?
-                                                    mapRef = _map;
-                                                if (!mounted ||
-                                                    mapRef == null) return;
-                                                try {
-                                                  _programmaticCameraDepth++;
-                                                  await mapRef.animateCamera(
-                                                      CameraUpdate
-                                                          .newLatLngZoom(
-                                                              initialTarget,
-                                                              14));
-                                                } catch (_) {
-                                                  if (_programmaticCameraDepth >
-                                                      0) {
-                                                    _programmaticCameraDepth--;
+                                            onUserMapGestureEnd: () =>
+                                                _expandirSheetTrasMapaCliente(),
+                                            )
+                                          : GoogleMap(
+                                              key: ValueKey<String>(
+                                                  'gmap-${v.id}'),
+                                              padding: ClienteViajeSheetPolicy
+                                                  .googlePaddingForViajeCliente(
+                                                context,
+                                                reservarHeroAbordoPin:
+                                                    faseAbordoPin &&
+                                                        v.uidTaxista.isNotEmpty,
+                                              ),
+                                              initialCameraPosition:
+                                                  CameraPosition(
+                                                      target: initialTarget,
+                                                zoom: ClienteViajeSheetPolicy
+                                                    .kMapInitialZoom,
+                                              ),
+                                              onMapCreated:
+                                                  (GoogleMapController c) {
+                                                _map = c;
+                                                WidgetsBinding.instance
+                                                    .addPostFrameCallback(
+                                                        (_) async {
+                                                  final GoogleMapController?
+                                                      mapRef = _map;
+                                                  if (!mounted ||
+                                                      mapRef == null) return;
+                                                  try {
+                                                    _programmaticCameraDepth++;
+                                                    await mapRef.animateCamera(
+                                                      CameraUpdate.newLatLngZoom(
+                                                                initialTarget,
+                                                        ClienteViajeSheetPolicy
+                                                            .kMapInitialZoom,
+                                                      ),
+                                                    );
+                                                  } catch (_) {
+                                                    if (_programmaticCameraDepth >
+                                                        0) {
+                                                      _programmaticCameraDepth--;
+                                                    }
                                                   }
+                                                  final String bk =
+                                                      '${v.id}|$estadoBase|${v.latCliente},${v.lonCliente}|'
+                                                      '${v.latDestino},${v.lonDestino}|'
+                                                      '${_firmaWaypointsViaje(v)}';
+                                                  if (_clienteDebeUsarCamaraNavegacion(
+                                                    v,
+                                                    estadoBase,
+                                                  )) {
+                                                    _maybeAnimarCamaraAlTaxista(
+                                                      v,
+                                                      estadoBase,
+                                                    );
+                                                  } else if (_lastBoundsKey != bk) {
+                                                    _lastBoundsKey = bk;
+                                                    await _fitBoundsFor(v);
+                                                  }
+                                                });
+                                              },
+                                              tiltGesturesEnabled: true,
+                                              onCameraMoveStarted: () {
+                                                _mapGestureEndDebounce
+                                                    ?.cancel();
+                                                if (_seguirTaxistaCamara) {
+                                                  setState(() =>
+                                                      _seguirTaxistaCamara =
+                                                          false);
                                                 }
-                                                final String bk =
-                                                    '${v.id}|$estadoBase|${v.latCliente},${v.lonCliente}|'
-                                                    '${v.latDestino},${v.lonDestino}|'
-                                                    '${_firmaWaypointsViaje(v)}';
-                                                if (_lastBoundsKey != bk) {
-                                                  _lastBoundsKey = bk;
-                                                  await _fitBoundsFor(v);
+                                              },
+                                              onCameraIdle: () {
+                                                if (_programmaticCameraDepth >
+                                                    0) {
+                                                  _programmaticCameraDepth--;
+                                                  return;
                                                 }
-                                              });
-                                            },
-                                            onCameraMoveStarted: () {
-                                              _mapGestureEndDebounce
-                                                  ?.cancel();
-                                              if (_programmaticCameraDepth ==
-                                                  0) {
-                                                _colapsarSheetPorMapaEnFase(
-                                                  fasePickupConductor:
-                                                      fasePickupConductor,
-                                                  faseAbordoPin: faseAbordoPin,
-                                                  faseEnRuta: faseEnRuta,
-                                                );
-                                              }
-                                              if (_seguirTaxistaCamara) {
-                                                setState(() =>
-                                                    _seguirTaxistaCamara =
-                                                        false);
-                                              }
-                                            },
-                                            onCameraIdle: () {
-                                              if (_programmaticCameraDepth >
-                                                  0) {
-                                                _programmaticCameraDepth--;
-                                                return;
-                                              }
-                                              _mapGestureEndDebounce
-                                                  ?.cancel();
-                                              if (_sheetAutoExpandPorMapaPermitido(
-                                                esMotor: v.esMotor,
-                                                faseAbordoPin: faseAbordoPin,
-                                                fasePickupConductor:
-                                                    fasePickupConductor,
-                                              )) {
-                                                _expandirSheetTrasMapaInteract();
-                                              }
-                                            },
-                                            onTap: (_) {
-                                              if (_programmaticCameraDepth >
-                                                  0) return;
-                                              _colapsarSheetPorMapaEnFase(
-                                                fasePickupConductor:
-                                                    fasePickupConductor,
-                                                faseAbordoPin: faseAbordoPin,
-                                                faseEnRuta: faseEnRuta,
-                                              );
-                                              _mapGestureEndDebounce
-                                                  ?.cancel();
-                                              if (_sheetAutoExpandPorMapaPermitido(
-                                                esMotor: v.esMotor,
-                                                faseAbordoPin: faseAbordoPin,
-                                                fasePickupConductor:
-                                                    fasePickupConductor,
-                                              )) {
-                                                _mapGestureEndDebounce =
-                                                    Timer(
+                                                if (!_sheetMapaGestoActivo) {
+                                                  return;
+                                                }
+                                                _mapGestureEndDebounce
+                                                    ?.cancel();
+                                                _mapGestureEndDebounce = Timer(
                                                   const Duration(
-                                                      milliseconds: 420),
+                                                    milliseconds: 320,
+                                                  ),
                                                   () {
                                                     if (mounted) {
-                                                      _expandirSheetTrasMapaInteract();
+                                                      _expandirSheetTrasMapaCliente();
                                                     }
                                                   },
                                                 );
-                                              }
-                                            },
-                                            myLocationEnabled: _myLoc,
-                                            myLocationButtonEnabled: false,
-                                            zoomControlsEnabled: true,
-                                            markers: markers,
-                                            circles: circles,
-                                            polylines: Set<Polyline>.of(
-                                                _polylines.values),
-                                            compassEnabled: true,
-                                            mapToolbarEnabled: false,
-                                            trafficEnabled: true,
-                                          )),
-                              ),
-                              // ===== BOTÓN FLOTANTE "VER TAXISTA" (siempre visible) =====
-                              if (pulsoTaxistaEnMapa)
-                                Positioned(
-                                  top: 0,
-                                  left: 10,
-                                  right: 10,
-                                  child: SafeArea(
-                                    bottom: false,
-                                    child: Material(
-                                      color: Colors.black
-                                          .withValues(alpha: 0.88),
-                                      elevation: 6,
-                                      borderRadius: BorderRadius.circular(16),
-                                      child: InkWell(
-                                        borderRadius:
-                                            BorderRadius.circular(16),
-                                        onTap: () => setState(
-                                          () => _pickupEtaMinimizado =
-                                              !_pickupEtaMinimizado,
-                                        ),
-                                        child: Padding(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 14,
-                                            vertical: 12,
-                                          ),
-                                          child: Column(
-                                            mainAxisSize: MainAxisSize.min,
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.stretch,
-                                            children: [
-                                              Row(
-                                                children: [
-                                                  const Icon(
-                                                    Icons.local_taxi_rounded,
-                                                    color: Color(0xFF49F18B),
-                                                    size: 22,
+                                              },
+                                              onTap: (_) {
+                                                if (_programmaticCameraDepth >
+                                                    0) {
+                                                  return;
+                                                }
+                                                _colapsarSheetPorMapaEnFase(
+                                                  minChildSize: sheetMinChild,
+                                                  restaurarTarget: sheetInitial,
+                                                );
+                                                _mapGestureEndDebounce
+                                                    ?.cancel();
+                                                _mapGestureEndDebounce = Timer(
+                                                    const Duration(
+                                                    milliseconds: 420,
                                                   ),
-                                                  const SizedBox(width: 10),
-                                                  Expanded(
-                                                    child: AnimatedSwitcher(
-                                                      duration:
-                                                          const Duration(
-                                                              milliseconds:
-                                                                  280),
-                                                      switchInCurve:
-                                                          Curves.easeOutCubic,
-                                                      switchOutCurve:
-                                                          Curves.easeInCubic,
-                                                      transitionBuilder:
-                                                          (child, animation) {
-                                                        return FadeTransition(
-                                                          opacity: animation,
-                                                          child:
-                                                              SlideTransition(
-                                                            position: Tween<
-                                                                Offset>(
-                                                              begin:
-                                                                  const Offset(
-                                                                      0,
-                                                                      0.08),
-                                                              end:
-                                                                  Offset.zero,
-                                                            ).animate(
-                                                                animation),
-                                                            child: child,
-                                                          ),
-                                                        );
-                                                      },
-                                                      child: Text(
-                                                        estadoBase ==
-                                                                EstadosViaje
-                                                                    .enCurso
-                                                            ? 'Viaje en marcha · conductor en tiempo real'
-                                                            : (_pickupEtaTitulo ??
-                                                                'Tu conductor va hacia tu punto de recogida'),
-                                                        key: ValueKey<String>(
-                                                          estadoBase ==
-                                                                  EstadosViaje
-                                                                      .enCurso
-                                                              ? 'en-curso-title'
-                                                              : (_pickupEtaTitulo ??
-                                                                  'pickup-title-default'),
-                                                        ),
-                                                        style:
-                                                            const TextStyle(
-                                                          color: Colors.white,
-                                                          fontWeight:
-                                                              FontWeight.w800,
-                                                          fontSize: 15,
-                                                          height: 1.25,
-                                                        ),
-                                                      ),
-                                                    ),
-                                                  ),
-                                                  Icon(
-                                                    _pickupEtaMinimizado
-                                                        ? Icons
-                                                            .expand_more_rounded
-                                                        : Icons
-                                                            .expand_less_rounded,
-                                                    color: Colors.white70,
-                                                  ),
-                                                ],
-                                              ),
-                                              if (fasePickupConductor)
-                                                Padding(
-                                                  padding:
-                                                      const EdgeInsets.only(
-                                                          top: 10),
-                                                  child:
-                                                      ClienteViajeEsperaCronometro(
-                                                    inicio:
-                                                        inicioCaminoConductor,
-                                                    modo:
-                                                        ClienteViajeEsperaCronometroModo
-                                                            .conductorEnCamino,
-                                                    compacto: true,
-                                                    mostrarEnVivo: false,
-                                                  ),
-                                                ),
-                                              if (!_pickupEtaMinimizado &&
-                                                  (estadoBase ==
-                                                          EstadosViaje
-                                                              .enCurso ||
-                                                      _pickupEtaDetalle !=
-                                                          null ||
-                                                      _pickupEtaTitulo ==
-                                                          null))
-                                                Padding(
-                                                  padding:
-                                                      const EdgeInsets.only(
-                                                          top: 8),
-                                                  child: Column(
-                                                    crossAxisAlignment:
-                                                        CrossAxisAlignment
-                                                            .start,
-                                                    children: [
-                                                      AnimatedSwitcher(
-                                                        duration:
-                                                            const Duration(
-                                                                milliseconds:
-                                                                    260),
-                                                        switchInCurve: Curves
-                                                            .easeOutCubic,
-                                                        switchOutCurve: Curves
-                                                            .easeInCubic,
-                                                        transitionBuilder:
-                                                            (child,
-                                                                animation) {
-                                                          return FadeTransition(
-                                                            opacity:
-                                                                animation,
-                                                            child: child,
-                                                          );
-                                                        },
-                                                        child: Text(
-                                                          estadoBase ==
-                                                                  EstadosViaje
-                                                                      .enCurso
-                                                              ? 'Seguí la ubicación del conductor en el mapa; '
-                                                                  'tocá «Seguir conductor» si soltaste el seguimiento.'
-                                                              : (_pickupEtaDetalle ??
-                                                                  'Deslizá el panel inferior para ver todos los detalles del viaje.'),
-                                                          key: ValueKey<
-                                                              String>(
-                                                            estadoBase ==
-                                                                    EstadosViaje
-                                                                        .enCurso
-                                                                ? 'en-curso-detail'
-                                                                : (_pickupEtaDetalle ??
-                                                                    'pickup-detail-default'),
-                                                          ),
-                                                          style:
-                                                              const TextStyle(
-                                                            color: Colors
-                                                                .white70,
-                                                            fontSize: 13,
-                                                            height: 1.35,
-                                                          ),
-                                                        ),
-                                                      ),
-                                                      if (_isValidCoord(
-                                                          v.latTaxista,
-                                                          v.lonTaxista))
-                                                        Align(
-                                                          alignment: Alignment
-                                                              .centerLeft,
-                                                          child:
-                                                              TextButton.icon(
-                                                            onPressed: () =>
-                                                                unawaited(
-                                                              _openGoogleMapsVerUbicacionConductor(
-                                                                v.latTaxista,
-                                                                v.lonTaxista,
-                                                              ),
-                                                            ),
-                                                            style: TextButton
-                                                                .styleFrom(
-                                                              foregroundColor:
-                                                                  const Color(
-                                                                      0xFF49F18B),
-                                                              padding: const EdgeInsets
-                                                                  .symmetric(
-                                                                  horizontal:
-                                                                      0,
-                                                                  vertical:
-                                                                      6),
-                                                              tapTargetSize:
-                                                                  MaterialTapTargetSize
-                                                                      .shrinkWrap,
-                                                            ),
-                                                            icon: const Icon(
-                                                                Icons
-                                                                    .map_rounded,
-                                                                size: 18),
-                                                            label: const Text(
-                                                              'Navegar con mapa',
-                                                              style:
-                                                                  TextStyle(
-                                                                fontWeight:
-                                                                    FontWeight
-                                                                        .w700,
-                                                              ),
-                                                            ),
-                                                          ),
-                                                        ),
-                                                    ],
-                                                  ),
-                                                ),
-                                            ],
-                                          ),
-                                        ),
+                                                    () {
+                                                      if (mounted) {
+                                                      _expandirSheetTrasMapaCliente();
+                                                      }
+                                                    },
+                                                  );
+                                              },
+                                              myLocationEnabled: _myLoc,
+                                              myLocationButtonEnabled: false,
+                                              zoomControlsEnabled: true,
+                                              markers: markers,
+                                              circles: circles,
+                                            polylines: polylinesMapa,
+                                              compassEnabled: true,
+                                              mapToolbarEnabled: false,
+                                              trafficEnabled: true,
+                                            )),
+                                ),
+                              // ===== Conductor asignado + ETA en vivo (arriba del mapa) =====
+                              if (faseUi.pinHeroEnMapa &&
+                                  panelConductorAsignado &&
+                                  v.uidTaxista.isNotEmpty)
+                                  Positioned(
+                                    top: 0,
+                                    left: 10,
+                                    right: 10,
+                                    child: SafeArea(
+                                      bottom: false,
+                                    child: ClienteAbordoPinHeroBar(
+                                      uidTaxista: v.uidTaxista,
+                                      nombreFallback: v.nombreTaxista,
+                                      placaFallback: v.placa,
+                                      codigoVerificacion: codigoVerificacion,
+                                      pinCargando: _pinEnsureEnCurso,
+                                      esMotor: v.esMotor,
+                                      onLlamar: () => unawaited(
+                                        _llamarConductorCliente(v),
+                                      ),
+                                      onChat: () =>
+                                          _abrirChatConductorCliente(v),
+                                      onWhatsApp: () => unawaited(
+                                        _whatsAppConductorCliente(v),
                                       ),
                                     ),
                                   ),
                                 ),
-                              if (_isValidCoord(v.latTaxista, v.lonTaxista) &&
-                                  !faseAbordoPin)
-                                Positioned(
-                                  top: pulsoTaxistaEnMapa ? 108 : 16,
-                                  right: 16,
-                                  child: FloatingActionButton.extended(
-                                    onPressed: () => _centrarEnTaxista(v),
-                                    icon: const Icon(Icons.my_location,
-                                        color: Colors.white),
-                                    label: const Text('Seguir conductor',
-                                        style:
-                                            TextStyle(color: Colors.white)),
-                                    backgroundColor: Colors.black87,
-                                    heroTag: null,
+                              if (faseUi.chipConductorEnMapa &&
+                                  panelConductorAsignado &&
+                                  v.uidTaxista.isNotEmpty)
+                                  Positioned(
+                                    top: 0,
+                                    left: 10,
+                                    right: 10,
+                                    child: SafeArea(
+                                      bottom: false,
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        ClienteConductorAsignadoTopChip(
+                                          uidTaxista: v.uidTaxista,
+                                          nombreFallback: v.nombreTaxista,
+                                          placaFallback: v.placa,
+                                          vehiculoFallback: v.tipoVehiculo,
+                                          etaTitulo: estadoBase ==
+                                                  EstadosViaje.enCurso
+                                              ? 'Viaje en marcha · ubicación en tiempo real'
+                                              : _pickupEtaTitulo,
+                                          subtitulo: estadoBase ==
+                                                  EstadosViaje.enCurso
+                                              ? 'Seguí el carro en el mapa'
+                                              : (_pickupEtaDetalle ??
+                                                  'Tu conductor va hacia tu punto de recogida'),
+                                          onTap: () => setState(
+                                            () => _pickupEtaMinimizado =
+                                                !_pickupEtaMinimizado,
+                                          ),
+                                          onLlamar: () =>
+                                              unawaited(_llamarConductorCliente(v)),
+                                          onChat: () =>
+                                              _abrirChatConductorCliente(v),
+                                        ),
+                                        if (pulsoTaxistaEnMapa &&
+                                            (!_pickupEtaMinimizado ||
+                                                fasePickupConductor))
+                                          Padding(
+                                            padding:
+                                                const EdgeInsets.only(top: 8),
+                                      child: Material(
+                                        color: Colors.black
+                                            .withValues(alpha: 0.88),
+                                        elevation: 6,
+                                        borderRadius: BorderRadius.circular(16),
+                                        child: InkWell(
+                                          borderRadius:
+                                              BorderRadius.circular(16),
+                                          onTap: () => setState(
+                                            () => _pickupEtaMinimizado =
+                                                !_pickupEtaMinimizado,
+                                          ),
+                                          child: Padding(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 14,
+                                              vertical: 12,
+                                            ),
+                                            child: Column(
+                                              mainAxisSize: MainAxisSize.min,
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.stretch,
+                                              children: [
+                                                Row(
+                                                  children: [
+                                                    Expanded(
+                                                        child: Text(
+                                                          estadoBase ==
+                                                                  EstadosViaje
+                                                                      .enCurso
+                                                          ? 'Rumbo a tu destino'
+                                                          : (_pickupEtaDetalle ??
+                                                              'Deslizá el panel inferior para ver todos los detalles.'),
+                                                      style: const TextStyle(
+                                                        color: Colors.white70,
+                                                        fontSize: 13,
+                                                        height: 1.35,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                    Icon(
+                                                      _pickupEtaMinimizado
+                                                          ? Icons
+                                                              .expand_more_rounded
+                                                          : Icons
+                                                              .expand_less_rounded,
+                                                      color: Colors.white70,
+                                                    ),
+                                                  ],
+                                                ),
+                                                if (fasePickupConductor)
+                                                  Padding(
+                                                    padding:
+                                                        const EdgeInsets.only(
+                                                            top: 10),
+                                                    child:
+                                                        ClienteViajeEsperaCronometro(
+                                                      inicio:
+                                                          inicioCaminoConductor,
+                                                      modo:
+                                                          ClienteViajeEsperaCronometroModo
+                                                              .conductorEnCamino,
+                                                      compacto: true,
+                                                      mostrarEnVivo: false,
+                                                    ),
+                                                  ),
+                                                if (!_pickupEtaMinimizado &&
+                                                    (estadoBase ==
+                                                            EstadosViaje
+                                                                .enCurso ||
+                                                        _pickupEtaDetalle !=
+                                                            null ||
+                                                        _pickupEtaTitulo ==
+                                                            null))
+                                                  Padding(
+                                                    padding:
+                                                        const EdgeInsets.only(
+                                                            top: 8),
+                                                    child: Column(
+                                                      crossAxisAlignment:
+                                                          CrossAxisAlignment
+                                                              .start,
+                                                      children: [
+                                                        AnimatedSwitcher(
+                                                          duration:
+                                                              const Duration(
+                                                                  milliseconds:
+                                                                      260),
+                                                          switchInCurve: Curves
+                                                              .easeOutCubic,
+                                                          switchOutCurve: Curves
+                                                              .easeInCubic,
+                                                          transitionBuilder:
+                                                              (child,
+                                                                  animation) {
+                                                            return FadeTransition(
+                                                              opacity:
+                                                                  animation,
+                                                              child: child,
+                                                            );
+                                                          },
+                                                          child: Text(
+                                                            estadoBase ==
+                                                                    EstadosViaje
+                                                                        .enCurso
+                                                                ? 'Seguí la ubicación del conductor en el mapa; '
+                                                                    'tocá «Seguir conductor» si soltaste el seguimiento.'
+                                                                : (_pickupEtaDetalle ??
+                                                                    'Deslizá el panel inferior para ver todos los detalles del viaje.'),
+                                                            key: ValueKey<
+                                                                String>(
+                                                              estadoBase ==
+                                                                      EstadosViaje
+                                                                          .enCurso
+                                                                  ? 'en-curso-detail'
+                                                                  : (_pickupEtaDetalle ??
+                                                                      'pickup-detail-default'),
+                                                            ),
+                                                            style:
+                                                                const TextStyle(
+                                                              color: Colors
+                                                                  .white70,
+                                                              fontSize: 13,
+                                                              height: 1.35,
+                                                            ),
+                                                          ),
+                                                        ),
+                                                        if (_isValidCoord(
+                                                            v.latTaxista,
+                                                            v.lonTaxista))
+                                                          Align(
+                                                            alignment: Alignment
+                                                                .centerLeft,
+                                                            child:
+                                                                TextButton.icon(
+                                                              onPressed: () =>
+                                                                  unawaited(
+                                                                _openGoogleMapsVerUbicacionConductor(
+                                                                  v.latTaxista,
+                                                                  v.lonTaxista,
+                                                                ),
+                                                              ),
+                                                              style: TextButton
+                                                                  .styleFrom(
+                                                                foregroundColor:
+                                                                    const Color(
+                                                                        0xFF49F18B),
+                                                                padding: const EdgeInsets
+                                                                    .symmetric(
+                                                                    horizontal:
+                                                                        0,
+                                                                    vertical:
+                                                                        6),
+                                                                tapTargetSize:
+                                                                    MaterialTapTargetSize
+                                                                        .shrinkWrap,
+                                                              ),
+                                                              icon: const Icon(
+                                                                  Icons
+                                                                      .map_rounded,
+                                                                  size: 18),
+                                                              label: const Text(
+                                                                'Navegar con mapa',
+                                                                style:
+                                                                    TextStyle(
+                                                                  fontWeight:
+                                                                      FontWeight
+                                                                          .w700,
+                                                                ),
+                                                              ),
+                                                            ),
+                                                          ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                      ],
+                                  ),
                                   ),
                                 ),
-                              KeyedSubtree(
-                                key: ValueKey<String>(
-                                  'pin-flotante-${v.id}-$mostrarCodigoCliente-$codigoVerificacion',
-                                ),
-                                child: _buildPinFlotanteEnMapa(
+                              if (_tienePosTaxistaParaMapa(v) && !faseAbordoPin)
+                                  Positioned(
+                                  top: (panelConductorAsignado &&
+                                          v.uidTaxista.isNotEmpty)
+                                      ? 196
+                                      : (pulsoTaxistaEnMapa ? 108 : 16),
+                                    right: 16,
+                                    child: FloatingActionButton.extended(
+                                      onPressed: () => _centrarEnTaxista(v),
+                                      icon: const Icon(Icons.my_location,
+                                          color: Colors.white),
+                                      label: const Text('Seguir conductor',
+                                          style:
+                                              TextStyle(color: Colors.white)),
+                                      backgroundColor: Colors.black87,
+                                      heroTag: null,
+                                    ),
+                                  ),
+                                KeyedSubtree(
+                                  key: ValueKey<String>(
+                                    'pin-flotante-${v.id}-$mostrarCodigoCliente-$codigoVerificacion',
+                                  ),
+                                  child: _buildPinFlotanteEnMapa(
                                   viajeId: v.id,
-                                  codigoVerificacion: codigoVerificacion,
+                                    codigoVerificacion: codigoVerificacion,
                                   mostrar: mostrarCodigoCliente &&
                                       !panelConductorAsignado,
-                                  cargando: _pinEnsureEnCurso,
-                                  esMotor: v.esMotor,
+                                    cargando: _pinEnsureEnCurso,
+                                    esMotor: v.esMotor,
+                                  ),
                                 ),
-                              ),
-                              if (mostrarBotonTocaPinEnMapa && !faseAbordoPin)
+                              if (mostrarBotonTocaPinEnMapa &&
+                                  !faseAbordoPin &&
+                                  !faseUi.ocultarBotonTocaPinFlotanteEnMapa)
                                 Positioned(
                                   left: 12,
                                   right: 12,
@@ -7797,199 +8568,204 @@ final List<double> sheetSnapSizes = esperandoConductor
                                     ),
                                   ),
                                 ),
-                              if (_isValidCoord(v.latTaxista, v.lonTaxista) &&
-                                  _seguirTaxistaCamara)
-                                Positioned(
-                                  top: pulsoTaxistaEnMapa ? 108 : 16,
-                                  left: 16,
-                                  child: AnimatedBuilder(
-                                    animation: _radarCtrl,
-                                    builder: (_, __) {
-                                      final double t = _radarCtrl.value;
-                                      final double pulso = 0.55 +
-                                          (0.45 * math.sin(t * 2 * math.pi))
-                                              .abs();
-                                      return AnimatedContainer(
-                                        duration:
-                                            const Duration(milliseconds: 220),
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 12,
-                                          vertical: 8,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: const Color(0xFF0D2B1A)
-                                              .withValues(
-                                            alpha: 0.78 + (0.18 * pulso),
+                              if (_tienePosTaxistaParaMapa(v) &&
+                                    _seguirTaxistaCamara)
+                                  Positioned(
+                                  top: (panelConductorAsignado &&
+                                          v.uidTaxista.isNotEmpty)
+                                      ? 196
+                                      : (pulsoTaxistaEnMapa ? 108 : 16),
+                                    left: 16,
+                                    child: AnimatedBuilder(
+                                      animation: _radarCtrl,
+                                      builder: (_, __) {
+                                        final double t = _radarCtrl.value;
+                                        final double pulso = 0.55 +
+                                            (0.45 * math.sin(t * 2 * math.pi))
+                                                .abs();
+                                        return AnimatedContainer(
+                                          duration:
+                                              const Duration(milliseconds: 220),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 12,
+                                            vertical: 8,
                                           ),
-                                          borderRadius:
-                                              BorderRadius.circular(999),
-                                          border: Border.all(
-                                            color:
-                                                Colors.greenAccent.withValues(
-                                              alpha: 0.55 + (0.4 * pulso),
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFF0D2B1A)
+                                                .withValues(
+                                              alpha: 0.78 + (0.18 * pulso),
                                             ),
-                                            width: 1.1,
+                                            borderRadius:
+                                                BorderRadius.circular(999),
+                                            border: Border.all(
+                                              color:
+                                                  Colors.greenAccent.withValues(
+                                                alpha: 0.55 + (0.4 * pulso),
+                                              ),
+                                              width: 1.1,
+                                            ),
+                                            boxShadow: [
+                                              BoxShadow(
+                                                color: Colors.greenAccent
+                                                    .withValues(
+                                                  alpha: 0.12 + (0.22 * pulso),
+                                                ),
+                                                blurRadius: 8 + (8 * pulso),
+                                                offset: const Offset(0, 2),
+                                              ),
+                                            ],
                                           ),
-                                          boxShadow: [
-                                            BoxShadow(
-                                              color: Colors.greenAccent
-                                                  .withValues(
-                                                alpha: 0.12 + (0.22 * pulso),
+                                          child: const Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(
+                                                Icons
+                                                    .fiber_manual_record_rounded,
+                                                size: 12,
+                                                color: Colors.greenAccent,
                                               ),
-                                              blurRadius: 8 + (8 * pulso),
-                                              offset: const Offset(0, 2),
-                                            ),
-                                          ],
-                                        ),
-                                        child: const Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            Icon(
-                                              Icons
-                                                  .fiber_manual_record_rounded,
-                                              size: 12,
-                                              color: Colors.greenAccent,
-                                            ),
-                                            SizedBox(width: 6),
-                                            Text(
-                                              'EN VIVO',
-                                              style: TextStyle(
-                                                color: Colors.white,
-                                                fontWeight: FontWeight.w800,
-                                                letterSpacing: 0.3,
+                                              SizedBox(width: 6),
+                                              Text(
+                                                'EN VIVO',
+                                                style: TextStyle(
+                                                  color: Colors.white,
+                                                  fontWeight: FontWeight.w800,
+                                                  letterSpacing: 0.3,
+                                                ),
                                               ),
-                                            ),
-                                          ],
-                                        ),
-                                      );
-                                    },
-                                  ),
-                                ),
-                              if (_isValidCoord(v.latTaxista, v.lonTaxista) &&
-                                  !faseAbordoPin)
-                                Positioned(
-                                  top: pulsoTaxistaEnMapa ? 164 : 72,
-                                  right: 16,
-                                  child: LayoutBuilder(
-                                    builder: (context, constraints) {
-                                      final bool narrow =
-                                          MediaQuery.sizeOf(context).width <
-                                              360;
-                                      if (narrow) {
-                                        return FloatingActionButton(
-                                          onPressed: () =>
-                                              _centrarClienteYTaxista(v),
-                                          tooltip: 'Centrar ambos',
-                                          backgroundColor: Colors.black54,
-                                          heroTag: null,
-                                          child: const Icon(
-                                            Icons.center_focus_strong,
-                                            color: Colors.white,
+                                            ],
                                           ),
                                         );
-                                      }
-                                      return FloatingActionButton.extended(
-                                        onPressed: () =>
-                                            _centrarClienteYTaxista(v),
-                                        icon: const Icon(
-                                            Icons.center_focus_strong,
-                                            color: Colors.white),
-                                        label: const Text('Centrar ambos',
-                                            style: TextStyle(
-                                                color: Colors.white)),
-                                        backgroundColor: Colors.black54,
-                                        heroTag: null,
-                                      );
-                                    },
-                                  ),
-                                ),
-                              // ===== MENSAJE DE CERCANÍA =====
-                              if (_mostrarMensajeCercania)
-                                Positioned(
-                                  top: pulsoTaxistaEnMapa ? 188 : 80,
-                                  left: 16,
-                                  right: 16,
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 16, vertical: 12),
-                                    decoration: BoxDecoration(
-                                      color: Colors.greenAccent,
-                                      borderRadius: BorderRadius.circular(30),
-                                      boxShadow: const [
-                                        BoxShadow(
-                                          color: Color(0x42000000),
-                                          blurRadius: 10,
-                                          offset: Offset(0, 2),
-                                        ),
-                                      ],
-                                    ),
-                                    child: const Text(
-                                      '🚕 Tu conductor está llegando',
-                                      style: TextStyle(
-                                        color: Colors.black,
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 16,
-                                      ),
-                                      textAlign: TextAlign.center,
+                                      },
                                     ),
                                   ),
-                                ),
-                              if (esperandoTaxista) _radarSearchingOverlay(),
-                              if (esperandoTaxista)
-                                Positioned(
-                                  top: 0,
-                                  left: 10,
-                                  right: 10,
-                                  child: SafeArea(
-                                    bottom: false,
-                                    child: Padding(
-                                      padding: const EdgeInsets.only(top: 8),
-                                      child: ClienteViajeEsperaCronometro(
-                                        inicio: inicioEsperaBusqueda,
-                                        modo: ClienteViajeEsperaCronometroModo
-                                            .busquedaConductor,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              if (pulsoTaxistaEnMapa)
-                                Positioned(
-                                  left: 12,
-                                  right: 12,
-                                  bottom: 10,
-                                  child: Material(
-                                    elevation: 8,
-                                    borderRadius: BorderRadius.circular(14),
-                                    color:
-                                        Colors.black.withValues(alpha: 0.88),
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 14, vertical: 12),
-                                      child: Row(
-                                        children: [
-                                          const Icon(Icons.local_taxi,
-                                              color: Colors.greenAccent,
-                                              size: 22),
-                                          const SizedBox(width: 10),
-                                          Expanded(
-                                            child: Text(
-                                              _lineaEtaPickupCliente(
-                                                  v, estadoBase),
-                                              style: const TextStyle(
-                                                color: Colors.white,
-                                                fontWeight: FontWeight.w600,
-                                                fontSize: 14,
-                                                height: 1.25,
-                                              ),
+                              if (_isValidCoord(v.latTaxista, v.lonTaxista) &&
+                                  !faseAbordoPin)
+                                  Positioned(
+                                    top: pulsoTaxistaEnMapa ? 164 : 72,
+                                    right: 16,
+                                    child: LayoutBuilder(
+                                      builder: (context, constraints) {
+                                        final bool narrow =
+                                            MediaQuery.sizeOf(context).width <
+                                                360;
+                                        if (narrow) {
+                                          return FloatingActionButton(
+                                            onPressed: () =>
+                                                _centrarClienteYTaxista(v),
+                                            tooltip: 'Centrar ambos',
+                                            backgroundColor: Colors.black54,
+                                            heroTag: null,
+                                            child: const Icon(
+                                              Icons.center_focus_strong,
+                                              color: Colors.white,
                                             ),
+                                          );
+                                        }
+                                        return FloatingActionButton.extended(
+                                          onPressed: () =>
+                                              _centrarClienteYTaxista(v),
+                                          icon: const Icon(
+                                              Icons.center_focus_strong,
+                                              color: Colors.white),
+                                          label: const Text('Centrar ambos',
+                                              style: TextStyle(
+                                                  color: Colors.white)),
+                                          backgroundColor: Colors.black54,
+                                          heroTag: null,
+                                        );
+                                      },
+                                    ),
+                                  ),
+                                // ===== MENSAJE DE CERCANÍA =====
+                                if (_mostrarMensajeCercania)
+                                  Positioned(
+                                    top: pulsoTaxistaEnMapa ? 188 : 80,
+                                    left: 16,
+                                    right: 16,
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 16, vertical: 12),
+                                      decoration: BoxDecoration(
+                                        color: Colors.greenAccent,
+                                        borderRadius: BorderRadius.circular(30),
+                                        boxShadow: const [
+                                          BoxShadow(
+                                            color: Color(0x42000000),
+                                            blurRadius: 10,
+                                            offset: Offset(0, 2),
                                           ),
                                         ],
                                       ),
+                                      child: const Text(
+                                        '🚕 Tu conductor está llegando',
+                                        style: TextStyle(
+                                          color: Colors.black,
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 16,
+                                        ),
+                                        textAlign: TextAlign.center,
+                                      ),
                                     ),
                                   ),
-                                ),
+                                if (esperandoTaxista) _radarSearchingOverlay(),
+                                if (esperandoTaxista)
+                                  Positioned(
+                                    top: 0,
+                                    left: 10,
+                                    right: 10,
+                                    child: SafeArea(
+                                      bottom: false,
+                                      child: Padding(
+                                        padding: const EdgeInsets.only(top: 8),
+                                        child: ClienteViajeEsperaCronometro(
+                                          inicio: inicioEsperaBusqueda,
+                                          modo: ClienteViajeEsperaCronometroModo
+                                              .busquedaConductor,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                if (pulsoTaxistaEnMapa &&
+                                    !faseUi.chipConductorEnMapa)
+                                  Positioned(
+                                    left: 12,
+                                    right: 12,
+                                    bottom: 10,
+                                    child: Material(
+                                      elevation: 8,
+                                      borderRadius: BorderRadius.circular(14),
+                                      color:
+                                          Colors.black.withValues(alpha: 0.88),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 14, vertical: 12),
+                                        child: Row(
+                                          children: [
+                                            const Icon(Icons.local_taxi,
+                                                color: Colors.greenAccent,
+                                                size: 22),
+                                            const SizedBox(width: 10),
+                                            Expanded(
+                                              child: Text(
+                                                _lineaEtaPickupCliente(
+                                                    v, estadoBase),
+                                                style: const TextStyle(
+                                                  color: Colors.white,
+                                                  fontWeight: FontWeight.w600,
+                                                  fontSize: 14,
+                                                  height: 1.25,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
                               if (!esperandoTaxista &&
                                   v.uidTaxista.isNotEmpty &&
+                                  !faseUi.chipConductorEnMapa &&
                                   (FirebaseAuth.instance.currentUser?.uid ??
                                           '')
                                       .isNotEmpty)
@@ -8002,168 +8778,163 @@ final List<double> sheetSnapSizes = esperandoConductor
                                       ? v.nombreTaxista
                                       : 'Conductor',
                                   bottom: pulsoTaxistaEnMapa ? 78 : 12,
-                                ),
-                            ],
-                          ),
-                        ),
-                        if (orientacionFlujo != null)
-                          Positioned(
-                            top: MediaQuery.paddingOf(context).top + 8,
-                            left: 12,
-                            right: 12,
-                            child: ViajeFlujoOrientacionBanner(
-                              mensaje: orientacionFlujo,
+                                  ),
+                              ],
                             ),
                           ),
-                        DraggableScrollableSheet(
+                          ),
+                          if (orientacionFlujo != null && !faseAbordoPin)
+                            Positioned(
+                              top: MediaQuery.paddingOf(context).top + 8,
+                              left: 12,
+                              right: 12,
+                              child: ViajeFlujoOrientacionBanner(
+                                mensaje: orientacionFlujo,
+                              ),
+                            ),
+                          DraggableScrollableSheet(
                           key: ValueKey<String>('viaje-sheet-${v.id}'),
-                          controller: _viajeSheetCtrl,
+                            controller: _viajeSheetCtrl,
                           expand: true,
                           minChildSize: sheetMinChild,
-                          maxChildSize: 0.94,
-                          initialChildSize: sheetInitial,
-                          snap: true,
-                          snapAnimationDuration: _kViajeSheetSnapDuration,
-                          snapSizes: sheetSnapSizes,
-                          builder: (sheetCtx, scrollController) {
+                          maxChildSize: ClienteViajeSheetPolicy.kMax,
+                            initialChildSize: sheetInitial,
+                            snap: true,
+                            snapAnimationDuration:
+                                ClienteViajeSheetPolicy.kSnapDuration,
+                            snapSizes: sheetSnapSizes,
+                            builder: (sheetCtx, scrollController) {
                             _viajeSheetScrollCtrl = scrollController;
-                            final double bottomInset =
-                                MediaQuery.viewPaddingOf(sheetCtx).bottom;
+                              final double bottomInset =
+                                  MediaQuery.viewPaddingOf(sheetCtx).bottom;
+                              final double keyboardInset =
+                                  MediaQuery.viewInsetsOf(sheetCtx).bottom;
                             return RepaintBoundary(
-                              child: DecoratedBox(
-                              decoration: const BoxDecoration(
-                                color: Colors.black,
-                                borderRadius: BorderRadius.vertical(
-                                    top: Radius.circular(16)),
-                                border: Border(
-                                    top:
-                                        BorderSide(color: Color(0x22FFFFFF))),
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: Color(0x66000000),
-                                    blurRadius: 16,
-                                    offset: Offset(0, -4),
+                              child: Theme(
+                                data: Theme.of(sheetCtx).copyWith(
+                                  splashFactory: NoSplash.splashFactory,
+                                  highlightColor: Colors.transparent,
+                                ),
+                                child: Material(
+                                  color: Colors.black,
+                                  elevation: 12,
+                                  shadowColor: Colors.black54,
+                                  borderRadius: const BorderRadius.vertical(
+                                    top: Radius.circular(16),
                                   ),
-                                ],
-                              ),
-                              child: NotificationListener<ScrollNotification>(
-                                onNotification: (ScrollNotification n) {
-                                  if (n is ScrollStartNotification &&
-                                      n.dragDetails != null) {
-                                    _sheetScrollArrastrando = true;
+                                  child: NotificationListener<
+                                      DraggableScrollableNotification>(
+                                onNotification:
+                                    (DraggableScrollableNotification n) {
+                                  if (n.extent != n.initialExtent) {
                                     _sheetUltimoGestUsuario = DateTime.now();
-                                  } else if (n is ScrollEndNotification) {
-                                    _sheetScrollArrastrando = false;
-                                    _finalizarInteraccionSheetUsuario();
                                   }
                                   return false;
                                 },
-                                child: CustomScrollView(
-                                  controller: scrollController,
-                                  // DraggableScrollableSheet enlaza el arrastre al ScrollController;
-                                  // debe ser AlwaysScrollable o el touch muere en device real.
-                                  physics: const AlwaysScrollableScrollPhysics(
-                                    parent: ClampingScrollPhysics(),
-                                  ),
-                                  slivers: <Widget>[
-                                    SliverToBoxAdapter(
-                                      child: Padding(
-                                        padding: const EdgeInsets.fromLTRB(
-                                            16, 8, 16, 0),
-                                        child: _viajeSheetHandleCliente(
-                                          mostrarHintDeslizar:
-                                              fasePickupConductor ||
-                                                  esperandoConductor ||
-                                                  faseEnRuta ||
-                                                  faseAbordoPin,
-                                          minSize: sheetMinChild,
+                                child: ClienteViajeSheetScrollHost(
+                                contentSig: sheetContentSig,
+                                scrollController: scrollController,
+                                bottomInset: bottomInset,
+                                keyboardInset: keyboardInset,
+                                faseAbordoPin: faseAbordoPin,
+                                onScrollDragStart: () {
+                                  _sheetScrollArrastrando = true;
+                                  _sheetPointerActivo = true;
+                                  _sheetUltimoGestUsuario = DateTime.now();
+                                },
+                                onScrollDragEnd: () {
+                                  _sheetScrollArrastrando = false;
+                                },
+                                handle: _viajeSheetHandleCliente(
+                                  mostrarHintDeslizar:
+                                      fasePickupConductor ||
+                                          esperandoConductor ||
+                                          faseEnRuta ||
+                                          faseAbordoPin,
+                                  minSize: sheetMinChild,
+                                ),
+                                childrenBuilder: () => <Widget>[
+                                  if (faseUi.hintSheetSuperior != null) ...<Widget>[
+                                    Padding(
+                                      padding:
+                                          const EdgeInsets.only(bottom: 8),
+                                      child: Text(
+                                        faseUi.hintSheetSuperior!,
+                                        textAlign: TextAlign.center,
+                                        style: const TextStyle(
+                                          color: Colors.white38,
+                                          fontSize: 11.5,
+                                          height: 1.35,
                                         ),
                                       ),
                                     ),
-                                    if (faseAbordoPin)
-                                      SliverToBoxAdapter(
-                                        child: Padding(
-                                          padding: const EdgeInsets.fromLTRB(
-                                            16,
-                                            0,
-                                            16,
-                                            0,
-                                          ),
-                                          child: Column(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.stretch,
-                                            children: <Widget>[
-                                              _buildClienteZonaAccionesSticky(
-                                                v,
-                                                estadoEfectivo,
-                                                cancelarHabilitado,
-                                                compacto: true,
-                                                reforzarComunicacionEnSticky:
-                                                    false,
-                                              ),
-                                              if (mostrarCodigoCliente)
-                                                _buildCodigoVerificacionClienteSection(
-                                                  codigoVerificacion:
-                                                      codigoVerificacion,
-                                                  codigoVerificado:
-                                                      codigoVerificado,
-                                                  estadoBase: estadoBase,
-                                                  mostrarCodigo:
-                                                      mostrarCodigoCliente,
-                                                  esMotor: v.esMotor,
-                                                  viajeIdParaActualizar: v.id,
-                                                  integradoEnPanelConductor:
-                                                      true,
-                                                ),
-                                              _viajeSheetDivider(
-                                                'Desliza abajo para más detalles',
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      ),
-                                    SliverPadding(
-                                      padding: EdgeInsets.fromLTRB(
-                                        16,
-                                        0,
-                                        16,
-                                        12 + bottomInset,
-                                      ),
-                                      sliver: SliverList(
-                                        delegate: SliverChildListDelegate(
-                                          <Widget>[
-                                  if (!faseAbordoPin) ...<Widget>[
-                                  _buildClienteZonaAccionesSticky(
-                                    v,
-                                    estadoEfectivo,
-                                    cancelarHabilitado,
-                                    compacto: panelConductorAsignado,
-                                    // El panel del conductor ya incluye Llamar/WA/Chat;
-                                    // no duplicar arriba (tapaba el mapa y congelaba el scroll).
-                                    reforzarComunicacionEnSticky: false,
-                                  ),
-                                  _viajeSheetDivider(),
+                                  ],
+                                  if (faseUi.accionesViajeAlInicioSheet) ...<Widget>[
+                                    _buildClienteZonaAccionesSticky(
+                                      v,
+                                      estadoEfectivo,
+                                      cancelarHabilitado,
+                                      compacto: false,
+                                      reforzarComunicacionEnSticky: false,
+                                    ),
+                                    _viajeSheetDivider(),
                                   ],
 
-                                  if (faseAbordoPin)
-                                    ..._buildClienteAbordoSheetBodyChildren(
+                                  if (faseAbordoPin) ...<Widget>[
+                                    const Padding(
+                                      padding: EdgeInsets.only(bottom: 10),
+                                      child: Text(
+                                        'Nombre, placa y PIN están fijos arriba del mapa. '
+                                        'Acá elegís cómo pagar.',
+                                        style: TextStyle(
+                                          color: Colors.white54,
+                                          fontSize: 12.5,
+                                          height: 1.35,
+                                        ),
+                                      ),
+                                    ),
+                                    ..._buildClienteAbordoEssencialWidgets(
                                       v: v,
                                       data: data,
                                       estadoBase: estadoBase,
-                                      estadoEfectivo: estadoEfectivo,
-                                      panelConductorAsignado:
-                                          panelConductorAsignado,
-                                      mostrarCodigoCliente:
-                                          mostrarCodigoCliente,
                                       codigoVerificado: codigoVerificado,
-                                      codigoVerificacion: codigoVerificacion,
-                                      mostrarBotonTocaPinGrande:
-                                          mostrarBotonTocaPinGrande,
-                                      pinEnZonaFija: mostrarCodigoCliente,
-                                    )
-                                  else ...<Widget>[
+                                    ),
+                                    const SizedBox(height: 10),
+                                    _viajeSheetDivider('Seguridad'),
+                                    EvidenciaSeguridadPinButton(
+                                      viajeId: v.id,
+                                    ),
+                                    const SizedBox(height: 10),
+                                    _viajeSheetDivider('Chat'),
+                                    if ((FirebaseAuth
+                                                .instance.currentUser?.uid ??
+                                            '')
+                                        .isNotEmpty &&
+                                        v.uidTaxista.isNotEmpty)
+                                      ViajeChatMensajesEnVivo(
+                                        viajeId: v.id,
+                                        miUid: FirebaseAuth
+                                            .instance.currentUser!.uid,
+                                        otroUid: _uidTaxistaDelViaje(v, data),
+                                        otroNombre: v.nombreTaxista.isNotEmpty
+                                            ? v.nombreTaxista
+                                            : 'Conductor',
+                                    ),
+                                    const SizedBox(height: 8),
+                                    _buildClienteZonaAccionesSticky(
+                                      v,
+                                      estadoEfectivo,
+                                      cancelarHabilitado,
+                                      compacto: true,
+                                      reforzarComunicacionEnSticky:
+                                          faseUi.reforzarComunicacionEnStickySheet,
+                                      ocultarVolverARai:
+                                          faseUi.ocultarVolverARaiEnSticky,
+                                    ),
+                                  ] else ...<Widget>[
 
-                                  if (mostrarCodigoCliente) ...[
+                                  if (faseUi.pinVerificacionEnSheet &&
+                                      mostrarCodigoCliente) ...[
                                     _buildCodigoVerificacionClienteSection(
                                       codigoVerificacion: codigoVerificacion,
                                       codigoVerificado: codigoVerificado,
@@ -8176,71 +8947,72 @@ final List<double> sheetSnapSizes = esperandoConductor
                                     const SizedBox(height: 12),
                                   ],
 
-                                  // Mensaje solo para reservas futuras (no motor/taxi «ahora» en pool)
-                                  if (estadoBase == EstadosViaje.pendiente &&
-                                      v.uidTaxista.isEmpty &&
-                                      v.programado &&
-                                      !v.esAhora)
-                                    Container(
-                                      padding: const EdgeInsets.all(12),
-                                      margin:
-                                          const EdgeInsets.only(bottom: 16),
-                                      decoration: BoxDecoration(
-                                        color: const Color(0xFF1E1A0F),
-                                        borderRadius:
-                                            BorderRadius.circular(16),
-                                        border: Border.all(
-                                            color: Colors.orangeAccent
-                                                .withAlpha(120)),
-                                      ),
-                                      child: const Row(
-                                        children: [
-                                          Icon(Icons.schedule,
-                                              color: Colors.orangeAccent),
-                                          SizedBox(width: 10),
-                                          Expanded(
-                                            child: Text(
-                                              'Tu viaje está programado. Te avisaremos cuando un taxista lo acepte.',
-                                              style: TextStyle(
-                                                  color: Colors.white,
-                                                  fontWeight:
-                                                      FontWeight.w700),
+                                    // Mensaje solo para reservas futuras (no motor/taxi «ahora» en pool)
+                                    if (estadoBase == EstadosViaje.pendiente &&
+                                        v.uidTaxista.isEmpty &&
+                                        v.programado &&
+                                        !v.esAhora)
+                                      Container(
+                                        padding: const EdgeInsets.all(12),
+                                        margin:
+                                            const EdgeInsets.only(bottom: 16),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFF1E1A0F),
+                                          borderRadius:
+                                              BorderRadius.circular(16),
+                                          border: Border.all(
+                                              color: Colors.orangeAccent
+                                                  .withAlpha(120)),
+                                        ),
+                                        child: const Row(
+                                          children: [
+                                            Icon(Icons.schedule,
+                                                color: Colors.orangeAccent),
+                                            SizedBox(width: 10),
+                                            Expanded(
+                                              child: Text(
+                                                'Tu viaje está programado. Te avisaremos cuando un taxista lo acepte.',
+                                                style: TextStyle(
+                                                    color: Colors.white,
+                                                    fontWeight:
+                                                        FontWeight.w700),
+                                              ),
                                             ),
-                                          ),
-                                        ],
+                                          ],
+                                        ),
                                       ),
+
+                                    if (esperandoTaxista)
+                                      ClienteEsperaTaxistaPanel(
+                                        viaje: v,
+                                        esMotor: v.esMotor,
+                                        conductoresCerca:
+                                            driversSortedMapa.length,
+                                        docsOrdenados: driversSortedMapa,
+                                        fotoPorUid: _driverFotoPorUid,
+                                        inicioEspera: inicioEsperaBusqueda,
+                                      ),
+
+                                    _wrapSelectorMetodoPago(
+                                      v: v,
+                                      data: data,
+                                      estadoEfectivo: estadoBase,
                                     ),
 
-                                  if (esperandoTaxista)
-                                    ClienteEsperaTaxistaPanel(
-                                      viaje: v,
-                                      esMotor: v.esMotor,
-                                      conductoresCerca:
-                                          driversSortedMapa.length,
-                                      docsOrdenados: driversSortedMapa,
-                                      fotoPorUid: _driverFotoPorUid,
-                                      inicioEspera: inicioEsperaBusqueda,
-                                    ),
-
-                                  _wrapSelectorMetodoPago(
-                                    v: v,
-                                    data: data,
-                                    estadoEfectivo: estadoBase,
-                                  ),
-
-                                  if (panelConductorAsignado)
-                                    ClienteViajeConductorAsignadoPanel(
-                                      viaje: v,
+                                    if (faseUi.panelConductorEnSheet &&
+                                        panelConductorAsignado)
+                                      ClienteViajeConductorAsignadoPanel(
+                                        viaje: v,
                                       estadoBase: estadoEfectivo,
-                                      etaLinea: _lineaEtaPickupCliente(
-                                        v,
+                                        etaLinea: _lineaEtaPickupCliente(
+                                          v,
                                         estadoEfectivo,
-                                      ),
-                                      etaTituloHttp: _pickupEtaTitulo,
-                                      conductorCard: _buildDriverCard(
-                                        v,
-                                        soloDatosConductor: true,
-                                      ),
+                                        ),
+                                        etaTituloHttp: _pickupEtaTitulo,
+                                        conductorCard: _buildDriverCard(
+                                          v,
+                                          soloDatosConductor: true,
+                                        ),
                                       pinAbordo: mostrarCodigoCliente &&
                                               !faseAbordoPin
                                           ? _buildCodigoVerificacionClienteSection(
@@ -8256,21 +9028,21 @@ final List<double> sheetSnapSizes = esperandoConductor
                                               integradoEnPanelConductor: true,
                                             )
                                           : null,
-                                      onLlamar: () =>
-                                          _llamarConductorCliente(v),
-                                      onWhatsApp: () =>
-                                          _whatsAppConductorCliente(v),
-                                      onChat: () =>
-                                          _abrirChatConductorCliente(v),
-                                      onVerEnMapa: () => _centrarEnTaxista(v),
-                                      onCentrarMapa: _isValidCoord(
-                                              v.latTaxista, v.lonTaxista)
-                                          ? () => _centrarClienteYTaxista(v)
-                                          : null,
-                                      inicioCamino: fasePickupConductor
-                                          ? inicioCaminoConductor
-                                          : null,
-                                    ),
+                                        onLlamar: () =>
+                                            _llamarConductorCliente(v),
+                                        onWhatsApp: () =>
+                                            _whatsAppConductorCliente(v),
+                                        onChat: () =>
+                                            _abrirChatConductorCliente(v),
+                                        onVerEnMapa: () => _centrarEnTaxista(v),
+                                        onCentrarMapa: _isValidCoord(
+                                                v.latTaxista, v.lonTaxista)
+                                            ? () => _centrarClienteYTaxista(v)
+                                            : null,
+                                        inicioCamino: fasePickupConductor
+                                            ? inicioCaminoConductor
+                                            : null,
+                                      ),
                                   if (mostrarBotonTocaPinGrande && fasePickupConductor) ...[
                                     const SizedBox(height: 10),
                                     _buildBotonTocaActualizarViaje(
@@ -8278,179 +9050,179 @@ final List<double> sheetSnapSizes = esperandoConductor
                                       enEsperaAbordo: true,
                                     ),
                                   ],
-                                  if (v.uidTaxista.isNotEmpty &&
-                                      !panelConductorAsignado &&
-                                      _isValidCoord(
-                                          v.latTaxista, v.lonTaxista))
-                                    Container(
-                                      margin:
-                                          const EdgeInsets.only(bottom: 16),
-                                      padding: const EdgeInsets.all(14),
-                                      decoration: BoxDecoration(
-                                        gradient: const LinearGradient(
-                                          colors: [
-                                            Color(0xFF0F3B27),
-                                            Color(0xFF0B261A),
-                                          ],
-                                          begin: Alignment.topLeft,
-                                          end: Alignment.bottomRight,
-                                        ),
-                                        borderRadius:
-                                            BorderRadius.circular(18),
-                                        border: Border.all(
-                                          color: Colors.greenAccent
-                                              .withValues(alpha: 0.45),
-                                        ),
-                                      ),
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          const Row(
-                                            children: [
-                                              Icon(Icons.local_taxi_rounded,
-                                                  color: Colors.greenAccent,
-                                                  size: 22),
-                                              SizedBox(width: 8),
-                                              Expanded(
-                                                child: Text(
-                                                  'Ahi viene tu taxi',
-                                                  style: TextStyle(
-                                                    color: Colors.white,
-                                                    fontWeight:
-                                                        FontWeight.w800,
-                                                    fontSize: 16,
-                                                  ),
-                                                ),
-                                              ),
+                                    if (v.uidTaxista.isNotEmpty &&
+                                        !panelConductorAsignado &&
+                                        _isValidCoord(
+                                            v.latTaxista, v.lonTaxista))
+                                      Container(
+                                        margin:
+                                            const EdgeInsets.only(bottom: 16),
+                                        padding: const EdgeInsets.all(14),
+                                        decoration: BoxDecoration(
+                                          gradient: const LinearGradient(
+                                            colors: [
+                                              Color(0xFF0F3B27),
+                                              Color(0xFF0B261A),
                                             ],
+                                            begin: Alignment.topLeft,
+                                            end: Alignment.bottomRight,
                                           ),
-                                          const SizedBox(height: 8),
-                                          Text(
-                                            _lineaEtaPickupCliente(
-                                                v, estadoBase),
-                                            style: const TextStyle(
-                                              color: Colors.white70,
-                                              height: 1.3,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-
-                                  if (_mostrarAvisoTarjetaPreAbordo(
-                                      v, estadoBase, data))
-                                    Padding(
-                                      padding:
-                                          const EdgeInsets.only(bottom: 10),
-                                      child: Container(
-                                        width: double.infinity,
-                                        padding: const EdgeInsets.all(12),
-                                        decoration: BoxDecoration(
-                                          color: const Color(0xFF1A1F2E),
                                           borderRadius:
-                                              BorderRadius.circular(12),
-                                          border: Border.all(
-                                            color: Colors.deepPurpleAccent
-                                                .withValues(alpha: 0.35),
-                                          ),
-                                        ),
-                                        child: Text(
-                                          PagoTarjetaClienteGate.bloqueado
-                                              ? 'Pago con tarjeta (en desarrollo): cuando subas al vehículo y verifiques el código '
-                                                  'con el conductor, verás el botón para pagar desde la app antes de llegar al destino.'
-                                              : 'Pago con tarjeta: cuando subas al vehículo y verifiques el código '
-                                                  'con el conductor, verás el botón para pagar desde la app antes de llegar al destino.',
-                                          style: const TextStyle(
-                                            color: Colors.white70,
-                                            fontSize: 13,
-                                            height: 1.35,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  if (_mostrarAvisoTransferenciaPreAbordo(
-                                      v, estadoBase, data))
-                                    Padding(
-                                      padding:
-                                          const EdgeInsets.only(bottom: 10),
-                                      child: Container(
-                                        width: double.infinity,
-                                        padding: const EdgeInsets.all(12),
-                                        decoration: BoxDecoration(
-                                          color: const Color(0xFF1A1F2E),
-                                          borderRadius:
-                                              BorderRadius.circular(12),
-                                          border: Border.all(
-                                            color: Colors.amberAccent
-                                                .withValues(alpha: 0.35),
-                                          ),
-                                        ),
-                                        child: const Text(
-                                          'Pago por transferencia: cuando subas al vehículo verás '
-                                          'la cuenta del conductor para transferir. Al finalizar el viaje '
-                                          'también recibirás el comprobante oficial con los mismos datos.',
-                                          style: TextStyle(
-                                            color: Colors.white70,
-                                            fontSize: 13,
-                                            height: 1.35,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  if (_mostrarDatosTransferenciaCliente(
-                                      v, estadoBase, data)) ...[
-                                    Padding(
-                                      padding:
-                                          const EdgeInsets.only(bottom: 10),
-                                      child: Container(
-                                        width: double.infinity,
-                                        padding: const EdgeInsets.all(12),
-                                        decoration: BoxDecoration(
-                                          color: const Color(0xFF10231A),
-                                          borderRadius:
-                                              BorderRadius.circular(12),
+                                              BorderRadius.circular(18),
                                           border: Border.all(
                                             color: Colors.greenAccent
-                                                .withValues(alpha: 0.35),
+                                                .withValues(alpha: 0.45),
                                           ),
                                         ),
-                                        child: const Text(
-                                          'Ya estás a bordo o en camino al destino. '
-                                          'Transferí a la cuenta del conductor abajo y conservá el comprobante. '
-                                          'Al cerrar el viaje verás la factura oficial.',
-                                          style: TextStyle(
-                                            color: Colors.white70,
-                                            fontSize: 13,
-                                            height: 1.35,
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            const Row(
+                                              children: [
+                                                Icon(Icons.local_taxi_rounded,
+                                                    color: Colors.greenAccent,
+                                                    size: 22),
+                                                SizedBox(width: 8),
+                                                Expanded(
+                                                  child: Text(
+                                                    'Ahi viene tu taxi',
+                                                    style: TextStyle(
+                                                      color: Colors.white,
+                                                      fontWeight:
+                                                          FontWeight.w800,
+                                                      fontSize: 16,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                            const SizedBox(height: 8),
+                                            Text(
+                                              _lineaEtaPickupCliente(
+                                                  v, estadoBase),
+                                              style: const TextStyle(
+                                                color: Colors.white70,
+                                                height: 1.3,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+
+                                    if (_mostrarAvisoTarjetaPreAbordo(
+                                        v, estadoBase, data))
+                                      Padding(
+                                        padding:
+                                            const EdgeInsets.only(bottom: 10),
+                                        child: Container(
+                                          width: double.infinity,
+                                          padding: const EdgeInsets.all(12),
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFF1A1F2E),
+                                            borderRadius:
+                                                BorderRadius.circular(12),
+                                            border: Border.all(
+                                              color: Colors.deepPurpleAccent
+                                                  .withValues(alpha: 0.35),
+                                            ),
+                                          ),
+                                          child: Text(
+                                            PagoTarjetaClienteGate.bloqueado
+                                                ? 'Pago con tarjeta: cuando esté activo, al subir al vehículo y verificar el código '
+                                                    'con el conductor verás el botón para pagar desde la app antes de llegar al destino.'
+                                                : 'Pago con tarjeta: cuando subas al vehículo y verifiques el código '
+                                                    'con el conductor, verás el botón para pagar desde la app antes de llegar al destino.',
+                                            style: const TextStyle(
+                                              color: Colors.white70,
+                                              fontSize: 13,
+                                              height: 1.35,
+                                            ),
                                           ),
                                         ),
                                       ),
-                                    ),
-                                    _buildDatosBancarios(
-                                      v,
-                                      _uidTaxistaDelViaje(v, data),
-                                      v.precio,
-                                      data,
-                                    ),
-                                    const SizedBox(height: 16),
-                                  ],
+                                    if (_mostrarAvisoTransferenciaPreAbordo(
+                                        v, estadoBase, data))
+                                      Padding(
+                                        padding:
+                                            const EdgeInsets.only(bottom: 10),
+                                        child: Container(
+                                          width: double.infinity,
+                                          padding: const EdgeInsets.all(12),
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFF1A1F2E),
+                                            borderRadius:
+                                                BorderRadius.circular(12),
+                                            border: Border.all(
+                                              color: Colors.amberAccent
+                                                  .withValues(alpha: 0.35),
+                                            ),
+                                          ),
+                                          child: const Text(
+                                            'Pago por transferencia: cuando subas al vehículo verás '
+                                            'la cuenta del conductor para transferir. Al finalizar el viaje '
+                                            'también recibirás el comprobante oficial con los mismos datos.',
+                                            style: TextStyle(
+                                              color: Colors.white70,
+                                              fontSize: 13,
+                                              height: 1.35,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    if (_mostrarDatosTransferenciaCliente(
+                                        v, estadoBase, data)) ...[
+                                      Padding(
+                                        padding:
+                                            const EdgeInsets.only(bottom: 10),
+                                        child: Container(
+                                          width: double.infinity,
+                                          padding: const EdgeInsets.all(12),
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFF10231A),
+                                            borderRadius:
+                                                BorderRadius.circular(12),
+                                            border: Border.all(
+                                              color: Colors.greenAccent
+                                                  .withValues(alpha: 0.35),
+                                            ),
+                                          ),
+                                          child: const Text(
+                                            'Ya estás a bordo o en camino al destino. '
+                                            'Transferí a la cuenta del conductor abajo y conservá el comprobante. '
+                                            'Al cerrar el viaje verás la factura oficial.',
+                                            style: TextStyle(
+                                              color: Colors.white70,
+                                              fontSize: 13,
+                                              height: 1.35,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                      _buildDatosBancarios(
+                                        v,
+                                        _uidTaxistaDelViaje(v, data),
+                                        v.precio,
+                                        data,
+                                      ),
+                                      const SizedBox(height: 16),
+                                    ],
 
-                                  if (v.uidTaxista.isNotEmpty &&
-                                      !panelConductorAsignado) ...[
-                                    _buildDriverCard(v,
-                                        soloDatosConductor: true),
-                                    const SizedBox(height: 16),
-                                    _buildCodigoVerificacionClienteSection(
-                                      codigoVerificacion: codigoVerificacion,
-codigoVerificado: codigoVerificado,
-estadoBase: estadoBase,
-mostrarCodigo: mostrarCodigoCliente,
-esMotor: v.esMotor,
+                                    if (v.uidTaxista.isNotEmpty &&
+                                        !panelConductorAsignado) ...[
+                                      _buildDriverCard(v,
+                                          soloDatosConductor: true),
+                                      const SizedBox(height: 16),
+                                            _buildCodigoVerificacionClienteSection(
+                                          codigoVerificacion: codigoVerificacion,
+                                          codigoVerificado: codigoVerificado,
+                                          estadoBase: estadoBase,
+                                          mostrarCodigo: mostrarCodigoCliente,
+                                          esMotor: v.esMotor,
 viajeIdParaActualizar: v.id,
-),
-                                  ],
-                                  if (panelConductorAsignado) ...[
+                                      ),
+                                    ],
+                                    if (panelConductorAsignado) ...[
                                     if (mostrarBotonTocaPinGrande &&
                                         faseAbordoPin &&
                                         !mostrarCodigoCliente) ...[
@@ -8460,186 +9232,206 @@ viajeIdParaActualizar: v.id,
                                         enEsperaAbordo: false,
                                       ),
                                     ],
-                                  ],
-                                  if (_mostrarPagoTarjetaCliente(
-                                    v,
-                                    estadoBase,
-                                    data,
-                                    codigoVerificado: codigoVerificado,
-                                  )) ...[
-                                    const SizedBox(height: 12),
-                                    RaiPagoTarjetaPanel(
-                                      viajeId: v.id,
-                                      viajeData: data,
-                                      montoRd: v.precio,
-                                      fondoOscuro: true,
-                                      role: 'cliente',
-                                      modoViajeEnCurso: true,
-                                    ),
-                                    const SizedBox(height: 16),
-                                  ] else if (_mostrarTarjetaPagadaCliente(
-                                      v, estadoBase, data)) ...[
-                                    const SizedBox(height: 12),
-                                    Container(
-                                      width: double.infinity,
-                                      padding: const EdgeInsets.all(12),
-                                      decoration: BoxDecoration(
-                                        color: const Color(0xFF10231A),
-                                        borderRadius:
-                                            BorderRadius.circular(12),
-                                        border: Border.all(
-                                          color: Colors.greenAccent
-                                              .withValues(alpha: 0.45),
+                                    ],
+                                    if (_mostrarPagoTarjetaCliente(
+                                      v,
+                                      estadoBase,
+                                      data,
+                                      codigoVerificado: codigoVerificado,
+                                    )) ...[
+                                      const SizedBox(height: 12),
+                                      RaiPagoTarjetaPanel(
+                                        viajeId: v.id,
+                                        viajeData: data,
+                                        montoRd: _montoTotalClienteMostrado(
+                                          v,
+                                          data,
                                         ),
+                                        fondoOscuro: true,
+                                        role: 'cliente',
+                                        modoViajeEnCurso: true,
                                       ),
-                                      child: const Row(
-                                        children: [
-                                          Icon(Icons.check_circle_outline,
-                                              color: Colors.greenAccent),
-                                          SizedBox(width: 10),
-                                          Expanded(
-                                            child: Text(
-                                              'Pago con tarjeta confirmado. '
-                                              'Al finalizar el viaje verás tu recibo.',
-                                              style: TextStyle(
-                                                color: Colors.white70,
-                                                fontSize: 13,
-                                                height: 1.35,
-                                              ),
-                                            ),
+                                      const SizedBox(height: 16),
+                                    ] else if (_mostrarTarjetaPagadaCliente(
+                                        v, estadoBase, data)) ...[
+                                      const SizedBox(height: 12),
+                                      Container(
+                                        width: double.infinity,
+                                        padding: const EdgeInsets.all(12),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFF10231A),
+                                          borderRadius:
+                                              BorderRadius.circular(12),
+                                          border: Border.all(
+                                            color: Colors.greenAccent
+                                                .withValues(alpha: 0.45),
                                           ),
-                                        ],
-                                      ),
-                                    ),
-                                    const SizedBox(height: 16),
-                                  ] else if (_mostrarPagoEfectivoCliente(
-                                    v,
-                                    estadoBase,
-                                    data,
-                                    codigoVerificado: codigoVerificado,
-                                  )) ...[
-                                    const SizedBox(height: 12),
-                                    EfectivoPagoClienteBanner(
-                                      montoRd: v.precio,
-                                      desdeTarjeta: true,
-                                    ),
-                                    const SizedBox(height: 16),
-                                  ],
-
-                                  // Tarjeta de información del viaje (omitida si panel compacto ya resume origen/destino)
-                                  if (!panelConductorAsignado)
-                                    _buildTripInfoCard(v, estadoEfectivo),
-
-                                  if (_simCasa) ...[
-                                    const SizedBox(height: 12),
-                                    Container(
-                                      width: double.infinity,
-                                      padding: const EdgeInsets.all(12),
-                                      decoration: BoxDecoration(
-                                        color: const Color(0xFF3E2723),
-                                        borderRadius:
-                                            BorderRadius.circular(12),
-                                        border: Border.all(
-                                          color: Colors.deepOrangeAccent
-                                              .withValues(alpha: 0.6),
                                         ),
-                                      ),
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          const Text(
-                                            '[SIM CASA] Prueba sin moverte',
-                                            style: TextStyle(
-                                              color: Colors.deepOrangeAccent,
-                                              fontWeight: FontWeight.w800,
-                                              fontSize: 13,
-                                            ),
-                                          ),
-                                          const SizedBox(height: 6),
-                                          Text(
-                                            'Activo: kDebugMode o '
-                                            '--dart-define=FLYGO_SIM_CASA=true',
-                                            style: TextStyle(
-                                              color: Colors.white
-                                                  .withValues(alpha: 0.75),
-                                              fontSize: 11,
-                                              height: 1.3,
-                                            ),
-                                          ),
-                                          const SizedBox(height: 10),
-                                          TextButton.icon(
-                                            onPressed: () {
-                                              setState(() {
-                                                _debugConductorCercaPickup =
-                                                    !_debugConductorCercaPickup;
-                                              });
-                                              if (!mounted) return;
-                                              ScaffoldMessenger.of(context)
-                                                  .showSnackBar(
-                                                SnackBar(
-                                                  content: Text(
-                                                    _debugConductorCercaPickup
-                                                        ? 'Simulación: conductor “cerca” del pickup.'
-                                                        : 'Simulación pickup desactivada.',
-                                                  ),
-                                                  duration: const Duration(
-                                                    seconds: 2,
-                                                  ),
+                                        child: const Row(
+                                          children: [
+                                            Icon(Icons.check_circle_outline,
+                                                color: Colors.greenAccent),
+                                            SizedBox(width: 10),
+                                            Expanded(
+                                              child: Text(
+                                                'Pago con tarjeta confirmado. '
+                                                'Al finalizar el viaje verás tu recibo.',
+                                                style: TextStyle(
+                                                  color: Colors.white70,
+                                                  fontSize: 13,
+                                                  height: 1.35,
                                                 ),
-                                              );
-                                            },
-                                            icon: Icon(
-                                              _debugConductorCercaPickup
-                                                  ? Icons.gps_off
-                                                  : Icons.near_me,
-                                              color: Colors.deepOrangeAccent,
-                                            ),
-                                            label: Text(
-                                              _debugConductorCercaPickup
-                                                  ? 'Quitar “conductor cerca”'
-                                                  : 'Simular conductor cerca del pickup',
-                                              style: const TextStyle(
-                                                color:
-                                                    Colors.deepOrangeAccent,
-                                                fontWeight: FontWeight.w600,
                                               ),
                                             ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ],
-
-                                  ],
-
-                                  if (_paradasIntermediasResueltas(v)
-                                          .isNotEmpty &&
-                                      !_clienteNavegacionMultiparadaActiva(
-                                          v, estadoBase)) ...[
-                                    const SizedBox(height: 16),
-                                    _buildParadasWidget(v),
-                                  ],
-                                  _bannerIdaYVuelta(v),
                                           ],
                                         ),
                                       ),
-                                    ),
+                                      const SizedBox(height: 16),
+                                    ] else if (_mostrarPagoEfectivoCliente(
+                                      v,
+                                      estadoBase,
+                                      data,
+                                      codigoVerificado: codigoVerificado,
+                                    )) ...[
+                                      const SizedBox(height: 12),
+                                      EfectivoPagoClienteBanner(
+                                        montoRd: v.precio,
+                                        desdeTarjeta: true,
+                                      ),
+                                      const SizedBox(height: 16),
+                                    ],
+
+                                    // En pickup flotante el conductor está en el mapa;
+                                    // acá solo detalles del viaje y pago.
+                                    if (faseUi.incluirTripInfoEnSheet)
+                                      _buildTripInfoCard(
+                                        v,
+                                        estadoEfectivo,
+                                        data: data,
+                                      ),
+
+                                    if (_simCasa) ...[
+                                      const SizedBox(height: 12),
+                                      Container(
+                                        width: double.infinity,
+                                        padding: const EdgeInsets.all(12),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFF3E2723),
+                                          borderRadius:
+                                              BorderRadius.circular(12),
+                                          border: Border.all(
+                                            color: Colors.deepOrangeAccent
+                                                .withValues(alpha: 0.6),
+                                          ),
+                                        ),
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            const Text(
+                                              '[SIM CASA] Prueba sin moverte',
+                                              style: TextStyle(
+                                                color: Colors.deepOrangeAccent,
+                                                fontWeight: FontWeight.w800,
+                                                fontSize: 13,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 6),
+                                            Text(
+                                              'Activo: kDebugMode o '
+                                              '--dart-define=FLYGO_SIM_CASA=true',
+                                              style: TextStyle(
+                                                color: Colors.white
+                                                    .withValues(alpha: 0.75),
+                                                fontSize: 11,
+                                                height: 1.3,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 10),
+                                            TextButton.icon(
+                                              onPressed: () {
+                                                setState(() {
+                                                  _debugConductorCercaPickup =
+                                                      !_debugConductorCercaPickup;
+                                                });
+                                                if (!mounted) return;
+                                                ScaffoldMessenger.of(context)
+                                                    .showSnackBar(
+                                                  SnackBar(
+                                                    content: Text(
+                                                      _debugConductorCercaPickup
+                                                          ? 'Simulación: conductor “cerca” del pickup.'
+                                                          : 'Simulación pickup desactivada.',
+                                                    ),
+                                                    duration: const Duration(
+                                                      seconds: 2,
+                                                    ),
+                                                  ),
+                                                );
+                                              },
+                                              icon: Icon(
+                                                _debugConductorCercaPickup
+                                                    ? Icons.gps_off
+                                                    : Icons.near_me,
+                                                color: Colors.deepOrangeAccent,
+                                              ),
+                                              label: Text(
+                                                _debugConductorCercaPickup
+                                                    ? 'Quitar “conductor cerca”'
+                                                    : 'Simular conductor cerca del pickup',
+                                                style: const TextStyle(
+                                                  color:
+                                                      Colors.deepOrangeAccent,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+
+                                    ],
+
+                                    if (_paradasIntermediasResueltas(v)
+                                            .isNotEmpty &&
+                                        !_clienteNavegacionMultiparadaActiva(
+                                            v, estadoBase)) ...[
+                                      const SizedBox(height: 16),
+                                      _buildParadasWidget(v),
+                                    ],
+                                    _bannerIdaYVuelta(v),
+                                    if (faseUi.accionesViajeAlFinalSheet &&
+                                        !faseAbordoPin) ...<Widget>[
+                                      const SizedBox(height: 8),
+                                      _viajeSheetDivider('Acciones'),
+                                      _buildClienteZonaAccionesSticky(
+                                        v,
+                                        estadoEfectivo,
+                                        cancelarHabilitado,
+                                        compacto: true,
+                                        reforzarComunicacionEnSticky:
+                                            faseUi.reforzarComunicacionEnStickySheet,
+                                        ocultarVolverARai:
+                                            faseUi.ocultarVolverARaiEnSticky,
+                                      ),
+                                    ],
                                   ],
                                 ),
                               ),
                             ),
-                            );
-                          },
-                        ),
-                      ],
-                    );
-                  },
-                );
-              },
-            ),
-    ),
-);
+                                ),
+                              );
+                            },
+                          ),
+                        ],
+                      );
+                    },
+                  );
+                },
+              ),
+      ),
+    );
   }
 }
 
@@ -8721,4 +9513,4 @@ class _ClienteCargaViajeGateState extends State<_ClienteCargaViajeGate> {
       ),
     );
   }
-} 
+}

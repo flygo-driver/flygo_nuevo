@@ -3,11 +3,14 @@ import 'package:flutter/material.dart';
 class EmptyTripsWidget extends StatelessWidget {
   final bool esTabAhora;
   final String? poolModoConductor;
+  /// Texto opcional (ej. filtro por tipo de vehículo del conductor).
+  final String? poolNotaExtra;
 
   const EmptyTripsWidget({
     super.key,
     required this.esTabAhora,
     this.poolModoConductor,
+    this.poolNotaExtra,
   });
 
   @override
@@ -81,6 +84,19 @@ class EmptyTripsWidget extends StatelessWidget {
                     height: 1.35,
                   ),
                 ),
+                if (poolNotaExtra != null && poolNotaExtra!.trim().isNotEmpty) ...[
+                  SizedBox(height: gapS),
+                  Text(
+                    poolNotaExtra!.trim(),
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: textSecondary,
+                      fontSize: compact ? 12 : 13,
+                      height: 1.35,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
                 if (!compact) ...[
                   SizedBox(height: gapL),
                   Container(

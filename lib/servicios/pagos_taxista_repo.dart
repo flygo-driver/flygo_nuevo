@@ -411,7 +411,6 @@ class PagosTaxistaRepo {
     // Turismo: aceptar → viaje → descontar prepago; el faltante va a comisionPendiente.
     final String tipoSrv =
         (viajeData['tipoServicio'] ?? '').toString().trim().toLowerCase();
-    if (tipoSrv == 'turismo') return null;
     if (!viajeAplicaComisionPrepago(viajeData)) return null;
     final double pend = comisionPendienteDesdeBilletera(billeData);
     final exigeComision15 = viajeEsNegocioAliadoReferido(viajeData);

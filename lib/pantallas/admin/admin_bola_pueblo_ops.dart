@@ -7,6 +7,7 @@ import '../../widgets/admin_app_bar.dart';
 import 'package:flygo_nuevo/widgets/admin_guia_uso.dart';
 import '../../widgets/admin_drawer.dart';
 import 'admin_ui_theme.dart';
+import 'admin_viaje_operativo_resumen.dart';
 
 class AdminBolaPuebloOps extends StatefulWidget {
   const AdminBolaPuebloOps({super.key});
@@ -150,6 +151,37 @@ class _BolaTile extends StatelessWidget {
 
   const _BolaTile({required this.id, required this.data});
 
+  Future<void> _abrirViajeEspejo(BuildContext context) async {
+    String viajeId = (data['viajeEspejoId'] ?? '').toString().trim();
+    if (viajeId.isEmpty) {
+      final q = await FirebaseFirestore.instance
+          .collection('viajes')
+          .where('bolaPuebloId', isEqualTo: id)
+          .limit(1)
+          .get();
+      if (q.docs.isNotEmpty) {
+        viajeId = q.docs.first.id;
+      }
+    }
+    if (!context.mounted) return;
+    if (viajeId.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Esta publicación aún no tiene viaje espejo enlazado.'),
+        ),
+      );
+      return;
+    }
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => AdminViajeOperativoResumenPage(
+          viajeId: viajeId,
+          bolaPuebloId: id,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final estado = (data['estado'] ?? '').toString();
@@ -157,6 +189,8 @@ class _BolaTile extends StatelessWidget {
     final destino = (data['destino'] ?? '—').toString();
     final monto = (data['montoAcordadoRd'] ?? data['montoSugeridoRd'] ?? 0) as num;
     final tipo = (data['tipo'] ?? '').toString();
+    final viajeEspejo = (data['viajeEspejoId'] ?? '').toString().trim();
+    final errorEspejo = data['errorSyncViajeEspejo'] == true;
 
     return Container(
       padding: const EdgeInsets.all(14),
@@ -201,6 +235,33 @@ class _BolaTile extends StatelessWidget {
           Text(
             'ID ${id.length > 8 ? id.substring(0, 8) : id}',
             style: TextStyle(color: AdminUi.muted(context), fontSize: 11),
+          ),
+          if (viajeEspejo.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              'Espejo ${viajeEspejo.length > 8 ? viajeEspejo.substring(0, 8) : viajeEspejo}',
+              style: TextStyle(color: AdminUi.muted(context), fontSize: 11),
+            ),
+          ],
+          if (errorEspejo) ...[
+            const SizedBox(height: 4),
+            Text(
+              '⚠ Error sync viaje espejo',
+              style: TextStyle(
+                color: Colors.orange.shade700,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+          const SizedBox(height: 10),
+          Align(
+            alignment: Alignment.centerRight,
+            child: OutlinedButton.icon(
+              onPressed: () => _abrirViajeEspejo(context),
+              icon: const Icon(Icons.local_taxi_outlined, size: 18),
+              label: const Text('Ver viaje espejo'),
+            ),
           ),
         ],
       ),

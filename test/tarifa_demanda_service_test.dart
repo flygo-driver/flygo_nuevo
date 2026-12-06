@@ -18,6 +18,24 @@ void main() {
     modoRecargo: 'demanda_unificada',
   );
 
+  test('valle claro sin recargos mantiene precio base', () {
+    final res = TarifaDemandaService.aplicar(
+      precioRd: 265,
+      distanciaKm: 9,
+      claveVehiculo: 'Carro',
+      recargoBase: recargoBase,
+      momentoRd: DateTime.utc(2026, 9, 17, 18, 0),
+      latOrigen: 18.486,
+      lonOrigen: -69.905,
+      latDestino: 18.505,
+      lonDestino: -70.025,
+      urbanoTiempo: true,
+    );
+    expect(res.precioRd, lessThan(320));
+    expect(res.precioRd, greaterThan(240));
+    expect(res.contexto.factorHora, 1.0);
+  });
+
   test('aeropuerto dia normal sube hacia referencia mercado', () {
     final res = TarifaDemandaService.aplicar(
       precioRd: 667,
@@ -28,8 +46,8 @@ void main() {
       latDestino: 18.4297,
       lonDestino: -69.6689,
     );
-    expect(res.precioRd, greaterThan(1040));
-    expect(res.precioRd, lessThan(1200));
+    expect(res.precioRd, greaterThan(960));
+    expect(res.precioRd, lessThan(1020));
   });
 
   test('lluvia y tapon suben mas que dia claro', () {
@@ -87,7 +105,7 @@ void main() {
       baseVehiculo: 120,
       porKmVehiculo: 35,
     );
-    expect(res.precioRd, greaterThan(1850));
-    expect(res.precioRd, lessThan(2200));
+    expect(res.precioRd, greaterThan(1680));
+    expect(res.precioRd, lessThan(1800));
   });
 }

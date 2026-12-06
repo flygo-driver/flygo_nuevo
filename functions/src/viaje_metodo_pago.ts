@@ -1,7 +1,12 @@
 /**
  * Cliente: elige o cambia método de pago durante el viaje (no al programar).
  */
-import { FieldValue, getFirestore } from "firebase-admin/firestore";
+import {
+  FieldValue,
+  getFirestore,
+  type DocumentReference,
+  type DocumentSnapshot,
+} from "firebase-admin/firestore";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 import { logger } from "firebase-functions";
 
@@ -58,6 +63,55 @@ export function normalizeEstadoViajeDoc(raw: unknown): string {
  * ofrece el cambio y el servidor lo rechaza, el cliente ve que su elección
  * "vuelve atrás" sola. Quien llama ya exigió conductor asignado.
  */
+/** Viaje ya cerrado en servidor (flag, estado o marca de finalización). */
+export function viajeCerradoParaCobro(d: AnyMap): boolean {
+  const estadoNorm = normalizeEstadoViajeDoc(d.estado);
+  return (
+    d.completado === true ||
+    estadoNorm === "completado" ||
+    d.finalizadoEn != null ||
+    d.completadoEn != null
+  );
+}
+
+function paymentStatusNorm(d: AnyMap): string {
+  const paymentObj = (d.payment ?? {}) as AnyMap;
+  return String(paymentObj.status ?? "").trim().toLowerCase();
+}
+
+/**
+ * Comprobante post-cierre: cobro aún abierto (tarjeta sin captura o transfer sin validar).
+ */
+export function cobroPermiteCambioMetodoPostCierre(d: AnyMap): boolean {
+  if (!viajeCerradoParaCobro(d)) return false;
+  if (String(d.tipoServicio ?? "").trim().toLowerCase() === "corporativo") {
+    return false;
+  }
+  const ep = String(d.estadoPago ?? "").trim().toLowerCase();
+  if (metodoEsTarjeta(d.metodoPago)) {
+    if (viajeTarjetaSinCobrar(d)) return true;
+    if (d.cobroClientePendiente === true) return true;
+    const ps = paymentStatusNorm(d);
+    if (ps === "failed" || ps === "declined" || ps === "superseded") {
+      return true;
+    }
+    if (ep !== "verificado") return true;
+    return false;
+  }
+  const met = metodoPagoNormalizadoDesde(d);
+  if (met === "transferencia") {
+    if (d.transferenciaConfirmada === true) return false;
+    return ep !== "verificado";
+  }
+  if (met === "efectivo") {
+    if (ep === "pagado" || ep === "verificado" || d.pagoEfectivoConfirmadoPorTaxista === true) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
 export function estadoPermiteCambioMetodoPago(
   estadoNorm: string,
   completado: boolean,
@@ -129,10 +183,13 @@ export const actualizarMetodoPagoViaje = onCall(async (request) => {
 
   const completado = d.completado === true;
   const estadoNorm = normalizeEstadoViajeDoc(d.estado);
-  if (!estadoPermiteCambioMetodoPago(estadoNorm, completado, d.aceptado === true)) {
+  if (
+    !estadoPermiteCambioMetodoPago(estadoNorm, completado, d.aceptado === true) &&
+    !cobroPermiteCambioMetodoPostCierre(d)
+  ) {
     throw new HttpsError(
       "failed-precondition",
-      "Solo podés elegir el pago con el viaje activo.",
+      "El cobro ya está cerrado o el viaje no permite cambiar el método de pago.",
     );
   }
 
@@ -154,52 +211,70 @@ export const actualizarMetodoPagoViaje = onCall(async (request) => {
 
   const now = FieldValue.serverTimestamp();
 
-  await db.runTransaction(async (tx) => {
-    const vSnap = await tx.get(viajeRef);
-    if (!vSnap.exists) {
-      throw new HttpsError("not-found", "Viaje no encontrado.");
-    }
-    const v = (vSnap.data() ?? {}) as AnyMap;
-
-    const uidCliTx = String(v.uidCliente ?? v.clienteId ?? "").trim();
-    if (uidCliTx !== uid) {
-      throw new HttpsError("permission-denied", "No autorizado para este viaje.");
-    }
-    if (metodoEsTarjeta(v.metodoPago) && !viajeTarjetaSinCobrar(v)) {
-      throw new HttpsError("failed-precondition", "La tarjeta ya fue cobrada.");
-    }
-
-    const patch: AnyMap = {
-      metodoPago: metodoViaje,
-      metodoPagoNormalizado: metodoRaw,
-      metodoPagoUpdatedBy: uid,
-      metodoPagoUpdatedAt: now,
-      estadoPago: "pendiente",
-      updatedAt: now,
-      actualizadoEn: now,
-    };
-
-    if (metodoRaw !== "transferencia") {
-      patch.transferenciaConfirmada = false;
-    }
-
-    if (
-      metodoEsTarjeta(v.metodoPago) &&
-      metodoRaw !== "tarjeta" &&
-      viajeTarjetaSinCobrar(v)
-    ) {
-      patch.metodoPagoAnterior = "tarjeta";
-      if (metodoRaw === "efectivo") {
-        patch.tarjetaCambioEfectivoEn = now;
+  try {
+    await db.runTransaction(async (tx) => {
+      const vSnap = await tx.get(viajeRef);
+      if (!vSnap.exists) {
+        throw new Error("TX_NOT_FOUND");
       }
-      patch["payment.supersededByEfectivo"] = metodoRaw === "efectivo";
-      patch["payment.supersededAt"] = now;
-      patch["payment.updatedAt"] = now;
+      const v = (vSnap.data() ?? {}) as AnyMap;
+
+      const uidCliTx = String(v.uidCliente ?? v.clienteId ?? "").trim();
+      if (uidCliTx !== uid) {
+        throw new Error("TX_PERMISSION");
+      }
+      if (metodoEsTarjeta(v.metodoPago) && !viajeTarjetaSinCobrar(v)) {
+        throw new Error("TX_TARJETA_COBRADA");
+      }
+
+      const saleDeTarjetaSinCobrar =
+        metodoEsTarjeta(v.metodoPago) &&
+        metodoRaw !== "tarjeta" &&
+        viajeTarjetaSinCobrar(v);
 
       const pagoAzulId = String(v.pagoAzulId ?? `azul_${viajeId}`).trim();
       const pagoRef = db.collection("pagos_azul").doc(pagoAzulId);
-      const pSnap = await tx.get(pagoRef);
-      if (pSnap.exists) {
+      const pSnap = saleDeTarjetaSinCobrar ? await tx.get(pagoRef) : null;
+
+      let uSnap: DocumentSnapshot | null = null;
+      let userRef: DocumentReference | null = null;
+      if (saleDeTarjetaSinCobrar && uidCliTx && v.cobroClientePendiente === true) {
+        userRef = db.collection("usuarios").doc(uidCliTx);
+        uSnap = await tx.get(userRef);
+      }
+
+      const patch: AnyMap = {
+        metodoPago: metodoViaje,
+        metodoPagoNormalizado: metodoRaw,
+        metodoPagoUpdatedBy: uid,
+        metodoPagoUpdatedAt: now,
+        estadoPago: "pendiente",
+        updatedAt: now,
+        actualizadoEn: now,
+      };
+
+      if (metodoRaw !== "transferencia") {
+        patch.transferenciaConfirmada = false;
+      }
+
+      if (saleDeTarjetaSinCobrar) {
+        patch.metodoPagoAnterior = "tarjeta";
+        if (metodoRaw === "efectivo") {
+          patch.tarjetaCambioEfectivoEn = now;
+          patch["payment.provider"] = "cash";
+          patch["payment.status"] = "superseded";
+        } else if (metodoRaw === "transferencia") {
+          patch["payment.provider"] = "transfer";
+          patch["payment.status"] = "pending_transfer_proof";
+        }
+        patch["payment.supersededByEfectivo"] = metodoRaw === "efectivo";
+        patch["payment.supersededAt"] = now;
+        patch["payment.updatedAt"] = now;
+        patch.cobroClientePendiente = false;
+        patch.cobroClienteEstado = "regularizado";
+      }
+
+      if (pSnap?.exists) {
         tx.update(pagoRef, {
           estado: "failed",
           supersededByEfectivo: metodoRaw === "efectivo",
@@ -211,24 +286,66 @@ export const actualizarMetodoPagoViaje = onCall(async (request) => {
           updatedAt: now,
         });
       }
-    }
 
-    tx.update(viajeRef, patch);
+      tx.update(viajeRef, patch);
 
-    const bolaId = bolaIdDesdeViajeDoc(v);
-    if (bolaId) {
-      tx.set(
-        db.collection("bolas_pueblo").doc(bolaId),
-        {
-          metodoPago: metodoRaw,
-          metodoPagoUpdatedBy: uid,
-          metodoPagoUpdatedAt: now,
-          updatedAt: now,
-        },
-        { merge: true },
-      );
+      if (userRef && uSnap) {
+        const u = (uSnap.data() ?? {}) as AnyMap;
+        const montoDeuda =
+          typeof v.cobroClienteMontoRd === "number" &&
+          Number.isFinite(v.cobroClienteMontoRd)
+            ? Number(v.cobroClienteMontoRd)
+            : 0;
+        const deudaActual =
+          typeof u.deudaViajesClienteRd === "number" &&
+          Number.isFinite(u.deudaViajesClienteRd)
+            ? Number(u.deudaViajesClienteRd)
+            : 0;
+        const nuevaDeuda =
+          montoDeuda > 0 ? Math.max(0, deudaActual - montoDeuda) : 0;
+        tx.set(
+          userRef,
+          {
+            tieneCobroViajePendiente: false,
+            deudaViajesClienteRd: nuevaDeuda,
+            updatedAt: now,
+          },
+          { merge: true },
+        );
+      }
+
+      const bolaId = bolaIdDesdeViajeDoc(v);
+      if (bolaId) {
+        tx.set(
+          db.collection("bolas_pueblo").doc(bolaId),
+          {
+            metodoPago: metodoRaw,
+            metodoPagoUpdatedBy: uid,
+            metodoPagoUpdatedAt: now,
+            updatedAt: now,
+          },
+          { merge: true },
+        );
+      }
+    });
+  } catch (e) {
+    if (e instanceof HttpsError) throw e;
+    const msg = e instanceof Error ? e.message : String(e);
+    logger.error("[actualizarMetodoPagoViaje] error", { viajeId, metodoRaw, msg, e });
+    if (msg === "TX_NOT_FOUND") {
+      throw new HttpsError("not-found", "Viaje no encontrado.");
     }
-  });
+    if (msg === "TX_PERMISSION") {
+      throw new HttpsError("permission-denied", "No autorizado para este viaje.");
+    }
+    if (msg === "TX_TARJETA_COBRADA") {
+      throw new HttpsError("failed-precondition", "La tarjeta ya fue cobrada.");
+    }
+    throw new HttpsError(
+      "internal",
+      "No se pudo cambiar el método de pago. Probá de nuevo en unos segundos.",
+    );
+  }
 
   logger.info("[actualizarMetodoPagoViaje] ok", { viajeId, metodoRaw, uid });
   return { ok: true, viajeId, metodoPago: metodoViaje };

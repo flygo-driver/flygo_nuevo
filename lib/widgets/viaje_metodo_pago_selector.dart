@@ -1,8 +1,15 @@
+import 'dart:async';
+
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
 
+import 'package:flygo_nuevo/servicios/calculadora_costos_service.dart';
+import 'package:flygo_nuevo/servicios/cliente_deuda_tarjeta_regularizar.dart';
 import 'package:flygo_nuevo/servicios/cliente_metodo_pago_viaje_ui.dart';
 import 'package:flygo_nuevo/servicios/viajes_repo.dart';
+import 'package:flygo_nuevo/utils/formatos_moneda.dart';
 import 'package:flygo_nuevo/utils/metodo_pago_viaje.dart';
+import 'package:flygo_nuevo/utils/precio_viaje_doc.dart';
 import 'package:flygo_nuevo/utils/pago_tarjeta_cliente_gate.dart';
 
 /// Etiqueta corta para tiles estrechos o texto grande (Apariencia).
@@ -28,10 +35,25 @@ String _etiquetaMetodoPagoTile(
 
 /// Mensaje legible: las callables llegan como `[plugin/codigo] motivo`.
 String _motivo(Object e) {
+  if (e is FirebaseFunctionsException) {
+    final String msg = (e.message ?? '').trim();
+    if (msg.isNotEmpty && msg.toUpperCase() != 'INTERNAL') {
+      return msg;
+    }
+    return switch (e.code) {
+      'failed-precondition' =>
+        'El cobro ya está cerrado o no permite cambiar el método.',
+      'unauthenticated' => 'Debés iniciar sesión.',
+      'permission-denied' => 'No tenés permiso para este viaje.',
+      _ => 'Error del servidor. Probá de nuevo en unos segundos.',
+    };
+  }
   final String s = e.toString().trim();
   final int cierre = s.indexOf('] ');
   if (cierre > 0 && cierre + 2 < s.length) {
-    return s.substring(cierre + 2).trim();
+    final String tail = s.substring(cierre + 2).trim();
+    if (tail.toUpperCase() != 'INTERNAL') return tail;
+    return 'Error del servidor. Probá de nuevo en unos segundos.';
   }
   return s;
 }
@@ -42,14 +64,19 @@ class ViajeMetodoPagoSelector extends StatefulWidget {
     super.key,
     required this.viajeId,
     required this.metodoPagoActual,
+    this.tarifaBaseRd,
     this.fondoOscuro = false,
     this.onMetodoSeleccionado,
+    this.viajeData,
   });
 
   final String viajeId;
   final String metodoPagoActual;
+  final double? tarifaBaseRd;
   final bool fondoOscuro;
   final ValueChanged<String>? onMetodoSeleccionado;
+  /// En factura post-viaje: datos del doc para rutas seguras tarjeta → efectivo.
+  final Map<String, dynamic>? viajeData;
 
   @override
   State<ViajeMetodoPagoSelector> createState() =>
@@ -58,6 +85,7 @@ class ViajeMetodoPagoSelector extends StatefulWidget {
 
 class _ViajeMetodoPagoSelectorState extends State<ViajeMetodoPagoSelector> {
   String? _actualizando;
+  static const Duration _kSyncTimeout = Duration(seconds: 14);
 
   String get _metodoMostrado => MetodoPagoViaje.asientoCategoria(
         ClienteMetodoPagoViajeUi.resolver(
@@ -81,10 +109,20 @@ class _ViajeMetodoPagoSelectorState extends State<ViajeMetodoPagoSelector> {
     setState(() => _actualizando = metodo);
     widget.onMetodoSeleccionado?.call(metodo);
     try {
-      await ViajesRepo.actualizarMetodoPagoViaje(
-        viajeId: widget.viajeId,
-        metodoPago: metodo,
-      );
+      final Map<String, dynamic>? vd = widget.viajeData;
+      final bool tarjetaAEfectivo =
+          metodo == 'efectivo' && MetodoPagoViaje.esTarjeta(actual);
+      final bool enFactura = vd != null && viajeDocCompletado(vd);
+      if (tarjetaAEfectivo && enFactura) {
+        await ClienteDeudaTarjetaRegularizar.cambiarPendienteAEfectivo(
+          viajeId: widget.viajeId,
+        ).timeout(_kSyncTimeout);
+      } else {
+        await ViajesRepo.actualizarMetodoPagoViaje(
+          viajeId: widget.viajeId,
+          metodoPago: metodo,
+        ).timeout(_kSyncTimeout);
+      }
       if (!mounted) return;
       final String etiqueta = switch (metodo) {
         'efectivo' => 'Efectivo',
@@ -95,17 +133,35 @@ class _ViajeMetodoPagoSelectorState extends State<ViajeMetodoPagoSelector> {
         SnackBar(
           content: Text(
             tarjetaSinCobro
-                ? 'Tarjeta seleccionada (AZUL en desarrollo). Podés cambiar '
-                    'a efectivo o transferencia cuando quieras.'
+                ? 'Tarjeta seleccionada. Podés cambiar a efectivo o transferencia '
+                    'cuando quieras.'
                 : 'Pago actualizado: $etiqueta',
           ),
           duration: const Duration(seconds: 2),
           behavior: SnackBarBehavior.floating,
         ),
       );
-    } catch (e) {
-      ClienteMetodoPagoViajeUi.limpiar(widget.viajeId);
+    } on TimeoutException {
       if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Pago actualizado en la app. Si tarda en guardarse, '
+            'revisá tu conexión.',
+          ),
+          duration: Duration(seconds: 3),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      unawaited(
+        ViajesRepo.actualizarMetodoPagoViaje(
+          viajeId: widget.viajeId,
+          metodoPago: metodo,
+        ).catchError((_) {}),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ClienteMetodoPagoViajeUi.limpiar(widget.viajeId);
       setState(() {});
       widget.onMetodoSeleccionado?.call(
         MetodoPagoViaje.asientoCategoria(widget.metodoPagoActual),
@@ -114,7 +170,21 @@ class _ViajeMetodoPagoSelectorState extends State<ViajeMetodoPagoSelector> {
         SnackBar(content: Text('No se pudo cambiar el pago: ${_motivo(e)}')),
       );
     } finally {
-      if (mounted) setState(() => _actualizando = null);
+      if (mounted) {
+        setState(() => _actualizando = null);
+      }
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant ViajeMetodoPagoSelector oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_actualizando == null) return;
+    final String remoto = MetodoPagoViaje.asientoCategoria(
+      widget.metodoPagoActual,
+    );
+    if (remoto == _actualizando) {
+      setState(() => _actualizando = null);
     }
   }
 
@@ -200,16 +270,19 @@ class _ViajeMetodoPagoSelectorState extends State<ViajeMetodoPagoSelector> {
       child: ClipRRect(
         borderRadius: BorderRadius.circular(18),
         child: Stack(
+          clipBehavior: Clip.hardEdge,
           children: <Widget>[
             Positioned(
               right: -24,
               top: -24,
-              child: Container(
-                width: 96,
-                height: 96,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: const Color(0xFF69F0AE).withValues(alpha: 0.06),
+              child: IgnorePointer(
+                child: Container(
+                  width: 88,
+                  height: 88,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: const Color(0xFF69F0AE).withValues(alpha: 0.05),
+                  ),
                 ),
               ),
             ),
@@ -297,6 +370,28 @@ class _ViajeMetodoPagoSelectorState extends State<ViajeMetodoPagoSelector> {
                       );
                     },
                   ),
+                  if (widget.tarifaBaseRd != null &&
+                      widget.tarifaBaseRd! > 0) ...<Widget>[
+                    const SizedBox(height: 12),
+                    Text(
+                      'Total a pagar: ${FormatosMoneda.rd(CalculadoraCostosService.totalPasajero(widget.tarifaBaseRd!, metodo))}',
+                      style: TextStyle(
+                        color: fg,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 14,
+                      ),
+                    ),
+                    if (CalculadoraCostosService.aplicaFeeTarjeta(metodo))
+                      Text(
+                        'Tarifa ${FormatosMoneda.rd(widget.tarifaBaseRd!)} + cargo '
+                        '${FormatosMoneda.rd(CalculadoraCostosService.serviceFeeTarjeta(widget.tarifaBaseRd!))}',
+                        style: TextStyle(
+                          color: fgMuted,
+                          fontSize: 11,
+                          height: 1.3,
+                        ),
+                      ),
+                  ],
                   const SizedBox(height: 10),
                   Text(
                     'Podés cambiar hasta que termine el viaje.',
@@ -386,12 +481,10 @@ class _MetodoPagoTile extends StatelessWidget {
       button: true,
       selected: selected,
       label: opcion.label,
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: busy ? null : onTap,
-          borderRadius: BorderRadius.circular(14),
-          child: AnimatedContainer(
+      child: GestureDetector(
+        onTap: busy ? null : onTap,
+        behavior: HitTestBehavior.opaque,
+        child: AnimatedContainer(
             duration: const Duration(milliseconds: 220),
             curve: Curves.easeOutCubic,
             padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 12),
@@ -537,7 +630,6 @@ class _MetodoPagoTile extends StatelessWidget {
           ),
         ),
       ),
-    ),
     );
   }
 }

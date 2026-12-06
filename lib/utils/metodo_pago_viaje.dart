@@ -3,6 +3,8 @@
 // Una sola definición de “efectivo vs transferencia vs otro”, alineada con
 // [ViajesRepo.completarViajePorTaxista] (pool, motor, turismo, normal).
 
+import 'package:flygo_nuevo/utils/precio_viaje_doc.dart';
+
 /// Clasificación del texto `metodoPago` guardado en `viajes`.
 class MetodoPagoViaje {
   MetodoPagoViaje._();
@@ -77,6 +79,53 @@ class MetodoPagoViaje {
     return err;
   }
 
+  /// El conductor confirmó que recibió el efectivo (finalizar normal o botón «Ya cobré»).
+  static bool efectivoCobroConfirmadoPorConductor(Map<String, dynamic> data) {
+    if (data['pagoEfectivoConfirmadoPorTaxista'] == true) return true;
+    final String ep =
+        (data['estadoPago'] ?? '').toString().trim().toLowerCase();
+    if (ep != 'pagado' && ep != 'verificado') return false;
+    if (esEfectivo(data['metodoPago']?.toString()) ||
+        cambioDesdeTarjetaAEfectivo(data)) {
+      return true;
+    }
+    return false;
+  }
+
+  /// Transferencia validada (taxista, admin o conciliación bancaria).
+  static bool incidenciaPagoRegistrada(Map<String, dynamic> data) {
+    return data['incidenciaPago'] == true || impagoRegistrado(data);
+  }
+
+  /// Post-finalizar: efectivo o transferencia sin cerrar cobro (salvo incidencia).
+  static bool taxistaDebeResolverCobroEnFactura(Map<String, dynamic> data) {
+    if (!viajeDocCompletado(data)) return false;
+    if (incidenciaPagoRegistrada(data)) return false;
+    final String metodo = data['metodoPago']?.toString() ?? '';
+    if (esEfectivo(metodo)) {
+      return !efectivoCobroConfirmadoPorConductor(data);
+    }
+    if (esTransferencia(metodo)) {
+      return !transferenciaCobroConfirmado(data);
+    }
+    return false;
+  }
+
+  /// Alias histórico (solo efectivo).
+  static bool taxistaDebeConfirmarCobroEfectivoEnFactura(
+    Map<String, dynamic> data,
+  ) {
+    if (!esEfectivo(data['metodoPago']?.toString())) return false;
+    return taxistaDebeResolverCobroEnFactura(data);
+  }
+
+  static bool transferenciaCobroConfirmado(Map<String, dynamic> data) {
+    if (!esTransferencia(data['metodoPago']?.toString())) return false;
+    if (data['transferenciaConfirmada'] == true) return true;
+    final ep = (data['estadoPago'] ?? '').toString().trim().toLowerCase();
+    return ep == 'verificado';
+  }
+
   /// Cliente cambió de tarjeta a efectivo (callable servidor).
   static bool cambioDesdeTarjetaAEfectivo(Map<String, dynamic> data) {
     if (!esEfectivo(data['metodoPago']?.toString())) return false;
@@ -124,5 +173,33 @@ class MetodoPagoViaje {
     final precio = data['precio'];
     if (precio is num) return precio.toDouble();
     return 0;
+  }
+
+  /// Comprobante tras finalizar: cobro aún abierto (alineado con CF).
+  static bool cobroPermiteCambiarMetodoEnFactura(Map<String, dynamic> data) {
+    if (!viajeDocCompletado(data)) return false;
+    final String tipo =
+        (data['tipoServicio'] ?? '').toString().trim().toLowerCase();
+    if (tipo == 'corporativo') return false;
+    if (esTarjeta(data['metodoPago']?.toString()) &&
+        !tarjetaPagadoVerificado(data)) {
+      return true;
+    }
+    if (data['cobroClientePendiente'] == true &&
+        esTarjeta(data['metodoPago']?.toString())) {
+      return true;
+    }
+    if (tarjetaPagoFallido(data)) return true;
+    if (esTransferencia(data['metodoPago']?.toString())) {
+      if (data['transferenciaConfirmada'] == true) return false;
+      final ep = (data['estadoPago'] ?? '').toString().trim().toLowerCase();
+      if (ep == 'verificado') return false;
+      return true;
+    }
+    if (esEfectivo(data['metodoPago']?.toString()) &&
+        !efectivoCobroConfirmadoPorConductor(data)) {
+      return true;
+    }
+    return false;
   }
 }

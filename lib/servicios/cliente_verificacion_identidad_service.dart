@@ -266,12 +266,34 @@ abstract final class ClienteVerificacionIdentidadService {
     );
   }
 
+  static String? _cacheUid;
+  static Map<String, dynamic>? _cacheData;
+  static DateTime? _cacheLeidoEn;
+  static const Duration _cacheTtl = Duration(minutes: 5);
+
+  static void invalidarCacheUsuarioSesion() {
+    _cacheUid = null;
+    _cacheData = null;
+    _cacheLeidoEn = null;
+  }
+
   static Future<Map<String, dynamic>> _datosUsuario(String uid) async {
+    final String u = uid.trim();
+    if (_cacheUid == u &&
+        _cacheData != null &&
+        _cacheLeidoEn != null &&
+        DateTime.now().difference(_cacheLeidoEn!) < _cacheTtl) {
+      return Map<String, dynamic>.from(_cacheData!);
+    }
     final snap = await FirebaseFirestore.instance
         .collection('usuarios')
-        .doc(uid)
+        .doc(u)
         .get();
-    return snap.data() ?? <String, dynamic>{};
+    final Map<String, dynamic> data = snap.data() ?? <String, dynamic>{};
+    _cacheUid = u;
+    _cacheData = data;
+    _cacheLeidoEn = DateTime.now();
+    return data;
   }
 
   static Future<bool> necesitaVerificacionAhora() async {
@@ -302,6 +324,7 @@ abstract final class ClienteVerificacionIdentidadService {
       ),
     );
     if (ok != true) return false;
+    invalidarCacheUsuarioSesion();
     try {
       data = await _datosUsuario(uid);
     } catch (_) {

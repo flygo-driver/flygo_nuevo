@@ -37,6 +37,11 @@ class _TermsPolicyScreenState extends State<TermsPolicyScreen> {
       if (!mounted) return;
       if (widget.onAccepted != null) {
         widget.onAccepted!.call();
+      } else if (widget.requireAcceptance) {
+        Navigator.of(context).pushNamedAndRemoveUntil(
+          '/auth_check',
+          (route) => false,
+        );
       } else {
         Navigator.of(context).maybePop();
       }
@@ -60,7 +65,7 @@ class _TermsPolicyScreenState extends State<TermsPolicyScreen> {
 
     return Scaffold(
       appBar: RaiAppBar(
-        title: 'Términos y política',
+        title: 'Términos y condiciones',
         centerTitle: true,
         showBackWhenCanPop: !widget.requireAcceptance,
         actions: widget.requireAcceptance
@@ -83,8 +88,16 @@ class _TermsPolicyScreenState extends State<TermsPolicyScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Version $kTermsVersion  ·  Ultima actualizacion: $kTermsLastUpdate',
+                    'Versión $kTermsVersion · Última actualización: $kTermsLastUpdate',
                     style: TextStyle(color: cs.onSurface.withValues(alpha: 0.7)),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'La política de privacidad es un documento aparte (enlace web abajo).',
+                    style: TextStyle(
+                      color: cs.onSurface.withValues(alpha: 0.65),
+                      fontSize: 12,
+                    ),
                   ),
                   const SizedBox(height: 8),
                   Wrap(
@@ -134,7 +147,7 @@ class _TermsPolicyScreenState extends State<TermsPolicyScreen> {
                       value: _accepted,
                       onChanged: (v) => setState(() => _accepted = v ?? false),
                       title: Text(
-                        'Acepto los Terminos y Condiciones y la Politica de Privacidad de RAI DRIVER, operado por Open ASK Service SRL (RNC: 1320-11767).',
+                        'Acepto los Términos y Condiciones de RAI DRIVER y la Política de Privacidad, operados por OPEN ASK SERVICE, S.R.L. (RNC 1-32-01176-7).',
                         style: TextStyle(color: cs.onSurface),
                       ),
                     ),

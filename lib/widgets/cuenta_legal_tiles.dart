@@ -20,9 +20,9 @@ class CuentaLegalTiles extends StatelessWidget {
           onTap: () => abrirPoliticaPrivacidadWeb(context),
         ),
         ListTile(
-          leading: Icon(Icons.gavel_outlined, color: cs.primary),
-          title: const Text('Términos y condiciones'),
-          subtitle: const Text('Leer y aceptar en la app'),
+          leading: Icon(Icons.description_outlined, color: cs.primary),
+          title: const Text('Términos y Condiciones'),
+          subtitle: const Text('Contrato completo de uso de la plataforma'),
           trailing: Icon(Icons.chevron_right, color: cs.outline),
           onTap: () {
             Navigator.push(

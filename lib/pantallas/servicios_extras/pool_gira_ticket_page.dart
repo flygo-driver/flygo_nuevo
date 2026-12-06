@@ -1,5 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:flygo_nuevo/giras_agencia/gira_reserva_fiscal_section.dart';
 import 'package:flygo_nuevo/servicios/pool_repo.dart';
 import 'package:flygo_nuevo/utils/pool_gira_contenido.dart';
 import 'package:flygo_nuevo/widgets/pool_gira_ticket_card.dart';
@@ -147,6 +148,7 @@ class _PoolGiraTicketPageState extends State<PoolGiraTicketPage> {
                     puntoEncuentro: punto,
                     tokenEstado: (reserva['tokenEstado'] ?? 'activo').toString(),
                   ),
+                  GiraReservaFiscalSection(reserva: reserva),
                   const SizedBox(height: 16),
                   const Text(
                     'Presenta este código QR o el código alfanumérico el día de la salida. '

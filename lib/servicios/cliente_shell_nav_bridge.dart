@@ -7,21 +7,30 @@ class ClienteShellNavBridge {
   static void Function()? _popAllTabRoutes;
   static void Function()? _resetInicioTabAlHome;
   static Future<Object?> Function(Widget page)? _pushOnInicioTab;
+  static void Function(bool mostrar)? _setViajeActivoShell;
 
   static void bind({
     required void Function() popAllTabRoutes,
     void Function()? resetInicioTabAlHome,
     Future<Object?> Function(Widget page)? pushOnInicioTab,
+    void Function(bool mostrar)? setViajeActivoShell,
   }) {
     _popAllTabRoutes = popAllTabRoutes;
     _resetInicioTabAlHome = resetInicioTabAlHome;
     _pushOnInicioTab = pushOnInicioTab;
+    _setViajeActivoShell = setViajeActivoShell;
   }
 
   static void unbind() {
     _popAllTabRoutes = null;
     _resetInicioTabAlHome = null;
     _pushOnInicioTab = null;
+    _setViajeActivoShell = null;
+  }
+
+  /// Fuerza pantalla viaje en curso en [ClienteShell] (tras confirmar cotización).
+  static void mostrarViajeEnCursoEnShell() {
+    _setViajeActivoShell?.call(true);
   }
 
   /// Cierra rutas apiladas en cada tab (p. ej. «Conductores en ruta»).

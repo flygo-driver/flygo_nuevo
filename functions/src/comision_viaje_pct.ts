@@ -7,7 +7,7 @@ const TTL_MS = 60_000;
 export const COMISION_GIRA_POR_CUPOS_PCT = 10;
 
 /** Defaults de apertura si admin no configuró aún. */
-export const COMISION_EFECTIVO_PCT_DEFAULT = 10;
+export const COMISION_EFECTIVO_PCT_DEFAULT = 15;
 export const COMISION_TRANSFERENCIA_PCT_DEFAULT = 15;
 export const COMISION_TARJETA_PCT_DEFAULT = 15;
 
@@ -80,7 +80,7 @@ export function invalidateComisionViajePctCache(): void {
 
 /**
  * Porcentaje efectivo / prepago (`config/comision.porcentaje`).
- * Default 10. TTL 60s en memoria.
+ * Default 15. TTL 60s en memoria.
  */
 export async function getComisionViajePorcentajeCached(): Promise<number> {
   const cfg = await loadComisionConfigCached();
@@ -99,7 +99,7 @@ export async function getComisionConfigCached(): Promise<ComisionConfigParsed> {
 
 /**
  * Comisión RAI según método de pago del viaje.
- * - efectivo → `porcentaje` (default 10)
+ * - efectivo → `porcentaje` (default 15)
  * - transferencia → `porcentajeTransferencia` (default 15)
  * - tarjeta → `porcentajeTarjeta` (default 15)
  */

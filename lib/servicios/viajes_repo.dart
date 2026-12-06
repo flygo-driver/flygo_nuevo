@@ -14,6 +14,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:flygo_nuevo/modelo/viaje.dart';
 import 'package:flygo_nuevo/servicios/asignacion_turismo_repo.dart';
 import 'package:flygo_nuevo/servicios/bola_pueblo_firestore_sync.dart';
+import 'package:flygo_nuevo/servicios/bola_pueblo_repo.dart';
 import 'package:flygo_nuevo/servicios/error_reporting.dart';
 import 'package:flygo_nuevo/servicios/pagos_taxista_repo.dart';
 import 'package:flygo_nuevo/servicios/corporativo_taxista_service.dart';
@@ -24,10 +25,14 @@ import 'package:flygo_nuevo/utils/pago_tarjeta_cliente_gate.dart';
 import 'package:flygo_nuevo/utils/trip_publish_windows.dart';
 import 'package:flygo_nuevo/servicios/analytics_rai.dart';
 import 'package:flygo_nuevo/utils/ux_log.dart';
+import 'package:flygo_nuevo/utils/cliente_pin_seguridad.dart';
 import 'package:flygo_nuevo/utils/viaje_codigo_verificacion_helper.dart';
+import 'package:flygo_nuevo/utils/vehiculo_solicitado_pool.dart';
 import 'package:flygo_nuevo/utils/viaje_pool_taxista_gate.dart';
 import 'package:flygo_nuevo/utils/bola_ahorro_pool_isolation.dart';
 import 'package:flygo_nuevo/config/plataforma_economia.dart';
+import 'package:flygo_nuevo/servicios/active_trip_service.dart';
+import 'package:flygo_nuevo/servicios/cliente_confirm_viaje_perf.dart';
 import 'package:flygo_nuevo/servicios/comision_viaje_pct_service.dart';
 import 'package:flygo_nuevo/servicios/taxista_operacion_gate.dart';
 import 'package:flygo_nuevo/app_flavor.dart';
@@ -104,6 +109,14 @@ class ViajesRepo {
   static String codigoVerificacionSeisDigitosDesdeDoc(Map<String, dynamic> d) {
     final String? existente = ViajeCodigoVerificacionHelper.pinExistenteEnMap(d);
     if (existente != null) return existente;
+    final String uidCliente =
+        (d['uidCliente'] ?? d['clienteId'] ?? '').toString().trim();
+    if (uidCliente.isNotEmpty) {
+      return ClientePinSeguridad.resolverPin(
+        uidCliente: uidCliente,
+        userData: null,
+      );
+    }
     return ViajeCodigoVerificacionHelper.generarPinSeisDigitos();
   }
 
@@ -413,48 +426,17 @@ class ViajesRepo {
     return (la, lo);
   }
 
-  static int _multiparadaLegCompletadasDesdeDoc(Map<String, dynamic> m) {
-    final dynamic v = m['multiparadaLegCompletadas'];
-    if (v is num) return v.toInt().clamp(0, 999);
-    return 0;
-  }
-
-  static bool _multiparadaRutaCompletaDesdeDoc(Map<String, dynamic> m) {
-    if (m['multiparadaCompleta'] == true) return true;
-    final dynamic wpsRaw = m['waypoints'];
-    if (wpsRaw is! List || wpsRaw.isEmpty) return true;
-    final int total = m['multiparadaLegsTotal'] is num
-        ? (m['multiparadaLegsTotal'] as num).toInt().clamp(1, 999)
-        : wpsRaw.length + 1;
-    return _multiparadaLegCompletadasDesdeDoc(m) >= total;
-  }
+  static bool _multiparadaRutaCompletaDesdeDoc(Map<String, dynamic> m) =>
+      MultiparadaRutaHelper.multiparadaRutaCompletaDesdeDoc(m);
 
   /// Parada actual (multiparada) o destino final — misma referencia que la UI de encadenar.
   static (double, double)? _coordsReferenciaEncadenamientoViajeActivo(
     Map<String, dynamic>? m,
   ) {
     if (m == null) return null;
-    final dynamic wpsRaw = m['waypoints'];
-    if (wpsRaw is List &&
-        wpsRaw.isNotEmpty &&
-        !_multiparadaRutaCompletaDesdeDoc(m)) {
-      final List<Map<String, dynamic>> wps =
-          MultiparadaRutaHelper.sanitizarWaypoints(
-        wpsRaw
-            .map((dynamic w) => Map<String, dynamic>.from(w as Map))
-            .toList(growable: false),
-      );
-      final int hechas = _multiparadaLegCompletadasDesdeDoc(m);
-      if (wps.isNotEmpty && hechas < wps.length) {
-        final double? la = (wps[hechas]['lat'] as num?)?.toDouble();
-        final double? lo = (wps[hechas]['lon'] as num?)?.toDouble();
-        if (la != null &&
-            lo != null &&
-            MultiparadaRutaHelper.coordsValidas(la, lo)) {
-          return (la, lo);
-        }
-      }
-    }
+    final (double, double)? prox =
+        MultiparadaRutaHelper.coordProximoMultiparadaDesdeDoc(m);
+    if (prox != null) return prox;
     return _coordsDestinoViaje(m);
   }
 
@@ -470,13 +452,17 @@ class ViajesRepo {
 
   /// Garantiza `usuarios/{uid}` con rol pasajero antes de crear en `viajes`
   /// (evita permission-denied si el doc no existía o `rol` venía vacío).
-  static Future<void> _ensurePerfilClienteOperativo(String uidCliente) async {
+  static Future<void> _ensurePerfilClienteOperativo(
+    String uidCliente, {
+    DocumentSnapshot<Map<String, dynamic>>? usuarioSnap,
+  }) async {
     final String authUid =
         (FirebaseAuth.instance.currentUser?.uid ?? '').trim();
     if (authUid.isEmpty || authUid != uidCliente.trim()) return;
 
     final ref = _db.collection('usuarios').doc(uidCliente);
-    final snap = await ref.get();
+    final DocumentSnapshot<Map<String, dynamic>> snap =
+        usuarioSnap ?? await ref.get();
     final String email =
         (FirebaseAuth.instance.currentUser?.email ?? '').trim();
 
@@ -711,13 +697,21 @@ class ViajesRepo {
     return value;
   }
 
-  static Future<void> _prepararSesionClienteAntesCrearViaje(String uidCliente) async {
+  static Future<void> _prepararSesionClienteAntesCrearViaje(
+    String uidCliente, {
+    Map<String, dynamic>? userDataCache,
+  }) async {
     final String uid = uidCliente.trim();
     if (uid.isEmpty) return;
     try {
-      final DocumentSnapshot<Map<String, dynamic>> uSnap =
-          await _db.collection('usuarios').doc(uid).get();
-      final Map<String, dynamic> userData = uSnap.data() ?? <String, dynamic>{};
+      final Map<String, dynamic> userData;
+      if (userDataCache != null) {
+        userData = userDataCache;
+      } else {
+        final DocumentSnapshot<Map<String, dynamic>> uSnap =
+            await _db.collection('usuarios').doc(uid).get();
+        userData = uSnap.data() ?? <String, dynamic>{};
+      }
       final String vid =
           (userData['viajeActivoId'] ?? '').toString().trim();
       if (vid.isNotEmpty) {
@@ -779,14 +773,13 @@ class ViajesRepo {
     required DocumentReference<Map<String, dynamic>> userRef,
     required bool nuevoEsAhora,
     bool vincularUsuarioCliente = true,
+    Map<String, dynamic>? usuarioDataPre,
   }) async {
     Map<String, dynamic>? viajeActivoDocPre;
 
     if (vincularUsuarioCliente) {
-      final DocumentSnapshot<Map<String, dynamic>> userSnap =
-          await userRef.get();
-      final Map<String, dynamic> userDataPre =
-          userSnap.data() ?? <String, dynamic>{};
+      final Map<String, dynamic> userDataPre = usuarioDataPre ??
+          ((await userRef.get()).data() ?? <String, dynamic>{});
       final String vid =
           (userDataPre['viajeActivoId'] ?? '').toString().trim();
       if (vid.isNotEmpty) {
@@ -816,9 +809,26 @@ class ViajesRepo {
 
     final Map<String, dynamic>? viajeActivoDocTx = viajeActivoDocPre;
 
+    final bool omitirQueryDuplicado =
+        ActiveTripService.puedeOmitirQueryDuplicadoAlCrearViaje;
+    ClienteConfirmViajePerf.marca(
+      omitirQueryDuplicado ? 'repo_tx_sin_query_dup' : 'repo_tx_query_dup',
+    );
+    if (!omitirQueryDuplicado) {
+      final DocumentSnapshot<Map<String, dynamic>>? duplicadoReciente =
+          await viajeOperativoClienteQueBloqueaNuevoPedido(
+        uidCliente: uidCliente,
+        nuevoEsAhora: nuevoEsAhora,
+      );
+      if (duplicadoReciente != null && duplicadoReciente.id != doc.id) {
+        throw StateError(kMsgClienteYaTieneViajeActivo);
+      }
+    }
+
     final Map<String, dynamic> tripPersist =
         _stripTripCamposNoPermitidosEnCreateCliente(data);
 
+    ClienteConfirmViajePerf.marca('repo_tx_doc_set');
     await doc.set(tripPersist);
 
     if (vincularUsuarioCliente) {
@@ -839,7 +849,8 @@ class ViajesRepo {
     await doc.set(_stripTripCamposNoPermitidosEnCreateCliente(tripData));
   }
 
-  static Future<void> _persistViajePendienteCliente({
+  /// `true` si `usuarios.viajeActivoId` quedó enlazado al viaje recién creado.
+  static Future<bool> _persistViajePendienteCliente({
     required DocumentReference<Map<String, dynamic>> doc,
     required Map<String, dynamic> tripData,
     required String uidCliente,
@@ -847,6 +858,7 @@ class ViajesRepo {
     required bool nuevoEsAhora,
     required bool vincularUsuarioCliente,
     required bool usarCallableCliente,
+    Map<String, dynamic>? usuarioDataPre,
   }) async {
     bool docOk = false;
     bool vinculoOk = !vincularUsuarioCliente;
@@ -859,6 +871,7 @@ class ViajesRepo {
         userRef: userRef,
         nuevoEsAhora: nuevoEsAhora,
         vincularUsuarioCliente: vincularUsuarioCliente,
+        usuarioDataPre: usuarioDataPre,
       );
       docOk = true;
       if (vincularUsuarioCliente) {
@@ -904,7 +917,7 @@ class ViajesRepo {
     }
 
     if (docOk && (!vincularUsuarioCliente || vinculoOk)) {
-      return;
+      return vinculoOk;
     }
 
     if (!usarCallableCliente) {
@@ -934,6 +947,40 @@ class ViajesRepo {
         throw StateError(kMsgCrearViajeSinPermisoCliente);
       }
       rethrow;
+    }
+    if (vincularUsuarioCliente) {
+      vinculoOk = await _usuarioViajeActivoIdEs(userRef, doc.id);
+    }
+    return vinculoOk;
+  }
+
+  static Future<void> _persistirPreciosPorTipoVehiculoTrasCrear({
+    required String viajeId,
+    required double? distanciaKm,
+    required String tipoVehiculoPedido,
+    required int precioAcordadoCents,
+    required bool idaYVuelta,
+    Map<String, dynamic>? extras,
+  }) async {
+    try {
+      final Map<String, int> porTipo = await _preciosPorTipoVehiculoCents(
+        distanciaKm: distanciaKm,
+        tipoVehiculoPedido: tipoVehiculoPedido,
+        precioAcordadoCents: precioAcordadoCents,
+        idaYVuelta: idaYVuelta,
+        extras: extras,
+      );
+      if (porTipo.length <= 1) return;
+      await _col.doc(viajeId).set(
+        <String, dynamic>{
+          'preciosPorTipoVehiculoCents': porTipo,
+          'updatedAt': FieldValue.serverTimestamp(),
+          'actualizadoEn': FieldValue.serverTimestamp(),
+        },
+        SetOptions(merge: true),
+      );
+    } catch (e) {
+      _viajesRepoDebugLog('preciosPorTipo post-create omitido: $e');
     }
   }
 
@@ -1037,6 +1084,12 @@ class ViajesRepo {
 
     /// Corporativo / servicios internos: no hijackear viajeActivoId del encargado.
     bool vincularUsuarioCliente = true,
+
+    /// Espejo Bola: si el pedido pidió tipo de vehículo, persistir para paridad con taxi.
+    String? tipoVehiculoSolicitadoOverride,
+
+    /// RNC opcional para e-CF (crédito fiscal) en la comisión RAI.
+    String? rncFiscal,
   }) async {
     ClienteCuentaRealPolicy.exigirParaPedirViaje();
     await ClienteVerificacionIdentidadService.exigirParaPedirViaje();
@@ -1064,7 +1117,9 @@ class ViajesRepo {
       throw ArgumentError('Precio inválido');
     }
 
+    ClienteConfirmViajePerf.marca('repo_inicio');
     final clienteSnap = await _db.collection('usuarios').doc(uidCliente).get();
+    ClienteConfirmViajePerf.marca('repo_usuario');
     final usuarioData = Map<String, dynamic>.from(clienteSnap.data() ?? {});
     final codigoRef =
         (usuarioData['negocioReferidoCodigo'] ?? '').toString().trim();
@@ -1075,21 +1130,25 @@ class ViajesRepo {
         usuarioData['negocioReferidoCiudad'] = neg.ciudad.trim();
       }
     }
-    final promoAplicada =
-        await NegocioAliadoPromoService.aplicarAlCrearViajeConUbicacion(
-      usuario: usuarioData,
-      precioNominalRd: precio,
-      origen: origen,
-      destino: destino,
-      latOrigen: latOrigen,
-      lonOrigen: lonOrigen,
-      latDestino: latDestino,
-      lonDestino: lonDestino,
-    );
+    final bool promoYaEnCotizacion =
+        extras != null && extras['promoSnapshot'] != null;
+    final promoAplicada = promoYaEnCotizacion
+        ? null
+        : await NegocioAliadoPromoService.aplicarAlCrearViajeConUbicacion(
+            usuario: usuarioData,
+            precioNominalRd: precio,
+            origen: origen,
+            destino: destino,
+            latOrigen: latOrigen,
+            lonOrigen: lonOrigen,
+            latDestino: latDestino,
+            lonDestino: lonDestino,
+          );
     var precioEfectivo = precio;
     if (promoAplicada != null) {
       precioEfectivo = promoAplicada.precioCliente;
     }
+    ClienteConfirmViajePerf.marca('repo_promo');
     if (!precioEfectivo.isFinite || precioEfectivo < 0) {
       throw ArgumentError('Precio inválido');
     }
@@ -1099,6 +1158,7 @@ class ViajesRepo {
 
     final int precioCents = (precioEfectivo * 100).round();
     await ComisionViajePctService.refresh();
+    ClienteConfirmViajePerf.marca('repo_comision');
     final pctComision = promoAplicada != null
         ? NegocioAliadoConfig.pctComisionTaxistaReferido
         : ((comisionPorcentajeViaje != null &&
@@ -1137,11 +1197,13 @@ class ViajesRepo {
 
     if (isPasajeroCapableFlavor) {
       PoolTimbreSessionGuard.activarSesionPasajero();
-      await NotificationService.I.prepararViajeClienteSinTimbre(doc.id);
+      unawaited(NotificationService.I.prepararViajeClienteSinTimbre(doc.id));
     }
 
-    final String codigoVerificacion =
-        (100000 + (DateTime.now().millisecondsSinceEpoch % 900000)).toString();
+    final String codigoVerificacion = ClientePinSeguridad.resolverPin(
+      uidCliente: uidCliente,
+      userData: usuarioData,
+    );
 
     final String tipoSrvFinal =
         (tipoServicio ?? '').trim().isEmpty ? 'normal' : tipoServicio!.trim();
@@ -1256,6 +1318,11 @@ class ViajesRepo {
       'actualizadoEn': FieldValue.serverTimestamp(),
     };
 
+    final String? rncFiscalNorm = _normalizarRncFiscalOpcional(rncFiscal);
+    if (rncFiscalNorm != null) {
+      data['rncFiscal'] = rncFiscalNorm;
+    }
+
     // El claim pisa `tipoVehiculo`/`tipoVehiculoOriginal` con los del chofer, así
     // que lo pedido se guarda aparte junto con la tarifa equivalente de cada
     // tipo: si acepta un vehículo más barato, el backend le cobra ese al cliente.
@@ -1264,16 +1331,21 @@ class ViajesRepo {
           TarifasTramosConfig.normalizarClaveVehiculo(tipoVehiculo);
       if (tipoPedido.isNotEmpty) {
         data['tipoVehiculoSolicitado'] = tipoPedido;
-        final Map<String, int> porTipo = await _preciosPorTipoVehiculoCents(
+        unawaited(_persistirPreciosPorTipoVehiculoTrasCrear(
+          viajeId: doc.id,
           distanciaKm: distanciaKm,
           tipoVehiculoPedido: tipoPedido,
           precioAcordadoCents: precioCents,
           idaYVuelta: idaYVuelta,
           extras: extras,
-        );
-        if (porTipo.length > 1) {
-          data['preciosPorTipoVehiculoCents'] = porTipo;
-        }
+        ));
+      }
+    } else if (tipoSrvFinal == 'bola_ahorro') {
+      final String override = (tipoVehiculoSolicitadoOverride ?? '')
+          .trim();
+      if (override.isNotEmpty) {
+        data['tipoVehiculoSolicitado'] =
+            TarifasTramosConfig.normalizarClaveVehiculo(override);
       }
     }
 
@@ -1343,9 +1415,16 @@ class ViajesRepo {
       data['bolaNegociacionAbierta'] = true;
     }
 
-    await _ensurePerfilClienteOperativo(uidCliente);
-    await _prepararSesionClienteAntesCrearViaje(uidCliente);
-    await FirebaseAuth.instance.currentUser?.getIdToken(true);
+    ClienteConfirmViajePerf.marca('repo_pre_persist');
+    await _ensurePerfilClienteOperativo(
+      uidCliente,
+      usuarioSnap: clienteSnap,
+    );
+    await _prepararSesionClienteAntesCrearViaje(
+      uidCliente,
+      userDataCache: usuarioData,
+    );
+    await FirebaseAuth.instance.currentUser?.getIdToken(false);
 
     final userRef = _db.collection('usuarios').doc(uidCliente);
     final String authUid =
@@ -1356,8 +1435,9 @@ class ViajesRepo {
 
     final Map<String, dynamic> tripData = _sanitizeTripMap(data);
 
+    bool vinculoUsuarioOk = !vincularUsuarioCliente;
     try {
-      await _persistViajePendienteCliente(
+      vinculoUsuarioOk = await _persistViajePendienteCliente(
         doc: doc,
         tripData: tripData,
         uidCliente: uidCliente,
@@ -1365,6 +1445,7 @@ class ViajesRepo {
         nuevoEsAhora: esAhora,
         vincularUsuarioCliente: vincularUsuarioCliente,
         usarCallableCliente: usarCallableCliente,
+        usuarioDataPre: usuarioData,
       );
     } on FirebaseFunctionsException catch (e) {
       if (e.code == 'failed-precondition' &&
@@ -1385,8 +1466,10 @@ class ViajesRepo {
       rethrow;
     }
 
+    ClienteConfirmViajePerf.marca('repo_persist');
+
     if (isPasajeroCapableFlavor) {
-      await NotificationService.I.marcarViajePropioSinTimbre(doc.id);
+      unawaited(NotificationService.I.marcarViajePropioSinTimbre(doc.id));
     }
 
     _viajesRepoDebugLog(
@@ -1396,22 +1479,102 @@ class ViajesRepo {
     if (tipoSrvFinal == 'turismo' &&
         turismoPublicarEnPool &&
         canalFinal != AsignacionTurismoRepo.canalTurismoPool) {
-      try {
-        await AsignacionTurismoRepo.publicarViajeEnPoolTurismo(
-          viajeId: doc.id,
-          omitirVentanaPublicacion: esAhora == true,
-        );
-      } catch (e, st) {
-        await ErrorReporting.reportError(
-          e,
-          stack: st,
-          context: 'crearViajePendiente(turismo pool)',
-        );
-      }
+      unawaited(() async {
+        try {
+          await AsignacionTurismoRepo.publicarViajeEnPoolTurismo(
+            viajeId: doc.id,
+            omitirVentanaPublicacion: esAhora == true,
+          );
+        } catch (e, st) {
+          await ErrorReporting.reportError(
+            e,
+            stack: st,
+            context: 'crearViajePendiente(turismo pool)',
+          );
+        }
+      }());
+    }
+
+    if (vincularUsuarioCliente && !vinculoUsuarioOk) {
+      await asegurarVinculoViajeActivoCliente(
+        uidCliente: uidCliente,
+        viajeId: doc.id,
+        nuevoEsAhora: esAhora,
+        userRef: userRef,
+        maxEspera: const Duration(seconds: 2),
+      );
+    }
+
+    if (rncFiscalNorm != null) {
+      unawaited(_mergeRncPerfilCliente(uidCliente, userRef, rncFiscalNorm));
     }
 
     unawaited(AnalyticsRai.logTripRequested());
     return doc.id;
+  }
+
+  /// El doc en `viajes/` puede existir sin `usuarios.viajeActivoId`; el shell lee eso.
+  static Future<void> asegurarVinculoViajeActivoCliente({
+    required String uidCliente,
+    required String viajeId,
+    required bool nuevoEsAhora,
+    DocumentReference<Map<String, dynamic>>? userRef,
+    Duration maxEspera = const Duration(seconds: 4),
+  }) async {
+    final String uid = uidCliente.trim();
+    final String vid = viajeId.trim();
+    if (uid.isEmpty || vid.isEmpty) return;
+    final DocumentReference<Map<String, dynamic>> ref =
+        userRef ?? _db.collection('usuarios').doc(uid);
+
+    Future<bool> vinculadoAlNuevo() => _usuarioViajeActivoIdEs(ref, vid);
+
+    if (await vinculadoAlNuevo()) return;
+
+    await _vincularUsuarioTrasCrearViajeCliente(
+      userRef: ref,
+      uidCliente: uid,
+      nuevoViajeId: vid,
+      nuevoEsAhora: nuevoEsAhora,
+    );
+    if (await vinculadoAlNuevo()) return;
+
+    final DateTime fin = DateTime.now().add(maxEspera);
+    while (DateTime.now().isBefore(fin)) {
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      if (await vinculadoAlNuevo()) return;
+    }
+
+    _viajesRepoDebugLog(
+      '⚠️ asegurarVinculoViajeActivo: viaje $vid creado pero '
+      'usuarios/$uid.viajeActivoId no enlazado (revisar reglas o CF)',
+    );
+  }
+
+  static String? _normalizarRncFiscalOpcional(String? raw) {
+    final String digits = (raw ?? '').replaceAll(RegExp(r'\D'), '');
+    if (digits.isEmpty) return null;
+    if (digits.length < 9 || digits.length > 11) return null;
+    return digits;
+  }
+
+  static Future<void> _mergeRncPerfilCliente(
+    String uidCliente,
+    DocumentReference<Map<String, dynamic>> userRef,
+    String rncFiscalNorm,
+  ) async {
+    try {
+      await userRef.set(
+        <String, dynamic>{
+          'rnc': rncFiscalNorm,
+          'updatedAt': FieldValue.serverTimestamp(),
+          'actualizadoEn': FieldValue.serverTimestamp(),
+        },
+        SetOptions(merge: true),
+      );
+    } catch (e) {
+      _viajesRepoDebugLog('merge rnc perfil cliente (no fatal): $e');
+    }
   }
 
   /// Después de `claimTripWithReason` en un viaje del pool turístico, alinea `choferes_turismo` como en asignación ADM.
@@ -2312,7 +2475,20 @@ class ViajesRepo {
     if (prepagoPre != null) return prepagoPre;
     final poolModoPre =
         ViajePoolTaxistaGate.poolModoConductorDesdeUsuario(uDataPre);
-    if (!ViajePoolTaxistaGate.conductorPuedeClaimViajeEnPool(dPre, poolModoPre)) {
+    final String tipoVehiculoConductorPre =
+        VehiculoSolicitadoPool.tipoConductorDesdeUsuario(uDataPre);
+    if (!ViajePoolTaxistaGate.conductorPuedeClaimViajeEnPool(
+      dPre,
+      poolModoPre,
+      tipoVehiculoConductor: tipoVehiculoConductorPre,
+    )) {
+      if (ViajePoolTaxistaGate.viajeCoincideModoConductor(dPre, poolModoPre) &&
+          !VehiculoSolicitadoPool.conductorPuedeTomarPorVehiculo(
+            viajeData: dPre,
+            tipoVehiculoConductor: tipoVehiculoConductorPre,
+          )) {
+        return VehiculoSolicitadoPool.codigoRechazoClaim;
+      }
       return 'tipo-servicio-no-coincide';
     }
 
@@ -2402,6 +2578,23 @@ class ViajesRepo {
             (reservadoHasta == null || reservadoHasta.isAfter(now)) &&
             reservadoPor != uidTaxista) {
           throw 'reservado-otro';
+        }
+
+        final String poolModoTx =
+            ViajePoolTaxistaGate.poolModoConductorDesdeUsuario(uDataPre);
+        if (!ViajePoolTaxistaGate.conductorPuedeClaimViajeEnPool(
+          d,
+          poolModoTx,
+          tipoVehiculoConductor: tipoVehiculoConductorPre,
+        )) {
+          if (ViajePoolTaxistaGate.viajeCoincideModoConductor(d, poolModoTx) &&
+              !VehiculoSolicitadoPool.conductorPuedeTomarPorVehiculo(
+                viajeData: d,
+                tipoVehiculoConductor: tipoVehiculoConductorPre,
+              )) {
+            throw VehiculoSolicitadoPool.codigoRechazoClaim;
+          }
+          throw 'tipo-servicio-no-coincide';
         }
 
         final vPatch = <String, dynamic>{
@@ -2677,7 +2870,24 @@ class ViajesRepo {
 
         final String poolModo =
             ViajePoolTaxistaGate.poolModoConductorDesdeUsuario(uData);
-        if (!ViajePoolTaxistaGate.conductorPuedeClaimViajeEnPool(d, poolModo)) {
+        final String tipoVehiculoConductorReserva =
+            VehiculoSolicitadoPool.tipoConductorDesdeUsuario(uData);
+        if (!ViajePoolTaxistaGate.conductorPuedeClaimViajeEnPool(
+          d,
+          poolModo,
+          tipoVehiculoConductor: tipoVehiculoConductorReserva,
+        )) {
+          if (ViajePoolTaxistaGate.viajeCoincideModoConductor(d, poolModo) &&
+              !VehiculoSolicitadoPool.conductorPuedeTomarPorVehiculo(
+                viajeData: d,
+                tipoVehiculoConductor: tipoVehiculoConductorReserva,
+              )) {
+            throw StateError(
+              taxistaMensajeReservarSiguienteFallido(
+                VehiculoSolicitadoPool.codigoRechazoClaim,
+              ),
+            );
+          }
           throw StateError(
             taxistaMensajeReservarSiguienteFallido('tipo-servicio-no-coincide'),
           );
@@ -3157,9 +3367,11 @@ class ViajesRepo {
         }
 
         final String uidTx = (bd['uidTaxista'] ?? '').toString().trim();
-        final String uidCli = (bd['uidCliente'] ?? '').toString().trim();
+        final String uidCli =
+            BolaPuebloRepo.uidClienteEfectivo(bd);
         final bool soyTaxista = currentUid == uidTx;
-        final bool soyCliente = currentUid == uidCli;
+        final bool soyCliente =
+            uidCli.isNotEmpty && currentUid == uidCli;
         if (!soyTaxista && !soyCliente) return null;
 
         String viajeId = (bd['viajeEspejoId'] ?? '').toString().trim();
@@ -3227,7 +3439,7 @@ class ViajesRepo {
             (bd['codigoVerificacionBola'] ?? '').toString().trim();
         if (codigoViaje.isEmpty && codigoBola.isNotEmpty) {
           patchViaje['codigoVerificacion'] = codigoBola;
-          patchViaje['codigoVerificado'] = vd['codigoVerificado'] == true;
+          patchViaje['codigoVerificado'] = false;
         }
         await _col.doc(viajeId).set(patchViaje, SetOptions(merge: true));
 
@@ -3238,16 +3450,16 @@ class ViajesRepo {
           }, SetOptions(merge: true));
         }
 
-        final Set<String> participantes = <String>{
-          if (uidTx.isNotEmpty) uidTx,
-          if (uidCli.isNotEmpty) uidCli,
-        };
-        for (final String uid in participantes) {
-          await _db.collection('usuarios').doc(uid).set(<String, dynamic>{
-            'viajeActivoId': viajeId,
-            'updatedAt': FieldValue.serverTimestamp(),
-            'actualizadoEn': FieldValue.serverTimestamp(),
-          }, SetOptions(merge: true));
+        // Solo el usuario en sesión puede escribir su `viajeActivoId` (rules Firestore).
+        if (currentUid == uidTx || currentUid == uidCli) {
+          await _db.collection('usuarios').doc(currentUid).set(
+            <String, dynamic>{
+              'viajeActivoId': viajeId,
+              'updatedAt': FieldValue.serverTimestamp(),
+              'actualizadoEn': FieldValue.serverTimestamp(),
+            },
+            SetOptions(merge: true),
+          );
         }
 
         if (uidTx.isNotEmpty) {
@@ -3268,6 +3480,34 @@ class ViajesRepo {
       }
     }
     return null;
+  }
+
+  /// Cliente con espejo pool enlazado (`viajeActivoId` + viaje operativo).
+  static Future<bool> clienteBolaListoParaOverlayPoolEnCurso({
+    required String bolaId,
+    String? viajeIdHint,
+  }) async {
+    final String bid = bolaId.trim();
+    if (bid.isEmpty) return false;
+    final String uid =
+        (FirebaseAuth.instance.currentUser?.uid ?? '').trim();
+    if (uid.isEmpty) return false;
+
+    final String? enlazado =
+        await enlazarViajeEspejoBolaOperativo(bolaId: bid);
+    final String viajeId = (enlazado ?? viajeIdHint ?? '').trim();
+    if (viajeId.isEmpty) return false;
+
+    try {
+      final DocumentSnapshot<Map<String, dynamic>> uSnap =
+          await _db.collection('usuarios').doc(uid).get();
+      final String activo =
+          (uSnap.data()?['viajeActivoId'] ?? '').toString().trim();
+      if (activo != viajeId) return false;
+    } catch (_) {
+      return false;
+    }
+    return ActiveTripService.viajeDocSigueOperativoParaCliente(viajeId, uid);
   }
 
   /// Inicio de viaje autoritativo en backend: el PIN se valida y `codigoVerificado`
@@ -3515,6 +3755,107 @@ class ViajesRepo {
         }, SetOptions(merge: true));
       } catch (_) {}
     }
+  }
+
+  /// Solo `usuarios.viajeActivoId` + lectura del doc (sin barrido). Para pre-check en UI.
+  static Future<DocumentSnapshot<Map<String, dynamic>>?>
+      viajeOperativoClienteBloqueoRapidoPorEnlace({
+    required String uidCliente,
+    required bool nuevoEsAhora,
+  }) async {
+    final String uid = uidCliente.trim();
+    if (uid.isEmpty) return null;
+    try {
+      final DocumentSnapshot<Map<String, dynamic>> userSnap = await _db
+          .collection('usuarios')
+          .doc(uid)
+          .get(const GetOptions(source: Source.serverAndCache));
+      final String vid =
+          (userSnap.data()?['viajeActivoId'] ?? '').toString().trim();
+      if (vid.isEmpty) return null;
+      if (await viajeQueryMatchEsFantasmaParaCliente(vid)) return null;
+      final DocumentSnapshot<Map<String, dynamic>> vSnap = await _col
+          .doc(vid)
+          .get(const GetOptions(source: Source.serverAndCache));
+      if (!vSnap.exists) return null;
+      final Map<String, dynamic> d = vSnap.data() ?? <String, dynamic>{};
+      if (!ViajePoolTaxistaGate.clienteViajeExistenteBloqueaNuevoPedido(
+        d,
+        uid,
+        nuevoEsAhora: nuevoEsAhora,
+      )) {
+        return null;
+      }
+      return vSnap;
+    } catch (e) {
+      _viajesRepoDebugLog('viajeOperativoClienteBloqueoRapidoPorEnlace: $e');
+      return null;
+    }
+  }
+
+  /// Viaje del cliente que impide pedir otro (incluye huérfanos sin `viajeActivoId`).
+  static Future<DocumentSnapshot<Map<String, dynamic>>?>
+      viajeOperativoClienteQueBloqueaNuevoPedido({
+    required String uidCliente,
+    required bool nuevoEsAhora,
+  }) async {
+    final String uid = uidCliente.trim();
+    if (uid.isEmpty) return null;
+
+    final DocumentSnapshot<Map<String, dynamic>>? porEnlace =
+        await getViajeActivoParaUsuario(uid);
+    if (porEnlace != null && porEnlace.exists) {
+      final Map<String, dynamic> d =
+          porEnlace.data() ?? <String, dynamic>{};
+      if (ViajePoolTaxistaGate.clienteViajeExistenteBloqueaNuevoPedido(
+        d,
+        uid,
+        nuevoEsAhora: nuevoEsAhora,
+      )) {
+        return porEnlace;
+      }
+    }
+
+    const List<String> estadosBusqueda = <String>[
+      EstadosViaje.enCurso,
+      EstadosViaje.aBordo,
+      EstadosViaje.aceptado,
+      EstadosViaje.enCaminoPickup,
+      EstadosViaje.pendiente,
+      EstadosViaje.pendientePago,
+      'pendiente_admin',
+      'buscando',
+    ];
+    for (final String est in estadosBusqueda) {
+      for (final String campo in <String>['uidCliente', 'clienteId']) {
+        try {
+          final QuerySnapshot<Map<String, dynamic>> q = await _col
+              .where(campo, isEqualTo: uid)
+              .where('estado', isEqualTo: est)
+              .where('completado', isEqualTo: false)
+              .limit(3)
+              .get(const GetOptions(source: Source.server));
+          for (final DocumentSnapshot<Map<String, dynamic>> doc in q.docs) {
+            final Map<String, dynamic> d = doc.data() ?? <String, dynamic>{};
+            if (await viajeQueryMatchEsFantasmaParaCliente(doc.id)) continue;
+            if (!ViajePoolTaxistaGate.clienteViajeExistenteBloqueaNuevoPedido(
+              d,
+              uid,
+              nuevoEsAhora: nuevoEsAhora,
+            )) {
+              continue;
+            }
+            _viajesRepoDebugLog(
+              'viajeOperativoClienteQueBloquea → ${doc.id} ($campo/$est)',
+            );
+            return doc;
+          }
+        } catch (e) {
+          _viajesRepoDebugLog('viajeOperativoClienteQueBloquea query: $e');
+        }
+      }
+    }
+    return null;
   }
 
   /// Documento `viajes` donde el usuario es cliente o taxista y el estado es **en ruta al destino**
@@ -3833,7 +4174,7 @@ class ViajesRepo {
     await callable.call(<String, dynamic>{'viajeId': viajeId});
   }
 
-  /// Cliente elige o cambia método de pago durante el viaje activo.
+  /// Cliente elige o cambia método de pago (viaje activo o factura con cobro pendiente).
   static Future<void> actualizarMetodoPagoViaje({
     required String viajeId,
     required String metodoPago,
@@ -3867,6 +4208,15 @@ class ViajesRepo {
   }) async {
     final callable = FirebaseFunctions.instanceFor(region: 'us-central1')
         .httpsCallable('confirmarTransferenciaTaxistaSeguro');
+    await callable.call(<String, dynamic>{'viajeId': viajeId});
+  }
+
+  /// Conductor: el cliente pagó en efectivo (especialmente tras cambio desde tarjeta).
+  static Future<void> confirmarCobroEfectivoPorTaxista({
+    required String viajeId,
+  }) async {
+    final callable = FirebaseFunctions.instanceFor(region: 'us-central1')
+        .httpsCallable('confirmarCobroEfectivoTaxistaSeguro');
     await callable.call(<String, dynamic>{'viajeId': viajeId});
   }
 
@@ -4036,12 +4386,12 @@ class ViajesRepo {
               : (d['taxistaId'] ?? '').toString().trim();
       if (uidTxDoc != uidTaxista) throw Exception('No autorizado');
       final String estado = (d['estado'] ?? '').toString();
-      final estNorm = EstadosViaje.normalizar(estado);
-      if (!forzar) {
-        if (!(estNorm == EstadosViaje.aceptado ||
-            estNorm == EstadosViaje.enCaminoPickup)) {
-          throw Exception('No se puede cancelar en este estado.');
-        }
+      if (!forzar &&
+          !EstadosViaje.taxistaPuedeCancelarViajeDesdeApp(
+            estado,
+            codigoVerificado: d['codigoVerificado'] == true,
+          )) {
+        throw Exception('No se puede cancelar en este estado.');
       }
 
       DateTime fh;
@@ -4220,19 +4570,12 @@ class ViajesRepo {
   /// Misma regla que [cancelarViajeClienteSeguro] en Functions.
   static bool clienteCancelableSegunDoc(Map<String, dynamic> d) {
     final String estadoRaw = (d['estado'] ?? '').toString();
-    final String n = EstadosViaje.normalizar(estadoRaw);
-    if (EstadosViaje.esCancelado(n) || EstadosViaje.esCompletado(n)) {
+    if (EstadosViaje.esCancelado(EstadosViaje.normalizar(estadoRaw)) ||
+        EstadosViaje.esCompletado(EstadosViaje.normalizar(estadoRaw))) {
       return false;
     }
     if (d['completado'] == true) return false;
-    if (EstadosViaje.esEstadoSinCancelacionApp(estadoRaw)) return false;
-    return n == EstadosViaje.pendiente ||
-        n == EstadosViaje.pendientePago ||
-        n == 'pendiente_admin' ||
-        n == 'buscando' ||
-        n == 'disponible' ||
-        n == EstadosViaje.aceptado ||
-        n == EstadosViaje.enCaminoPickup;
+    return EstadosViaje.estadoEsCancelableApp(estadoRaw);
   }
 
   static String mensajeErrorCancelarCliente(Object e) {
@@ -4289,30 +4632,25 @@ class ViajesRepo {
           .timeout(const Duration(seconds: 20));
       return;
     } on FirebaseFunctionsException catch (e) {
-      if (e.code == 'failed-precondition' || e.code == 'permission-denied') {
-        if (e.code == 'failed-precondition') {
-          final msg = (e.message ?? '').toLowerCase();
-          if (msg.contains('cerrado') ||
-              msg.contains('cancelado') ||
-              msg.contains('finaliz')) {
-            try {
-              final fresh = await leerViajeServidor(viajeId);
-              if (fresh != null) {
-                final n = EstadosViaje.normalizar(
-                    (fresh['estado'] ?? '').toString());
-                if (EstadosViaje.esCancelado(n)) return;
-              }
-            } catch (_) {}
-          }
+      if (e.code == 'failed-precondition') {
+        final msg = (e.message ?? '').toLowerCase();
+        if (msg.contains('cerrado') ||
+            msg.contains('cancelado') ||
+            msg.contains('finaliz')) {
+          try {
+            final fresh = await leerViajeServidor(viajeId);
+            if (fresh != null) {
+              final n = EstadosViaje.normalizar(
+                  (fresh['estado'] ?? '').toString());
+              if (EstadosViaje.esCancelado(n)) return;
+            }
+          } catch (_) {}
         }
-        try {
-          await _cancelarPorClienteLocalFallback(
-            viajeId: viajeId,
-            uidCliente: uidCliente,
-            motivo: motivo,
-          );
-          return;
-        } catch (_) {}
+        // Rechazo por estado (p. ej. ya a bordo): no reintentar fallback local.
+        rethrow;
+      }
+      if (e.code == 'permission-denied') {
+        rethrow;
       }
       if (e.code == 'unavailable' ||
           e.code == 'deadline-exceeded' ||
@@ -4363,14 +4701,7 @@ class ViajesRepo {
       if (EstadosViaje.esEstadoSinCancelacionApp(estado)) {
         throw Exception(EstadosViaje.mensajeNoCancelarViajeTrasAbordarApp);
       }
-      final bool cancelablePorCliente = n == EstadosViaje.pendiente ||
-          n == EstadosViaje.pendientePago ||
-          n == 'pendiente_admin' ||
-          n == 'buscando' ||
-          n == 'disponible' ||
-          n == EstadosViaje.aceptado ||
-          n == EstadosViaje.enCaminoPickup;
-      if (!cancelablePorCliente) {
+      if (!EstadosViaje.estadoEsCancelableApp(estado)) {
         throw Exception('No se puede cancelar en este estado.');
       }
 

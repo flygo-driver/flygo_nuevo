@@ -11,8 +11,10 @@ import 'package:flygo_nuevo/servicios/active_trip_service.dart';
 import 'package:flygo_nuevo/servicios/bola_nav_coordination_guard.dart';
 import 'package:flygo_nuevo/servicios/bola_pueblo_firestore_sync.dart';
 import 'package:flygo_nuevo/servicios/bola_pueblo_repo.dart';
+import 'package:flygo_nuevo/servicios/cliente_viaje_activo_gate.dart';
 import 'package:flygo_nuevo/servicios/navigation_service.dart';
 import 'package:flygo_nuevo/servicios/viajes_repo.dart';
+import 'package:flygo_nuevo/utilidades/constante.dart' show rutaBolaPueblo;
 import 'package:flygo_nuevo/pantallas/comun/factura_bola_pueblo.dart';
 import 'package:flygo_nuevo/pantallas/comun/bola_pueblo_crear_publicacion_flow.dart';
 import 'package:flygo_nuevo/pantallas/comun/bola_pueblo_viaje_activo_page.dart';
@@ -20,8 +22,11 @@ import 'package:flygo_nuevo/widgets/bola_post_factura_reopen_guard.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:flygo_nuevo/pantallas/comun/bola_pueblo_visual.dart';
+import 'package:flygo_nuevo/modelo/tarifas_tramos_config.dart';
+import 'package:flygo_nuevo/utils/vehiculo_solicitado_pool.dart';
 import 'package:flygo_nuevo/widgets/bola_pueblo_negociacion_ui.dart';
 import 'package:flygo_nuevo/widgets/bola_pueblo_oferta_rapida_sheet.dart';
+import 'package:flygo_nuevo/utils/bola_ahorro_pool_isolation.dart';
 export 'package:flygo_nuevo/pantallas/comun/bola_pueblo_visual.dart';
 
 double _pctComisionDesdeDoc(Map<String, dynamic> data) {
@@ -625,6 +630,7 @@ class BolaPuebloDialogs {
     required bool esTaxista,
     NavigatorState? preNav,
     BuildContext? context,
+    bool desdeAccionUsuario = false,
   }) async {
     NavigatorState? nav = preNav ?? NavigationService.navigatorKey.currentState;
     if ((nav == null || !nav.mounted) &&
@@ -634,7 +640,11 @@ class BolaPuebloDialogs {
     }
     if (nav == null || !nav.mounted) return;
 
-    await BolaPuebloRepo.reconciliarSesionBolaAtascada();
+    if (desdeAccionUsuario) {
+      unawaited(BolaPuebloRepo.reconciliarSesionBolaAtascada());
+    } else {
+      await BolaPuebloRepo.reconciliarSesionBolaAtascada();
+    }
 
     String estadoBola = '';
     try {
@@ -648,7 +658,12 @@ class BolaPuebloDialogs {
 
     // Fase recogida (antes de abordar): pantalla Bola en vivo — mapa, ETA, pasos.
     if (estadoBola == 'acordada') {
-      if (!BolaNavCoordinationGuard.tryClaimOperativoNav(bolaId)) return;
+      if (!BolaNavCoordinationGuard.tryClaimOperativoNav(
+        bolaId,
+        force: desdeAccionUsuario,
+      )) {
+        return;
+      }
       ActiveTripService.mantenerOverlayViajeEnShell(const Duration(seconds: 90));
       if (esTaxista) {
         ActiveTripService.bloquearShellTaxistaTrasAceptar(
@@ -706,7 +721,50 @@ class BolaPuebloDialogs {
       return;
     }
 
-    if (!BolaNavCoordinationGuard.tryClaimOperativoNav(bolaId)) return;
+    if (!esTaxista &&
+        BolaAhorroPoolIsolation.activo &&
+        (estadoBola == 'en_curso' || estadoBola == 'acordada')) {
+      if (!BolaNavCoordinationGuard.tryClaimOperativoNav(
+        bolaId,
+        force: desdeAccionUsuario,
+      )) {
+        return;
+      }
+      ActiveTripService.cancelarMantenimientoOverlayViaje();
+      if (nav.mounted) {
+        await NavigationService.clearAndGoPage(
+          preNav: nav,
+          page: BolaPuebloViajeActivoPage(bolaId: bolaId),
+        );
+        ActiveTripService.notificarRebuildShell();
+      }
+      return;
+    }
+
+    if (!esTaxista && estadoBola == 'en_curso') {
+      final bool poolListo =
+          await ViajesRepo.clienteBolaListoParaOverlayPoolEnCurso(
+        bolaId: bolaId,
+        viajeIdHint: viajeId,
+      );
+      if (!nav.mounted) return;
+      if (!poolListo) {
+        ActiveTripService.cancelarMantenimientoOverlayViaje();
+        await NavigationService.clearAndGoPage(
+          preNav: nav,
+          page: BolaPuebloViajeActivoPage(bolaId: bolaId),
+        );
+        ActiveTripService.notificarRebuildShell();
+        return;
+      }
+    }
+
+    if (!BolaNavCoordinationGuard.tryClaimOperativoNav(
+      bolaId,
+      force: desdeAccionUsuario,
+    )) {
+      return;
+    }
 
     ActiveTripService.mantenerOverlayViajeEnShell(const Duration(seconds: 90));
 
@@ -740,8 +798,35 @@ class BolaPuebloDialogs {
         timeout: const Duration(seconds: 10),
       );
     }
-    await NavigationService.clearAndGoViajeEnCursoCliente(preNav: nav);
+    await NavigationService.clearAndGoViajeEnCursoCliente(
+      preNav: nav,
+      forzarReabrir: desdeAccionUsuario,
+    );
     ActiveTripService.notificarRebuildShell();
+  }
+
+  /// Entrada rápida desde Home / Experiencias (usa estado del stream si hay).
+  static Future<void> entrarBolaDesdeCliente({
+    required BuildContext context,
+    Map<String, String>? bolaActiva,
+  }) async {
+    if (!context.mounted) return;
+    final String? id = bolaActiva?['id']?.trim();
+    final String estado = (bolaActiva?['estado'] ?? '').trim();
+    if (id != null && id.isNotEmpty) {
+      await abrirModoViajeBolaPorId(
+        context: context,
+        bolaId: id,
+        desdeAccionUsuario: true,
+        estadoHint: estado.isNotEmpty ? estado : null,
+      );
+      return;
+    }
+    if (!await ClienteViajeActivoGate.intentarEntrarTableroBola(context)) {
+      return;
+    }
+    if (!context.mounted) return;
+    Navigator.of(context, rootNavigator: true).pushNamed(rutaBolaPueblo);
   }
 
   /// Abre el flujo correcto según estado (tablero parcial, Mi viaje en curso, etc.).
@@ -749,6 +834,8 @@ class BolaPuebloDialogs {
     required BuildContext context,
     required String bolaId,
     NavigatorState? preNav,
+    bool desdeAccionUsuario = false,
+    String? estadoHint,
   }) async {
     final String bid = bolaId.trim();
     if (bid.isEmpty) return;
@@ -760,26 +847,71 @@ class BolaPuebloDialogs {
     if (nav == null || !nav.mounted) return;
     final NavigatorState navigator = nav;
 
+    final String hint = (estadoHint ?? '').trim();
+    if (desdeAccionUsuario && hint.isNotEmpty) {
+      if (hint == 'acordada' || hint == 'en_curso') {
+        ActiveTripService.cancelarMantenimientoOverlayViaje();
+        await NavigationService.clearAndGoPage(
+          preNav: navigator,
+          page: BolaPuebloViajeActivoPage(bolaId: bid),
+        );
+        ActiveTripService.notificarRebuildShell();
+        return;
+      }
+      if (hint == 'abierta') {
+        await NavigationService.clearAndGoBolaTablero(preNav: navigator);
+        return;
+      }
+    }
+
     try {
-      final DocumentSnapshot<Map<String, dynamic>> snap =
-          await FirebaseFirestore.instance
+      DocumentSnapshot<Map<String, dynamic>> snap;
+      try {
+        snap = await FirebaseFirestore.instance
+            .collection('bolas_pueblo')
+            .doc(bid)
+            .get(const GetOptions(source: Source.cache));
+        if (!snap.exists) {
+          snap = await FirebaseFirestore.instance
               .collection('bolas_pueblo')
               .doc(bid)
               .get();
+        }
+      } catch (_) {
+        snap = await FirebaseFirestore.instance
+            .collection('bolas_pueblo')
+            .doc(bid)
+            .get();
+      }
       if (!navigator.mounted) return;
       final Map<String, dynamic> d = snap.data() ?? <String, dynamic>{};
       final String estado = (d['estado'] ?? '').toString().trim();
       final String uid = (FirebaseAuth.instance.currentUser?.uid ?? '').trim();
       final String uidTx = (d['uidTaxista'] ?? '').toString().trim();
-      final String uidCli = (d['uidCliente'] ?? '').toString().trim();
+      final bool esTaxista = uid.isNotEmpty && uid == uidTx;
+      final bool esCliente = uid.isNotEmpty &&
+          BolaPuebloRepo.clienteTieneBolaActivaEnDoc(d, uid);
       if ((estado == 'acordada' || estado == 'en_curso') &&
-          uid.isNotEmpty &&
-          (uid == uidTx || uid == uidCli)) {
+          (esTaxista || esCliente)) {
+        // Desde home/experiencias: pantalla Bola (mapa + pasos), no overlay taxi vacío.
+        if (desdeAccionUsuario && esCliente) {
+          print(
+            '[BOLA_AHORRO] tap home → BolaPuebloViajeActivoPage bola=$bid estado=$estado',
+          );
+          ActiveTripService.cancelarMantenimientoOverlayViaje();
+          await NavigationService.clearAndGoPage(
+            preNav: navigator,
+            page: BolaPuebloViajeActivoPage(bolaId: bid),
+          );
+          ActiveTripService.notificarRebuildShell();
+          return;
+        }
         await abrirViajeEnCursoOperativoBola(
           bolaId: bid,
-          esTaxista: uid == uidTx,
+          esTaxista: esTaxista,
           preNav: navigator,
           context: context.mounted ? context : null,
+          desdeAccionUsuario: desdeAccionUsuario,
         );
         return;
       }
@@ -805,6 +937,7 @@ class BolaPuebloDialogs {
   static Future<void> _navegarTrasBolaAcordada({
     required NavigatorState? preNav,
     required String bolaId,
+    bool desdeAccionUsuario = false,
   }) async {
     try {
       final DocumentSnapshot<Map<String, dynamic>> snap =
@@ -822,15 +955,16 @@ class BolaPuebloDialogs {
       final String uid =
           (FirebaseAuth.instance.currentUser?.uid ?? '').trim();
       final String uidTx = (d['uidTaxista'] ?? '').toString().trim();
-      final String uidCli = (d['uidCliente'] ?? '').toString().trim();
       final bool esTaxista = uid.isNotEmpty && uid == uidTx;
-      final bool esCliente = uid.isNotEmpty && uid == uidCli;
+      final bool esCliente = uid.isNotEmpty &&
+          BolaPuebloRepo.clienteTieneBolaActivaEnDoc(d, uid);
 
       if (esTaxista || esCliente) {
         await abrirViajeEnCursoOperativoBola(
           bolaId: bolaId,
           esTaxista: esTaxista,
           preNav: preNav,
+          desdeAccionUsuario: desdeAccionUsuario,
         );
         return;
       }
@@ -983,7 +1117,7 @@ class BolaPuebloDialogs {
     if (result == null) return;
     try {
       onBusy(true);
-      await BolaPuebloRepo.crearPublicacion(
+      final String bolaId = await BolaPuebloRepo.crearPublicacion(
         uid: uid,
         rol: rol,
         nombre: nombre,
@@ -999,12 +1133,31 @@ class BolaPuebloDialogs {
         destinoLon: result.destinoLon,
         pasajeros: result.pasajeros,
         montoPropuestoRd: result.montoPropuestoRd,
+        tipoVehiculoPreferido: result.tipoVehiculoPreferido,
       );
       if (!context.mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        BolaPuebloTheme.snack(context, 'Publicación creada'),
+        BolaPuebloTheme.snack(
+          context,
+          tipo.trim().toLowerCase() == 'pedido'
+              ? 'Pedido publicado. Negociá tarifa en el tablero; al acordar entrás al viaje en vivo.'
+              : 'Publicación creada',
+        ),
       );
-      // Bola queda abierta: seguir en tablero hasta acordar tarifa (no modo viaje).
+      final NavigatorState? nav =
+          NavigationService.navigatorKey.currentState;
+      if (nav != null && nav.mounted) {
+        await NavigationService.clearAndGoBolaTablero(preNav: nav);
+      } else if (context.mounted) {
+        await NavigationService.clearAndGoBolaTablero(
+          preNav: Navigator.of(context, rootNavigator: true),
+        );
+      }
+      if (bolaId.trim().isNotEmpty) {
+        debugPrint(
+          '[BOLA_AHORRO] crearPublicacion OK bolaId=$bolaId → tablero',
+        );
+      }
     } catch (e) {
       if (!context.mounted) return;
       ScaffoldMessenger.of(context)
@@ -1307,6 +1460,32 @@ class BolaPuebloDialogs {
       ),
     );
     await Future<void>.delayed(const Duration(milliseconds: 400));
+  }
+
+  static Future<void> trasAceptarAcuerdoBola({
+    required BuildContext context,
+    required String bolaId,
+    required BolaAceptarAcuerdoResult resultado,
+    NavigatorState? preNav,
+  }) async {
+    if (!context.mounted) return;
+    if (!resultado.espejoSincronizado) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        BolaPuebloTheme.snack(
+          context,
+          'No se pudo crear el viaje espejo. Volvé a tocar Aceptar.',
+          error: true,
+        ),
+      );
+      return;
+    }
+    await mostrarPostAceptarOfertaDialog(context);
+    if (!context.mounted) return;
+    await _navegarTrasBolaAcordada(
+      preNav: preNav ?? NavigationService.navigatorKey.currentState,
+      bolaId: bolaId,
+      desdeAccionUsuario: true,
+    );
   }
 
   static Future<void> confirmarCancelarAcuerdoBola({
@@ -1651,18 +1830,19 @@ class BolaPuebloDialogs {
           final NavigatorState? navAntesDeCrear =
               NavigationService.navigatorKey.currentState ??
                   Navigator.of(parentContext, rootNavigator: true);
-          await BolaPuebloRepo.aceptarOferta(
+          final resultado = await BolaPuebloRepo.aceptarOferta(
             bolaId: bolaId,
             ofertaId: ofertaId,
           );
           if (sheetCtx.mounted) Navigator.pop(sheetCtx);
           if (parentContext.mounted) {
-            await mostrarPostAceptarOfertaDialog(parentContext);
+            await trasAceptarAcuerdoBola(
+              context: parentContext,
+              bolaId: bolaId,
+              resultado: resultado,
+              preNav: navAntesDeCrear,
+            );
           }
-          await _navegarTrasBolaAcordada(
-            preNav: navAntesDeCrear,
-                                                            bolaId: bolaId,
-          );
         },
         descartar: (sheetCtx, ofertaId) async {
           final ok = await showDialog<bool>(
@@ -1852,6 +2032,28 @@ class BolaPuebloDialogs {
     }
   }
 
+  static Future<void> _esperarBolaEstadoFinalizada(String bolaId) async {
+    final String id = bolaId.trim();
+    if (id.isEmpty) return;
+    for (int i = 0; i < 28; i++) {
+      try {
+        final DocumentSnapshot<Map<String, dynamic>> snap =
+            await FirebaseFirestore.instance
+                .collection('bolas_pueblo')
+                .doc(id)
+                .get(
+                  i == 0
+                      ? const GetOptions()
+                      : const GetOptions(source: Source.server),
+                );
+        final String estado =
+            (snap.data()?['estado'] ?? '').toString().trim().toLowerCase();
+        if (estado == 'finalizada') return;
+      } catch (_) {}
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+    }
+  }
+
   /// Conductor: cierra el viaje espejo en `viajes` (mismo flujo que «Mi viaje en curso»).
   /// Tras abrir Maps/Waze o «Continuar sin mapa» en prueba en casa.
   static Future<void> finalizarBolaTaxistaOperativo(
@@ -1893,6 +2095,7 @@ class BolaPuebloDialogs {
       }
 
       final outcome = await ViajesRepo.completarViajePorTaxista(vid);
+      await _esperarBolaEstadoFinalizada(bolaId.trim());
       unawaited(BolaPuebloFirestoreSync.postCompletarViajeEspejo(vid));
 
       if (!context.mounted) return;
@@ -1964,6 +2167,12 @@ class BolaPuebloDialogs {
           role: role,
           uid: uidActor.trim(),
         );
+        if (context.mounted) {
+          await NavigationService.salirModoViajeBola(
+            context,
+            esTaxista: role == 'taxista',
+          );
+        }
       }
 
       if (!context.mounted) return;
@@ -2153,7 +2362,30 @@ class _BolaEnCursoDestinoAccionesState extends State<BolaEnCursoDestinoAcciones>
               ),
             ),
           ],
-        ] else ...[
+        ] else if (widget.soyClienteAsignado) ...[
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              style: BolaPuebloUi.filledSecondary.copyWith(
+                minimumSize: const WidgetStatePropertyAll(Size(double.infinity, 52)),
+              ),
+              onPressed: widget.destino.trim().isEmpty
+                  ? null
+                  : () => BolaPuebloNav.abrirSelectorSoloDestino(
+                        context,
+                        destinoLabel: widget.destino,
+                        destinoLat: widget.destinoLat,
+                        destinoLon: widget.destinoLon,
+                        bolaIdMarcarNav: widget.bolaId,
+                      ),
+              icon: const Icon(Icons.navigation_rounded, size: 22),
+              label: const Text(
+                'Navegar al destino',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
           SizedBox(
             width: double.infinity,
             child: FilledButton.icon(
@@ -2167,41 +2399,8 @@ class _BolaEnCursoDestinoAccionesState extends State<BolaEnCursoDestinoAcciones>
               ),
               icon: const Icon(Icons.flag_rounded, size: 24),
               label: const Text(
-                'Llegamos',
+                'Llegamos — ver factura',
                 style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
-              ),
-            ),
-          ),
-        ],
-        if (widget.viajeEspejoId.isNotEmpty) ...[
-          const SizedBox(height: 12),
-          SizedBox(
-            width: double.infinity,
-            child: OutlinedButton.icon(
-              style: BolaPuebloUi.outlineAccent(context),
-              onPressed: () {
-                final NavigatorState? nav =
-                    NavigationService.navigatorKey.currentState ??
-                        Navigator.of(context, rootNavigator: true);
-                if (widget.soyTaxistaAsignado) {
-                  unawaited(
-                    NavigationService.clearAndGoViajeEnCursoTaxista(
-                      preNav: nav,
-                    ),
-                  );
-                } else {
-                  unawaited(
-                    NavigationService.clearAndGoViajeEnCursoCliente(
-                      preNav: nav,
-                    ),
-                  );
-                }
-              },
-              icon: const Icon(Icons.local_taxi_rounded, size: 20),
-              label: Text(
-                widget.soyTaxistaAsignado
-                    ? 'Mi viaje en curso'
-                    : 'Mi viaje en curso',
               ),
             ),
           ),
@@ -2620,21 +2819,6 @@ class BolaClientePedirPedidoPanel extends StatelessWidget {
 
 /// Taxista en acordada: un solo listado (encuentro → abordo → código).
 class BolaTaxistaAcordadaFlow extends StatefulWidget {
-  const BolaTaxistaAcordadaFlow({
-    super.key,
-    required this.docId,
-    required this.user,
-    required this.origen,
-    required this.destino,
-    required this.pickupConfirmadoServidor,
-    required this.uidPasajero,
-    required this.tipoPublicacion,
-    this.origenLat,
-    this.origenLon,
-    this.destinoLat,
-    this.destinoLon,
-  });
-
   final String docId;
   final User user;
   final String origen;
@@ -2648,6 +2832,25 @@ class BolaTaxistaAcordadaFlow extends StatefulWidget {
   final double? origenLon;
   final double? destinoLat;
   final double? destinoLon;
+
+  /// En [BolaPuebloViajeActivoPage]: acciones fijas abajo sin scroll anidado.
+  final bool embedEnDock;
+
+  const BolaTaxistaAcordadaFlow({
+    super.key,
+    required this.docId,
+    required this.user,
+    required this.origen,
+    required this.destino,
+    required this.pickupConfirmadoServidor,
+    required this.uidPasajero,
+    required this.tipoPublicacion,
+    this.origenLat,
+    this.origenLon,
+    this.destinoLat,
+    this.destinoLon,
+    this.embedEnDock = false,
+  });
 
   @override
   State<BolaTaxistaAcordadaFlow> createState() =>
@@ -2869,11 +3072,11 @@ class BolaTaxistaAcordadaFlowState extends State<BolaTaxistaAcordadaFlow>
         border: Border.all(color: c.outlineSoft.withValues(alpha: 0.45)),
       ),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 16, 14, 12),
-        child: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
+        padding: EdgeInsets.fromLTRB(14, widget.embedEnDock ? 10 : 16, 14, 10),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
               AnimatedSwitcher(
                 duration: const Duration(milliseconds: 260),
                 switchInCurve: Curves.easeOutCubic,
@@ -3063,11 +3266,13 @@ class BolaTaxistaAcordadaFlowState extends State<BolaTaxistaAcordadaFlow>
                       uid: widget.user.uid,
                 ),
               ],
-              SizedBox(height: BolaPuebloUi.bottomBarSafePadding(context).bottom),
+              if (!widget.embedEnDock)
+                SizedBox(
+                    height:
+                        BolaPuebloUi.bottomBarSafePadding(context).bottom),
             ],
           ),
         ),
-      ),
     );
   }
 
@@ -3423,17 +3628,17 @@ class _BolaPuebloContraofertasInboundState
                                           rootNavigator: true);
                               setState(() => _busy = 'acc:${d.id}');
                               try {
-                                await BolaPuebloRepo
+                                final resultado = await BolaPuebloRepo
                                     .aceptarContraofertaClienteBola(
                                   bolaId: widget.bolaId,
                                   ofertaId: d.id,
                                 );
                                 if (!context.mounted) return;
-                                await BolaPuebloDialogs
-                                    .mostrarPostAceptarOfertaDialog(context);
-                                await BolaPuebloDialogs._navegarTrasBolaAcordada(
-                                  preNav: navAntesDeCrear,
+                                await BolaPuebloDialogs.trasAceptarAcuerdoBola(
+                                  context: context,
                                   bolaId: widget.bolaId,
+                                  resultado: resultado,
+                                  preNav: navAntesDeCrear,
                                 );
                               } catch (e) {
                                 if (context.mounted) {
@@ -3605,17 +3810,17 @@ class _BolaPuebloContraofertasInboundClienteState
                                           rootNavigator: true);
                               setState(() => _busy = 'acc:${d.id}');
                               try {
-                                await BolaPuebloRepo
+                                final resultado = await BolaPuebloRepo
                                     .aceptarContraofertaConductorBola(
                                   bolaId: widget.bolaId,
                                   ofertaId: d.id,
                                 );
                                 if (!context.mounted) return;
-                                await BolaPuebloDialogs
-                                    .mostrarPostAceptarOfertaDialog(context);
-                                await BolaPuebloDialogs._navegarTrasBolaAcordada(
-                                  preNav: navAntesDeCrear,
+                                await BolaPuebloDialogs.trasAceptarAcuerdoBola(
+                                  context: context,
                                   bolaId: widget.bolaId,
+                                  resultado: resultado,
+                                  preNav: navAntesDeCrear,
                                 );
                               } catch (e) {
                                 if (context.mounted) {
@@ -3800,6 +4005,19 @@ class _BolaPuebloOfertaDescartadaListenerState
   Widget build(BuildContext context) => const SizedBox.shrink();
 }
 
+String _etiquetaVehiculoPreferidoPedidoBola(Map<String, dynamic> data) {
+  final raw = (data['tipoVehiculoPreferido'] ?? '').toString().trim();
+  if (raw.isEmpty ||
+      raw.toLowerCase() == 'cualquiera' ||
+      raw.toLowerCase() == 'cualquier') {
+    return '';
+  }
+  if (raw.toLowerCase() == 'motor') return 'Motor';
+  final norm = TarifasTramosConfig.normalizarClaveVehiculo(raw);
+  if (norm.isEmpty) return '';
+  return VehiculoSolicitadoPool.etiquetaLegible(norm);
+}
+
 /// Tarjeta de una publicación (misma lógica en pantalla Bola y pestaña taxista).
 class BolaPuebloPublicacionCard extends StatefulWidget {
   const BolaPuebloPublicacionCard({
@@ -3933,6 +4151,9 @@ class _BolaPuebloPublicacionCardState extends State<BolaPuebloPublicacionCard> {
         ? (c.isDark ? const Color(0xFFFFE082) : const Color(0xFFBF360C))
         : (c.isDark ? const Color(0xFFB9F6CA) : const Color(0xFF1B5E20));
     final String tipoEtiqueta = esPedido ? 'PIDE BOLA' : 'VOY PARA';
+    final String vehiculoPreferidoLabel = esPedido
+        ? _etiquetaVehiculoPreferidoPedidoBola(data)
+        : '';
     final IconData tipoIcon = esPedido
         ? Icons.person_pin_circle_rounded
         : Icons.directions_car_filled_rounded;
@@ -3990,6 +4211,33 @@ class _BolaPuebloPublicacionCardState extends State<BolaPuebloPublicacionCard> {
               runSpacing: 8,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
+                if (vehiculoPreferidoLabel.isNotEmpty &&
+                    esTaxistaRol &&
+                    estado == 'abierta')
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: c.isDark
+                          ? Colors.blue.withValues(alpha: 0.22)
+                          : Colors.blue.withValues(alpha: 0.12),
+                      borderRadius:
+                          BorderRadius.circular(BolaPuebloUi.radiusSmall),
+                      border: Border.all(
+                        color: Colors.blue.withValues(alpha: 0.45),
+                      ),
+                    ),
+                    child: Text(
+                      'Piden: $vehiculoPreferidoLabel',
+                      style: TextStyle(
+                        color: c.isDark
+                            ? Colors.lightBlue.shade200
+                            : Colors.blue.shade900,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ),
                 Container(
                   padding:
                       const EdgeInsets.symmetric(horizontal: 11, vertical: 6),

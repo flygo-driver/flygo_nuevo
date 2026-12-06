@@ -18,6 +18,9 @@ import 'package:flygo_nuevo/widgets/metodo_pago_visual_badge.dart';
 import 'package:flygo_nuevo/utils/metodo_pago_viaje.dart';
 import 'package:flygo_nuevo/utils/precio_viaje_doc.dart';
 import 'package:flygo_nuevo/widgets/bola_post_factura_reopen_guard.dart';
+import 'package:flygo_nuevo/utils/fiscal_viaje_doc.dart';
+import 'package:flygo_nuevo/widgets/viaje_fiscal_cliente_stream_block.dart';
+import 'package:flygo_nuevo/widgets/factura_fiscal_en_comprobante.dart';
 
 double _pctComisionDesdeDoc(Map<String, dynamic> data) {
   final raw = data['comisionPct'];
@@ -400,14 +403,16 @@ class _FacturaBolaContent extends StatelessWidget {
           ),
         ],
         const SizedBox(height: 14),
+        _BolaFiscalViajeEspejoBlock(data: data, role: role),
+        const SizedBox(height: 14),
         _SectionCard(
           title: 'Aviso legal breve',
           tone: _SectionTone.muted,
           child: Text(
-            'Documento informativo generado electrónicamente a partir de los datos '
-            'registrados en la plataforma RAI al momento del cierre. Conservalo como respaldo '
-            'ante consultas o conciliaciones. Ante incidencias usá el chat de la publicación '
-            'o los canales de soporte oficiales de RAI.',
+            'Comprobante operativo Bola Ahorro (acuerdo y pago al conductor). Cuando aplica, '
+            'el comprobante fiscal timbrado DGII (e-NCF / Pronosoft) figura arriba, ligado al '
+            'viaje en la app. Conservá ambos ante consultas. Ante incidencias usá el chat de la '
+            'publicación o los canales de soporte oficiales de RAI.',
             style: tt.bodySmall?.copyWith(
               color: cs.onSurfaceVariant,
               height: 1.4,
@@ -441,6 +446,75 @@ class _FacturaBolaContent extends StatelessWidget {
 }
 
 enum _SectionTone { normal, highlight, muted }
+
+String _viajeIdFiscalDesdeBola(Map<String, dynamic> data) {
+  final String espejo = (data['viajeEspejoId'] ?? '').toString().trim();
+  if (espejo.isNotEmpty) return espejo;
+  return (data['viajeCompletadoId'] ?? '').toString().trim();
+}
+
+/// Misma factura DGII que viaje RAI, leyendo `viajes/{espejo}` cuando el Bola tiene viaje en app.
+class _BolaFiscalViajeEspejoBlock extends StatelessWidget {
+  const _BolaFiscalViajeEspejoBlock({
+    required this.data,
+    required this.role,
+  });
+
+  final Map<String, dynamic> data;
+  final String role;
+
+  @override
+  Widget build(BuildContext context) {
+    final TextTheme tt = Theme.of(context).textTheme;
+    final ColorScheme cs = Theme.of(context).colorScheme;
+    final String viajeId = _viajeIdFiscalDesdeBola(data);
+
+    return ViajeFiscalClienteStreamBlock(
+      viajeId: viajeId,
+      role: role,
+      omitirEleccionSiEmitida: true,
+      sinViajeEnlazadoChild: _SectionCard(
+        title: 'Factura electrónica DGII',
+        tone: _SectionTone.muted,
+        child: Text(
+          'Este cierre no tiene viaje enlazado en RAI. Solo aplica este comprobante '
+          'operativo del acuerdo Bola; no hay timbrado automático Pronosoft en este flujo.',
+          style: tt.bodySmall?.copyWith(
+            color: cs.onSurfaceVariant,
+            height: 1.35,
+          ),
+        ),
+      ),
+      viajeInexistenteChild: _SectionCard(
+        title: 'Factura electrónica DGII',
+        tone: _SectionTone.muted,
+        child: Text(
+          'El viaje enlazado aún no está disponible. Si el conductor finaliza en '
+          '«Mi viaje en curso», aquí aparecerá el e-NCF cuando Pronosoft lo timbre.',
+          style: tt.bodySmall?.copyWith(
+            color: cs.onSurfaceVariant,
+            height: 1.35,
+          ),
+        ),
+      ),
+      viajeNoCompletadoChild: _SectionCard(
+        title: 'Factura electrónica DGII',
+        tone: _SectionTone.highlight,
+        child: Text(
+          'El conductor debe tocar «Finalizar viaje» en Mi viaje en curso (RAI Driver). '
+          'Al completarse, RAI dispara Pronosoft igual que en un viaje pool: e-NCF, ITBIS '
+          'sobre comisión de plataforma y PDF DGII cuando corresponda.',
+          style: tt.bodyMedium?.copyWith(height: 1.35),
+        ),
+      ),
+      taxistaReferenciaChild: (context, viajeData) => FacturaFiscalEnComprobante(
+        viajeId: _viajeIdFiscalDesdeBola(data),
+        data: viajeData,
+        role: 'taxista',
+      ),
+    );
+  }
+}
 
 class _DocBanner extends StatelessWidget {
   const _DocBanner({required this.cs, required this.tt});

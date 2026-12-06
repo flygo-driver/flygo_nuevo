@@ -3,6 +3,7 @@ import 'package:flygo_nuevo/modelo/recargo_condiciones_cotizacion.dart';
 import 'package:flygo_nuevo/servicios/directions_service.dart';
 import 'package:flygo_nuevo/servicios/recargo_condiciones_service.dart';
 import 'package:flygo_nuevo/servicios/recargo_zona_dificil_service.dart';
+import 'package:flygo_nuevo/servicios/tarifa_demanda_service.dart';
 import 'package:flygo_nuevo/servicios/tarifa_inteligente_service.dart';
 import 'package:flygo_nuevo/servicios/tarifa_urbana_tiempo.dart';
 
@@ -18,6 +19,47 @@ void main() {
       secondsInTraffic: minTrafico * 60,
     );
   }
+
+  test('luperon a km 9 duarte dia claro cerca uber 249-309', () {
+    const recargoClaro = RecargoCondicionesCotizacion(
+      horaPico: false,
+      lluvia: false,
+      tapon: false,
+      pctHoraPico: 0,
+      pctLluvia: 0,
+      pctTapon: 0,
+      pctTotal: 0,
+      recargoRd: 0,
+      precioAntesRecargoRd: 0,
+      precioDespuesRecargoRd: 0,
+      ratioTrafico: 1.08,
+      minutosSinTrafico: 16,
+      minutosConTrafico: 18,
+      modoRecargo: 'demanda_unificada',
+    );
+    final urbano = TarifaUrbanaTiempo.calcular(
+      directions: ruta(km: 9.0, minLibre: 16, minTrafico: 18),
+      baseRd: 50,
+      porKmLocal: 22,
+      minimoLocalRd: 150,
+      claveVehiculo: 'Carro',
+    );
+    final demanda = TarifaDemandaService.aplicar(
+      precioRd: urbano.nucleoRd,
+      distanciaKm: 9,
+      claveVehiculo: 'Carro',
+      recargoBase: recargoClaro,
+      momentoRd: DateTime.utc(2026, 9, 17, 18, 0),
+      latOrigen: 18.486,
+      lonOrigen: -69.905,
+      latDestino: 18.505,
+      lonDestino: -70.025,
+      urbanoTiempo: true,
+    );
+    expect(demanda.precioRd, greaterThanOrEqualTo(240));
+    expect(demanda.precioRd, lessThanOrEqualTo(320));
+    expect(demanda.contexto.aplicaZonaDificil, isFalse);
+  });
 
   test('luperon a juan baron corto acerca minimo 200', () {
     final res = TarifaUrbanaTiempo.calcular(
@@ -39,7 +81,7 @@ void main() {
       minimoLocalRd: 150,
       claveVehiculo: 'Carro',
     );
-    expect(urbano.nucleoRd, greaterThan(520));
+    expect(urbano.nucleoRd, greaterThan(400));
 
     const baseRecargo = RecargoCondicionesCotizacion(
       horaPico: true,
@@ -69,8 +111,8 @@ void main() {
       latDestino: 18.505,
       lonDestino: -70.025,
     );
-    expect(conZona.precioRd, greaterThan(850));
-    expect(conZona.precioRd, lessThan(1020));
+    expect(conZona.precioRd, greaterThan(650));
+    expect(conZona.precioRd, lessThan(900));
   });
 
   test('aeropuerto las americas con tarifa inteligente', () {
@@ -93,8 +135,8 @@ void main() {
       porKmVehiculo: 22,
       incluirFactorDistancia: false,
     );
-    expect(inteligente.precioRd, greaterThan(1000));
-    expect(inteligente.precioRd, lessThan(1250));
+    expect(inteligente.precioRd, greaterThan(960));
+    expect(inteligente.precioRd, lessThan(1020));
 
     final minibus = TarifaInteligenteService.aplicar(
       precioRd: 120 + 28 * 35,
@@ -108,7 +150,7 @@ void main() {
       baseVehiculo: 120,
       porKmVehiculo: 35,
     );
-    expect(minibus.precioRd, greaterThan(1800));
-    expect(minibus.precioRd, lessThan(2200));
+    expect(minibus.precioRd, greaterThan(1680));
+    expect(minibus.precioRd, lessThan(1800));
   });
 }

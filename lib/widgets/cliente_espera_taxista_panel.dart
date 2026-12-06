@@ -1,6 +1,8 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 
+import 'package:flygo_nuevo/widgets/cliente_viaje_sheet_policy.dart';
+
 import 'package:flygo_nuevo/design_system/rai_ds_colors.dart';
 import 'package:flygo_nuevo/modelo/viaje.dart';
 import 'package:flygo_nuevo/utils/formatos_moneda.dart';
@@ -131,6 +133,7 @@ class ClienteEsperaTaxistaPanel extends StatelessWidget {
                     const BorderRadius.vertical(top: Radius.circular(20)),
                 child: ListView(
                   controller: scrollController,
+                  physics: ClienteViajeSheetPolicy.scrollPhysics,
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
                   children: [
                     Center(

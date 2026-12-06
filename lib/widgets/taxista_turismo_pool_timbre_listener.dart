@@ -59,7 +59,8 @@ class _TaxistaTurismoPoolTimbreListenerState
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    _appEnForeground = state == AppLifecycleState.resumed;
+    _appEnForeground = state == AppLifecycleState.resumed ||
+        state == AppLifecycleState.inactive;
   }
 
   void _arrancar() {
@@ -153,6 +154,7 @@ class _TaxistaTurismoPoolTimbreListenerState
     if (!PoolTimbreSessionGuard.timbrePoolPermitido) return;
     final String myUid = FirebaseAuth.instance.currentUser?.uid ?? '';
     if (myUid.isEmpty) return;
+    if (!_appEnForeground) return;
     if (!await RolesService.getDisponibilidad(myUid)) return;
 
     final List<fs.QueryDocumentSnapshot<Map<String, dynamic>>> nuevas =

@@ -44,6 +44,47 @@ void main() {
       );
     });
 
+    test('clienteDebeAbrirOverlayTrasConfirmar — programar mañana espera', () {
+      final DateTime now = DateTime(2026, 8, 12, 10, 0).toUtc();
+      final DateTime pickupManana = now.add(const Duration(days: 1));
+      expect(
+        TripPublishWindows.clienteDebeAbrirOverlayTrasConfirmar(
+          pickupUtc: pickupManana,
+          nowUtc: now,
+          tabAhora: false,
+        ),
+        isFalse,
+      );
+    });
+
+    test('clienteDebeAbrirOverlayTrasConfirmar — tab ahora normal overlay', () {
+      final DateTime now = DateTime(2026, 8, 12, 10, 0).toUtc();
+      final DateTime pickupManana = now.add(const Duration(days: 1));
+      expect(
+        TripPublishWindows.clienteDebeAbrirOverlayTrasConfirmar(
+          pickupUtc: pickupManana,
+          nowUtc: now,
+          tabAhora: true,
+          tipoServicio: 'normal',
+        ),
+        isTrue,
+      );
+    });
+
+    test('clienteDebeAbrirOverlayTrasConfirmar — turismo mañana espera', () {
+      final DateTime now = DateTime(2026, 8, 12, 10, 0).toUtc();
+      final DateTime pickupManana = now.add(const Duration(days: 1));
+      expect(
+        TripPublishWindows.clienteDebeAbrirOverlayTrasConfirmar(
+          pickupUtc: pickupManana,
+          nowUtc: now,
+          tabAhora: true,
+          tipoServicio: 'turismo',
+        ),
+        isFalse,
+      );
+    });
+
     test('acceptAfter y startWindow alineados con pool lead 45 min', () {
       final DateTime now = DateTime(2026, 8, 12, 10, 0);
       final DateTime pickup = DateTime(2026, 8, 14, 8, 30);
@@ -113,14 +154,14 @@ void main() {
     });
 
     test('programado sin publishAt — bloqueado (datos incompletos)', () {
-      final DateTime now = DateTime(2026, 8, 12, 11, 0);
+      final DateTime now = DateTime.now();
       final Map<String, dynamic> doc = <String, dynamic>{
         'programado': true,
         'esAhora': false,
         'activo': false,
         'estado': 'pendiente',
-        'fechaHora': Timestamp.fromDate(now.add(const Duration(days: 1))),
-        'acceptAfter': Timestamp.fromDate(now.add(const Duration(days: 1))),
+        'fechaHora': Timestamp.fromDate(now.add(const Duration(days: 2))),
+        'acceptAfter': Timestamp.fromDate(now.add(const Duration(days: 2))),
       };
       expect(ViajePoolTaxistaGate.ventanaPublicacionYAceptacionOk(doc), isFalse);
       expect(

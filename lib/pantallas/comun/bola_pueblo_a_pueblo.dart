@@ -31,9 +31,8 @@ class _BolaPuebloAPuebloPageState extends State<BolaPuebloAPuebloPage> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
-      await BolaPuebloRepo.reconciliarSesionBolaAtascada();
-      if (mounted) setState(() {});
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(BolaPuebloRepo.reconciliarSesionBolaAtascada());
     });
   }
 

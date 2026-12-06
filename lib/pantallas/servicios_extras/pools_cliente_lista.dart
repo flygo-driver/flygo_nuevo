@@ -9,6 +9,7 @@ import 'package:flygo_nuevo/servicios/pool_share_link.dart';
 import 'package:flygo_nuevo/utils/hora_am_pm.dart';
 import 'package:flygo_nuevo/utils/telefono_viaje.dart';
 import 'package:flygo_nuevo/utils/pool_gira_banner_urls.dart';
+import 'package:flygo_nuevo/utils/pool_categoria_catalogo.dart';
 import 'package:flygo_nuevo/utils/pool_recaudo_central.dart';
 import 'package:flygo_nuevo/widgets/pool_promo_media.dart';
 import 'package:share_plus/share_plus.dart';
@@ -107,8 +108,14 @@ class _PoolsClienteListaState extends State<PoolsClienteLista> {
     return docs;
   }
 
-  Color _tipoColor(String tipo) {
-    switch (tipo.trim().toLowerCase()) {
+  Color _tipoColor(Map<String, dynamic> d) {
+    final chips = PoolCategoriaCatalogo.chipsParaPool(d);
+    if (chips.contains('consular')) return Colors.cyanAccent;
+    if (chips.contains('excursion')) return Colors.orangeAccent;
+    if (chips.contains('tour')) return Colors.deepPurpleAccent;
+    if (chips.contains('grupal')) return Colors.tealAccent;
+    final tipo = (d['tipo'] ?? '').toString().trim().toLowerCase();
+    switch (tipo) {
       case 'tour':
         return Colors.deepPurpleAccent;
       case 'excursion':
@@ -116,6 +123,9 @@ class _PoolsClienteListaState extends State<PoolsClienteLista> {
       case 'grupal':
       case 'grupales':
         return Colors.tealAccent;
+      case 'consular':
+      case 'consulares':
+        return Colors.cyanAccent;
       default:
         return Colors.blueAccent;
     }
@@ -148,23 +158,18 @@ class _PoolsClienteListaState extends State<PoolsClienteLista> {
   }
 
   bool _matchesTipo(Map<String, dynamic> d) {
+    return PoolCategoriaCatalogo.matchesFiltro(d, _tipoFiltro);
+  }
+
+  String _mensajeCatalogoVacio() {
     final f = _tipoFiltro.trim().toLowerCase();
-    if (f.isEmpty || f == 'todos') return true;
-    final tipo = (d['tipo'] ?? '').toString().trim().toLowerCase();
-    if (f == 'tour') {
-      return tipo == 'tour' ||
-          tipo == 'tours' ||
-          tipo == 'gira' ||
-          tipo == 'giras';
+    if (f.isNotEmpty && f != 'todos') {
+      return 'No hay salidas ${f.toUpperCase()} disponibles ahora.';
     }
-    if (f == 'consular') return tipo == 'consular' || tipo == 'consulares';
-    if (f == 'excursion') return tipo == 'excursion' || tipo == 'excursiones';
-    if (f == 'grupal') {
-      return tipo == 'grupal' ||
-          tipo == 'grupales' ||
-          tipo == 'viaje grupal';
+    if (_origenTown.trim().isNotEmpty && _origenTown != 'Todos') {
+      return 'No hay salidas próximas desde $_origenTown.';
     }
-    return tipo == f;
+    return 'No hay salidas próximas en este momento.';
   }
 
   DateTime _fechaSalida(Map<String, dynamic> d) {
@@ -442,7 +447,11 @@ $hashtags
                         ),
                         onSelected: (_) {
                           setState(() => _tipoFiltro = t);
-                          _arrancarAlertasGiras();
+                          unawaited(
+                            _procesarAlertasGirasCatalogo(
+                              esPrimeraEmisionSuscripcion: false,
+                            ),
+                          );
                         },
                       ),
                   ],
@@ -481,9 +490,13 @@ $hashtags
                 final docs = _filtrarDocsCatalogo(snap.data!);
                 if (docs.isEmpty) {
                   return Center(
-                    child: Text(
-                      'No hay salidas próximas desde este pueblo.',
-                      style: TextStyle(color: textMuted),
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Text(
+                        _mensajeCatalogoVacio(),
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: textMuted),
+                      ),
                     ),
                   );
                 }
@@ -690,17 +703,17 @@ $hashtags
                                       horizontal: 8, vertical: 2),
                                   decoration: BoxDecoration(
                                     color:
-                                        _tipoColor(tipo).withValues(alpha: .18),
+                                        _tipoColor(d).withValues(alpha: .18),
                                     borderRadius: BorderRadius.circular(999),
                                     border: Border.all(
-                                      color: _tipoColor(tipo)
+                                      color: _tipoColor(d)
                                           .withValues(alpha: .5),
                                     ),
                                   ),
                                   child: Text(
                                     badge,
                                     style: TextStyle(
-                                      color: _tipoColor(tipo),
+                                      color: _tipoColor(d),
                                       fontWeight: FontWeight.w700,
                                       fontSize: 11,
                                     ),

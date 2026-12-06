@@ -25,8 +25,8 @@ void main() {
       minimoLocalRd: 150,
       claveVehiculo: 'Carro',
     );
-    expect(res.nucleoRd, greaterThan(430));
-    expect(res.nucleoRd, lessThan(560));
+    expect(res.nucleoRd, greaterThan(360));
+    expect(res.nucleoRd, lessThan(480));
     expect(res.desglose['minutosConTrafico'], 30);
     expect(res.desglose['traficoFluido'], isFalse);
     expect(res.desglose['severidadTrafico'], 'fuerte');
@@ -40,8 +40,8 @@ void main() {
       minimoLocalRd: 150,
       claveVehiculo: 'Carro',
     );
-    expect(res.nucleoRd, greaterThan(620));
-    expect(res.nucleoRd, lessThan(820));
+    expect(res.nucleoRd, greaterThan(480));
+    expect(res.nucleoRd, lessThan(650));
   });
 
   test('mismo trayecto domingo sin tapón baja precio', () {
@@ -73,6 +73,19 @@ void main() {
       claveVehiculo: 'Carro',
     );
     expect(res.nucleoRd, greaterThanOrEqualTo(200));
+  });
+
+  test('luperon a km 9 duarte sin tapón cerca de mercado uber', () {
+    final res = TarifaUrbanaTiempo.calcular(
+      directions: ruta(km: 9.0, minLibre: 16, minTrafico: 18),
+      baseRd: 50,
+      porKmLocal: 22,
+      minimoLocalRd: 150,
+      claveVehiculo: 'Carro',
+    );
+    expect(res.nucleoRd, greaterThanOrEqualTo(240));
+    expect(res.nucleoRd, lessThanOrEqualTo(320));
+    expect(res.desglose['minutosExtraTapon'], lessThanOrEqualTo(3));
   });
 
   test('recargo multiplicativo lluvia y hora pico sobre urbano', () {

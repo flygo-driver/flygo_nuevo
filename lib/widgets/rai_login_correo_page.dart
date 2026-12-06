@@ -1,6 +1,7 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
+import 'package:flygo_nuevo/auth/problemas_entrada_page.dart';
 import 'package:flygo_nuevo/servicios/auth_service.dart';
 import 'package:flygo_nuevo/servicios/error_auth_es.dart';
 import 'package:flygo_nuevo/servicios/phone_auth_error_es.dart';
@@ -54,6 +55,30 @@ class _RaiLoginCorreoPageState extends State<RaiLoginCorreoPage> {
   void _snack(String msg) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  Future<void> _recuperarContrasena() async {
+    final email = _email.text.trim();
+    if (!email.contains('@')) {
+      _snack('Escribí un correo válido para enviar el enlace.');
+      return;
+    }
+    setState(() => _cargando = true);
+    try {
+      await AuthService().sendResetPasswordSinEnumerar(email);
+      if (!mounted) return;
+      _snack(mensajeRecuperacionCorreoGenerico());
+    } on FirebaseAuthException catch (e) {
+      if (e.code == 'too-many-requests') {
+        _snack(errorAuthEs(e));
+      } else {
+        _snack(mensajeRecuperacionCorreoGenerico());
+      }
+    } catch (_) {
+      _snack(mensajeRecuperacionCorreoGenerico());
+    } finally {
+      if (mounted) setState(() => _cargando = false);
+    }
   }
 
   Future<void> _entrar() async {
@@ -170,11 +195,33 @@ class _RaiLoginCorreoPageState extends State<RaiLoginCorreoPage> {
                     ? 'Mínimo 6 caracteres'
                     : null,
               ),
-              const SizedBox(height: 28),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed: _cargando ? null : _recuperarContrasena,
+                  child: const Text('¿Olvidaste tu contraseña?'),
+                ),
+              ),
+              const SizedBox(height: 8),
               raiBotonContinuar(
                 onPressed: _cargando ? null : _entrar,
                 label: 'Continuar',
                 cargando: _cargando,
+              ),
+              const SizedBox(height: 12),
+              TextButton(
+                onPressed: _cargando
+                    ? null
+                    : () {
+                        Navigator.of(context).push<void>(
+                          MaterialPageRoute<void>(
+                            builder: (_) => ProblemasEntradaPage(
+                              entradaRol: widget.entradaRol,
+                            ),
+                          ),
+                        );
+                      },
+                child: const Text('Problemas para entrar'),
               ),
             ],
           ),

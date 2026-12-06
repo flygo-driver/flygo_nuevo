@@ -5,6 +5,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import '../../modelo/viaje.dart';
 import '../../data/viaje_data.dart';
 import '../comun/factura_viaje.dart';
+import 'package:flygo_nuevo/widgets/cliente_recibo_pendiente_banner.dart';
 
 class HistorialCliente extends StatelessWidget {
   const HistorialCliente({super.key});
@@ -56,9 +57,12 @@ class HistorialCliente extends StatelessWidget {
                   );
                 }
                 return ListView.builder(
-                  itemCount: viajes.length,
+                  itemCount: viajes.length + 1,
                   itemBuilder: (context, index) {
-                    final v = viajes[index];
+                    if (index == 0) {
+                      return const ClienteReciboPendienteBanner();
+                    }
+                    final v = viajes[index - 1];
                     return Card(
                       color: Colors.grey[900],
                       margin: const EdgeInsets.symmetric(

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:flygo_nuevo/design_system/rai_ds_colors.dart';
 import 'package:flygo_nuevo/widgets/rai_asistente_launcher.dart';
 
 /// Botón flotante del asistente RAI: arrastrable y recuerda su posición.
@@ -87,8 +88,6 @@ class _RaiAsistenteFabState extends State<RaiAsistenteFab> {
   @override
   Widget build(BuildContext context) {
     final Offset pos = _currentPosition(context);
-    final ColorScheme cs = Theme.of(context).colorScheme;
-
     return Positioned(
       left: pos.dx,
       top: pos.dy,
@@ -115,25 +114,51 @@ class _RaiAsistenteFabState extends State<RaiAsistenteFab> {
               RaiAsistenteLauncher.abrirAsistente(context);
             }
           },
-          child: Material(
-            elevation: 6,
-            shadowColor: cs.primary.withValues(alpha: 0.45),
-            borderRadius: BorderRadius.circular(28),
-            color: cs.primary,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(28),
+              gradient: const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  RaiDsColors.neonSoft,
+                  RaiDsColors.neon,
+                ],
+              ),
+              border: Border.all(
+                color: RaiDsColors.neon.withValues(alpha: 0.45),
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: RaiDsColors.neon.withValues(alpha: 0.32),
+                  blurRadius: 18,
+                  spreadRadius: -4,
+                  offset: const Offset(0, 6),
+                ),
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.38),
+                  blurRadius: 12,
+                  offset: const Offset(0, 5),
+                ),
+              ],
+            ),
             child: SizedBox(
               height: _fabH,
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 14),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.auto_awesome_rounded,
-                        color: cs.onPrimary, size: 22),
-                    const SizedBox(width: 6),
+                  children: const [
+                    Icon(
+                      Icons.auto_awesome_rounded,
+                      color: Color(0xFF0A1610),
+                      size: 22,
+                    ),
+                    SizedBox(width: 6),
                     Text(
                       'RAI',
                       style: TextStyle(
-                        color: cs.onPrimary,
+                        color: Color(0xFF0A1610),
                         fontWeight: FontWeight.w800,
                         fontSize: 15,
                       ),

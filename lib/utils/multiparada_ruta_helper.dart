@@ -4,6 +4,9 @@ import 'package:geolocator/geolocator.dart';
 abstract final class MultiparadaRutaHelper {
   MultiparadaRutaHelper._();
 
+  /// Paradas intermedias máx. en multiparada pool (origen + estas + destino final).
+  static const int maxParadasIntermediasPool = 6;
+
   static const double metrosMinEntrePuntos = 40;
 
   /// Rutas corporativas (recogida empresa → bajadas): umbral más bajo que taxi.
@@ -90,6 +93,108 @@ abstract final class MultiparadaRutaHelper {
       }
     }
     return false;
+  }
+
+  static int multiparadaLegsTotalDesdeDoc(Map<String, dynamic> data) {
+    final dynamic raw = data['multiparadaLegsTotal'];
+    if (raw is num && raw.toInt() > 0) return raw.toInt().clamp(1, 999);
+    final wps = waypointsDesdeDoc(data);
+    if (wps.isNotEmpty) return wps.length + 1;
+    return 0;
+  }
+
+  /// Legs confirmados en Firestore (orden libre; fallback secuencial legacy).
+  static Set<int> legIndicesVisitadosDesdeDoc(
+    Map<String, dynamic> data, {
+    required int totalLegs,
+  }) {
+    final out = <int>{};
+    final dynamic raw = data['multiparadaParadasVisitadas'];
+    if (raw is List && raw.isNotEmpty) {
+      for (final dynamic item in raw) {
+        if (item is! Map) continue;
+        final dynamic idxRaw = item['legIndex'];
+        if (idxRaw is num && idxRaw.isFinite) {
+          final int idx = idxRaw.toInt();
+          if (idx >= 0 && idx < totalLegs) out.add(idx);
+        }
+      }
+      return out;
+    }
+    final dynamic doneRaw = data['multiparadaLegCompletadas'];
+    final int n = doneRaw is num ? doneRaw.toInt().clamp(0, totalLegs) : 0;
+    for (var i = 0; i < n; i++) {
+      out.add(i);
+    }
+    return out;
+  }
+
+  static bool multiparadaRutaCompletaDesdeDoc(Map<String, dynamic> data) {
+    if (data['multiparadaCompleta'] == true) return true;
+    if (!esViajeMultiparada(data)) return true;
+    final int total = multiparadaLegsTotalDesdeDoc(data);
+    if (total <= 0) return true;
+    return legIndicesVisitadosDesdeDoc(data, totalLegs: total).length >= total;
+  }
+
+  /// Primer índice de leg sin visitar (misma regla que taxista en curso).
+  static int? proximoLegIndexPendienteDesdeDoc(
+    Map<String, dynamic> data, {
+    required int totalLegs,
+  }) {
+    if (totalLegs <= 0) return null;
+    final visitados = legIndicesVisitadosDesdeDoc(data, totalLegs: totalLegs);
+    for (var i = 0; i < totalLegs; i++) {
+      if (!visitados.contains(i)) return i;
+    }
+    return null;
+  }
+
+  /// Referencia GPS para encadenar viajes: próximo leg pendiente o destino final.
+  static (double lat, double lon)? coordProximoMultiparadaDesdeDoc(
+    Map<String, dynamic> data,
+  ) {
+    if (!esViajeMultiparada(data)) return null;
+    if (multiparadaRutaCompletaDesdeDoc(data)) return null;
+    final wps = waypointsDesdeDoc(data);
+    if (wps.isEmpty) return null;
+    final int total = multiparadaLegsTotalDesdeDoc(data);
+    if (total <= 0) return null;
+    final int? pendiente = proximoLegIndexPendienteDesdeDoc(
+      data,
+      totalLegs: total,
+    );
+    if (pendiente == null) return null;
+    if (pendiente < wps.length) {
+      final w = wps[pendiente];
+      final double? la = coordLat(w);
+      final double? lo = coordLon(w);
+      if (la != null && lo != null && coordsValidas(la, lo)) {
+        return (la, lo);
+      }
+    }
+    if (pendiente >= wps.length) {
+      double? la;
+      double? lo;
+      for (final String lk in <String>['latDestino', 'destinoLat']) {
+        final dynamic x = data[lk];
+        if (x is num && x.isFinite) {
+          la = x.toDouble();
+          break;
+        }
+      }
+      for (final String ok in <String>['lonDestino', 'destinoLon']) {
+        final dynamic y = data[ok];
+        if (y is num && y.isFinite) {
+          lo = y.toDouble();
+          break;
+        }
+      }
+      if (la != null && lo != null && coordsValidas(la, lo)) {
+        return (la, lo);
+      }
+    }
+    return null;
   }
 
   /// 🔥 MEJORA: ahora NO elimina waypoints duplicados ni cercanos,

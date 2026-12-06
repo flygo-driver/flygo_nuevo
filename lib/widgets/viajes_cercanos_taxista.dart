@@ -17,6 +17,7 @@ import 'package:flygo_nuevo/utils/calculos/estados.dart';
 import 'package:flygo_nuevo/utils/formato_distancia_cercania.dart';
 import 'package:flygo_nuevo/utils/formatos_moneda.dart';
 import 'package:flygo_nuevo/utils/negocio_aliado_viaje_doc.dart';
+import 'package:flygo_nuevo/utils/vehiculo_solicitado_pool.dart';
 import 'package:flygo_nuevo/utils/viaje_pool_taxista_gate.dart';
 import 'package:flygo_nuevo/widgets/negocio_aliado_taxista_banner.dart';
 
@@ -175,6 +176,7 @@ class _ViajesCercanosTaxistaLayerState
   final Set<String> _prevCercanosIds = <String>{};
   bool _cercanosPrimeraEmision = true;
   String _poolModoConductor = TaxistaPoolModoConductor.vehiculo;
+  String _tipoVehiculoConductor = '';
 
   static const int _kQueryLimit = 100;
   static const int _kMostrarMax = 15;
@@ -208,11 +210,17 @@ class _ViajesCercanosTaxistaLayerState
       final DocumentSnapshot<Map<String, dynamic>> snap =
           await FirebaseFirestore.instance.collection('usuarios').doc(uid).get();
       if (!mounted) return;
-      final String modo = ViajePoolTaxistaGate.poolModoConductorDesdeUsuario(
-        snap.data(),
-      );
-      if (_poolModoConductor != modo) {
-        setState(() => _poolModoConductor = modo);
+      final Map<String, dynamic>? uData = snap.data();
+      final String modo =
+          ViajePoolTaxistaGate.poolModoConductorDesdeUsuario(uData);
+      final String tipoCond =
+          VehiculoSolicitadoPool.tipoConductorDesdeUsuario(uData);
+      if (_poolModoConductor != modo ||
+          tipoCond != _tipoVehiculoConductor) {
+        setState(() {
+          _poolModoConductor = modo;
+          _tipoVehiculoConductor = tipoCond;
+        });
         _applySortAndSetState();
       }
     } catch (_) {}
@@ -381,6 +389,7 @@ class _ViajesCercanosTaxistaLayerState
                   data,
                   uid,
                   poolModoConductor: _poolModoConductor,
+                  tipoVehiculoConductor: _tipoVehiculoConductor,
                 );
               })
               .toList(growable: false);

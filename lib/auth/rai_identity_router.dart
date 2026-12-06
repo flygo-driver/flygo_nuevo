@@ -3,6 +3,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 
+import 'package:flygo_nuevo/auth/conductor_tipo_servicio_state.dart';
+import 'package:flygo_nuevo/auth/onboarding_tipo_servicio_conductor.dart';
 import 'package:flygo_nuevo/auth/rai_identity_resolve.dart';
 import 'package:flygo_nuevo/auth/seleccion_usuario.dart';
 import 'package:flygo_nuevo/legal/legal_acceptance_service.dart';
@@ -264,6 +266,9 @@ class RaiIdentityRouter {
         );
       }
       PoolTimbreSessionGuard.activarSesionConductor();
+      if (ConductorTipoServicioState.necesitaElegirTipoServicio(data)) {
+        return const OnboardingTipoServicioConductor();
+      }
       if (OrganizadorGirasPerfilData.esOrganizadorGiras(data)) {
         if (!OrganizadorGirasPerfilData.registroCompleto(data)) {
           return const CompletarRegistroOrganizadorGiras();
@@ -293,14 +298,6 @@ class RaiIdentityRouter {
 
   /// Flujo [AuthCheck]: resuelve rol y devuelve widget destino (sin StreamBuilder de usuario).
   static Future<Widget> buildDestinationForAuthCheck(User user) async {
-    final accepted = await LegalAcceptanceService.hasAccepted(user.uid);
-    if (!accepted) {
-      return TermsPolicyScreen(
-        requireAcceptance: true,
-        onAccepted: () {},
-      );
-    }
-
     final rol = await RaiIdentityResolve.resolveRolSafe(user);
     debugPrint('[RAI_IDENTITY] auth_check uid=${user.uid} rol=$rol');
 
@@ -339,6 +336,9 @@ class RaiIdentityRouter {
           .doc(user.uid)
           .get();
       final data = uSnap.data() ?? <String, dynamic>{};
+      if (ConductorTipoServicioState.necesitaElegirTipoServicio(data)) {
+        return const OnboardingTipoServicioConductor();
+      }
       if (OrganizadorGirasPerfilData.esOrganizadorGiras(data)) {
         if (!OrganizadorGirasPerfilData.registroCompleto(data)) {
           return const CompletarRegistroOrganizadorGiras();
@@ -430,8 +430,10 @@ class _RaiUsuarioIdentityGateState extends State<RaiUsuarioIdentityGate> {
                   return TermsPolicyScreen(
                     requireAcceptance: true,
                     onAccepted: () {
-                      Navigator.of(context)
-                          .pushNamedAndRemoveUntil('/auth_check', (r) => false);
+                      setState(() {
+                        _legalFuture =
+                            LegalAcceptanceService.hasAccepted(widget.user.uid);
+                      });
                     },
                   );
                 }

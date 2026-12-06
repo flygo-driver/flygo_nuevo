@@ -17,6 +17,7 @@ import { buildAzulPaymentLaunchUrl } from "./azul_payment_page.js";
 import { getFinanceConfig } from "./finance.js";
 import { syncTaxistaBloqueoOperativo } from "./finance.js";
 import { acreditarRecargaPrepagoEnTx } from "./recarga_prepago_credit.js";
+import { emitirFiscalRecargaPrepagoSiAplica } from "./taxista_prepago_ledger.js";
 
 type AnyMap = Record<string, unknown>;
 
@@ -79,7 +80,10 @@ async function buscarRecargaPorAzulOrderId(azulOrderId: string): Promise<{
   return { recargaId: doc.id, data: (doc.data() ?? {}) as AnyMap };
 }
 
-async function buscarRecargaAbierta(uid: string): Promise<boolean> {
+async function buscarRecargaAbiertaTaxista(uid: string): Promise<{
+  recargaId: string;
+  data: AnyMap;
+} | null> {
   const estados = ["pendiente_verificacion", "pendiente_pago_azul"];
   for (const estado of estados) {
     const q = await db()
@@ -88,9 +92,12 @@ async function buscarRecargaAbierta(uid: string): Promise<boolean> {
       .where("estado", "==", estado)
       .limit(1)
       .get();
-    if (!q.empty) return true;
+    if (!q.empty) {
+      const doc = q.docs[0];
+      return { recargaId: doc.id, data: (doc.data() ?? {}) as AnyMap };
+    }
   }
-  return false;
+  return null;
 }
 
 /** Taxista: inicia recarga prepago con tarjeta (AZUL Payment Page). */
@@ -123,11 +130,64 @@ export const azulCreateRecargaTaxistaSession = onCall({ secrets: azulRuntimeSecr
     );
   }
 
-  if (await buscarRecargaAbierta(uid)) {
-    throw new HttpsError(
-      "failed-precondition",
-      "Ya tienes una recarga en curso. Completa o cancela antes de iniciar otra.",
-    );
+  const abierta = await buscarRecargaAbiertaTaxista(uid);
+  if (abierta) {
+    const estadoAbierta = String(abierta.data.estado ?? "").trim().toLowerCase();
+    if (estadoAbierta === "pendiente_verificacion") {
+      throw new HttpsError(
+        "failed-precondition",
+        "Ya tienes una recarga por transferencia en revisión. Espera antes de iniciar otra.",
+      );
+    }
+    if (estadoAbierta === "pendiente_pago_azul") {
+      const montoExistente = Number(
+        abierta.data.montoElegidoRd ?? abierta.data.montoDeclaradoRd ?? 0,
+      );
+      if (!Number.isFinite(montoExistente) || montoExistente < 200) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Recarga AZUL pendiente inválida. Cancelala e intenta de nuevo.",
+        );
+      }
+      if (Math.abs(montoExistente - montoRd) > 0.02) {
+        throw new HttpsError(
+          "failed-precondition",
+          `RECARGA_AZUL_MONTO_DISTINTO:${Number(montoExistente.toFixed(2))}`,
+        );
+      }
+      const azulOrderId = String(abierta.data.azulOrderId ?? "").trim();
+      if (!azulOrderId) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Recarga AZUL sin identificador. Cancelala e intenta de nuevo.",
+        );
+      }
+      const pagoAzulId = String(
+        abierta.data.pagoAzulId ?? `azul_recarga_${abierta.recargaId}`,
+      ).trim();
+      const montoCentsReuso = Math.round(montoExistente * 100);
+      const urls = paymentUrlsForRecarga(azulOrderId, azul.useStub);
+      logger.info("[azulCreateRecargaTaxistaSession] reutiliza sesión AZUL", {
+        uid,
+        recargaId: abierta.recargaId,
+        azulOrderId,
+        montoRd: montoExistente,
+      });
+      return {
+        ok: true,
+        wired: true,
+        reused: true,
+        recargaId: abierta.recargaId,
+        pagoAzulId,
+        azulOrderId,
+        montoRd: Number(montoExistente.toFixed(2)),
+        montoCents: montoCentsReuso,
+        paymentPageUrl: urls.paymentPageUrl,
+        paymentLaunchUrl: urls.paymentLaunchUrl,
+        useStub: azul.useStub,
+        message: "Reanudamos tu recarga pendiente en AZUL.",
+      };
+    }
   }
 
   const montoCents = Math.round(montoRd * 100);
@@ -272,6 +332,23 @@ export async function aplicarCapturaAzulRecargaTaxista(input: {
     await syncTaxistaBloqueoOperativo(uidTaxista);
   }
 
+  if (uidTaxista && !yaEstabaPagada) {
+    const recSnap = await db().collection("recargas_comision_taxista").doc(input.recargaId).get();
+    const m = (recSnap.data() ?? {}) as AnyMap;
+    const monto =
+      Number(m.montoDeclaradoRd ?? 0) ||
+      Number(m.montoElegidoRd ?? 0) ||
+      0;
+    if (monto > 0) {
+      await emitirFiscalRecargaPrepagoSiAplica({
+        recargaId: input.recargaId,
+        uidTaxista,
+        montoRd: monto,
+        metodoPago: "tarjeta",
+      });
+    }
+  }
+
   return { uidTaxista, yaEstabaPagada };
 }
 
@@ -348,6 +425,48 @@ export const azulSimularCapturaRecargaStub = onCall({ secrets: azulRuntimeSecret
 export function esPagoAzulRecargaTaxista(data: AnyMap | undefined): boolean {
   return String(data?.tipo ?? "").trim() === "recarga_taxista";
 }
+
+/** Taxista: cancela recarga con tarjeta pendiente (no acredita; permite nuevo monto). */
+export const azulCancelarRecargaTaxistaPendiente = onCall(
+  { secrets: azulRuntimeSecrets },
+  async (request) => {
+    if (!request.auth?.uid) throw new HttpsError("unauthenticated", "No autenticado");
+    const uid = request.auth.uid;
+    await assertTaxista(uid);
+
+    const recargaId =
+      typeof request.data?.recargaId === "string"
+        ? request.data.recargaId.trim()
+        : "";
+    if (!recargaId) throw new HttpsError("invalid-argument", "Falta recargaId");
+
+    const recSnap = await db().collection("recargas_comision_taxista").doc(recargaId).get();
+    if (!recSnap.exists) throw new HttpsError("not-found", "Recarga no encontrada");
+    const rec = (recSnap.data() ?? {}) as AnyMap;
+    if (String(rec.uidTaxista ?? "").trim() !== uid) {
+      throw new HttpsError("permission-denied", "No autorizado");
+    }
+    const estado = String(rec.estado ?? "").trim().toLowerCase();
+    if (estado !== "pendiente_pago_azul") {
+      throw new HttpsError(
+        "failed-precondition",
+        "Solo se puede cancelar una recarga con tarjeta pendiente.",
+      );
+    }
+
+    const pagoAzulId = String(rec.pagoAzulId ?? `azul_recarga_${recargaId}`).trim();
+    const azulOrderId = String(rec.azulOrderId ?? "").trim();
+    await aplicarFalloAzulRecargaTaxista({
+      recargaId,
+      pagoAzulId,
+      azulOrderId,
+    });
+
+    logger.info("[azulCancelarRecargaTaxistaPendiente]", { uid, recargaId });
+
+    return { ok: true, recargaId, estado: "rechazado" };
+  },
+);
 
 /** Taxista: reconcilia recarga AZUL al volver de la app (acredita + desbloqueo). */
 export const azulVerifyRecargaTaxista = onCall({ secrets: azulRuntimeSecrets }, async (request) => {

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'package:flygo_nuevo/pantallas/comun/soporte.dart';
@@ -6,6 +8,9 @@ import 'package:flygo_nuevo/servicios/logout.dart';
 import 'package:flygo_nuevo/shell/organizador_giras_shell.dart';
 import 'package:flygo_nuevo/widgets/avatar_circle.dart';
 import 'package:flygo_nuevo/widgets/cuenta_legal_tiles.dart';
+import 'package:flygo_nuevo/giras_agencia/giras_agencia_config_service.dart';
+import 'package:flygo_nuevo/giras_agencia/organizador_agencia_wallet_card.dart';
+import 'package:flygo_nuevo/servicios/finance_config_service.dart';
 import 'package:flygo_nuevo/widgets/organizador_giras_ventas_resumen.dart';
 
 /// Perfil del organizador de giras (sin documentos de chofer).
@@ -23,6 +28,8 @@ class OrganizadorGirasPerfilTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    unawaited(FinanceConfigService.ensureStarted());
+    unawaited(GirasAgenciaConfigService.ensureStarted());
     final cs = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
@@ -157,6 +164,7 @@ class OrganizadorGirasPerfilTab extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 16),
+                const OrganizadorAgenciaWalletCard(),
                 const OrganizadorGirasVentasResumen(),
                 const SizedBox(height: 16),
                 _sectionTitle(context, 'Mi cuenta'),

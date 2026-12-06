@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -5,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flygo_nuevo/config/recarga_bancaria_config.dart';
 import 'package:flygo_nuevo/servicios/cliente_verificacion_identidad_service.dart';
+import 'package:flygo_nuevo/servicios/finance_config_service.dart';
 import 'package:flygo_nuevo/servicios/pool_repo.dart';
 import 'package:flygo_nuevo/servicios/pool_share_link.dart';
 import 'package:flygo_nuevo/utils/hora_am_pm.dart';
@@ -14,6 +17,9 @@ import 'package:flygo_nuevo/utils/pool_recaudo_central.dart';
 import 'package:flygo_nuevo/utils/pools_producto_copy.dart';
 import 'package:flygo_nuevo/utils/telefono_viaje.dart';
 import 'package:flygo_nuevo/widgets/pool_gira_contenido_panel.dart';
+import 'package:flygo_nuevo/giras_agencia/azul_pool_reserva_service.dart';
+import 'package:flygo_nuevo/giras_agencia/giras_agencia_config_service.dart';
+import 'package:flygo_nuevo/giras_agencia/giras_agencia_pago_flags.dart';
 import 'package:flygo_nuevo/widgets/pool_promo_media.dart';
 import 'package:flygo_nuevo/widgets/pool_reserva_bauche_uploader.dart';
 import 'package:flygo_nuevo/pantallas/servicios_extras/pool_gira_ticket_page.dart';
@@ -35,11 +41,13 @@ class _PoolsClienteDetalleState extends State<PoolsClienteDetalle>
   static const Color _kGiraBorde = Color(0xFFF59E0B);
 
   int _seats = 1;
-  String _metodo = 'transferencia'; // 'transferencia' | 'efectivo'
+  String _metodo = 'transferencia'; // transferencia | efectivo | tarjeta
   bool _saving = false;
   String? _cancelandoReservaId;
   bool _yaCerroPorCancelacionGira = false;
   late final AnimationController _marqueeCtrl;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _financeCfgSub;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _girasCfgSub;
 
   static const String _concepto = 'Deposito reserva de cupos';
 
@@ -50,10 +58,36 @@ class _PoolsClienteDetalleState extends State<PoolsClienteDetalle>
       vsync: this,
       duration: const Duration(seconds: 14),
     )..repeat();
+    unawaited(_initFlagsPagoGira());
+  }
+
+  Future<void> _initFlagsPagoGira() async {
+    await Future.wait<void>([
+      FinanceConfigService.ensureStarted(),
+      GirasAgenciaConfigService.ensureStarted(),
+    ]);
+    if (!mounted) return;
+    setState(() {});
+    _financeCfgSub ??= FirebaseFirestore.instance
+        .collection('config')
+        .doc('finance')
+        .snapshots()
+        .listen((_) {
+      if (mounted) setState(() {});
+    });
+    _girasCfgSub ??= FirebaseFirestore.instance
+        .collection('config')
+        .doc('giras_agencia')
+        .snapshots()
+        .listen((_) {
+      if (mounted) setState(() {});
+    });
   }
 
   @override
   void dispose() {
+    _financeCfgSub?.cancel();
+    _girasCfgSub?.cancel();
     _marqueeCtrl.dispose();
     super.dispose();
   }
@@ -162,11 +196,16 @@ Reserva en RAI Driver: giras, excursiones y viajes en grupo por cupos.
     required String subtitle,
     required String groupValue,
     required ValueChanged<String> onChanged,
+    VoidCallback? onActivated,
   }) {
     final selected = value == groupValue;
     return InkWell(
       borderRadius: BorderRadius.circular(12),
-      onTap: () => onChanged(value),
+      onTap: () {
+        final changed = groupValue != value;
+        if (changed) onChanged(value);
+        if (changed) onActivated?.call();
+      },
       child: Container(
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
@@ -426,10 +465,16 @@ Reserva en RAI Driver: giras, excursiones y viajes en grupo por cupos.
           final titulo = nombreGira.isNotEmpty
               ? nombreGira
               : '$origen → $destino';
-          final total = (_seats * precioTotalPorSeat).toDouble();
+          final total = PoolRecaudoCentral.totalReservaRd(
+            pool: d,
+            asientos: _seats,
+          );
           final deposito = (total * depositPct);
           final restante = (total - deposito);
+          final idaYVueltaIncluida =
+              sentido.trim().toLowerCase() == 'ida_y_vuelta';
           final esCentral = PoolRecaudoCentral.esPoolCentral(d);
+          final tarjetaAzulOn = GirasAgenciaPagoFlags.tarjetaAzulDisponibleEnPool(d);
           final pctComision = PoolRecaudoCentral.pctComisionPool(
             d,
             fallbackPct: 10,
@@ -805,20 +850,33 @@ Reserva en RAI Driver: giras, excursiones y viajes en grupo por cupos.
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                        'Precio por persona: RD\$ ${precioTotalPorSeat.toStringAsFixed(0)}',
-                        style: const TextStyle(color: textSecondary)),
+                      'Precio por persona: RD\$ ${precioTotalPorSeat.toStringAsFixed(0)}'
+                      '${idaYVueltaIncluida ? ' (ida y vuelta incluidas)' : ''}',
+                      style: const TextStyle(color: textSecondary),
+                    ),
                     const SizedBox(height: 4),
-                    Text('Total: RD\$ ${total.toStringAsFixed(0)}',
-                        style: const TextStyle(
-                            color: textPrimary, fontWeight: FontWeight.w700)),
+                    Text(
+                      '${_seats == 1 ? '1 asiento' : '$_seats asientos'} × '
+                      'RD\$ ${precioTotalPorSeat.toStringAsFixed(0)} = '
+                      'RD\$ ${total.toStringAsFixed(0)}',
+                      style: const TextStyle(
+                        color: textPrimary,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
                     const SizedBox(height: 6),
                     if (esCentral) ...[
                       Text(
-                        'Transferís a RAI / Open ASK: RD\$ ${montoClienteCentral.toStringAsFixed(0)}',
+                        'Monto a pagar: RD\$ ${montoClienteCentral.toStringAsFixed(0)}',
                         style: const TextStyle(
                           color: accent,
                           fontWeight: FontWeight.w900,
                         ),
+                      ),
+                      const Text(
+                        'Un solo cobro por reserva (transferencia o tarjeta). '
+                        'No se multiplica el precio por ida y vuelta.',
+                        style: TextStyle(color: textFaint, fontSize: 12),
                       ),
                       Text(
                         'Comisión RAI (${pctComision.toStringAsFixed(0)}%) sobre esta reserva: RD\$ ${desgloseCentral.comisionRai.toStringAsFixed(0)}',
@@ -857,6 +915,41 @@ Reserva en RAI Driver: giras, excursiones y viajes en grupo por cupos.
                     const Text('Método de pago',
                         style: TextStyle(color: textSecondary)),
                     const SizedBox(height: 8),
+                    if (tarjetaAzulOn) ...[
+                      _metodoTile(
+                        value: 'tarjeta',
+                        groupValue: _metodo,
+                        onChanged: (v) => setState(() => _metodo = v),
+                        onActivated: () {
+                          if (_saving || left == 0 || !reservable) {
+                            if (left == 0 || !reservable) {
+                              _snack('No hay cupos disponibles para pagar.');
+                            }
+                            return;
+                          }
+                          unawaited(_reservar(
+                            seats: _seats,
+                            total: total,
+                            deposito: deposito,
+                            restante: restante,
+                            metodo: 'tarjeta',
+                            origen: origen,
+                            destino: destino,
+                            choferWhatsApp: choferWaContacto,
+                            bancoNombre: bancoNombre,
+                            bancoCuenta: bancoCuenta,
+                            bancoTipoCuenta: bancoTipoCuenta,
+                            bancoTitular: bancoTitular,
+                          ));
+                        },
+                        title: 'Tarjeta débito / crédito',
+                        subtitle:
+                            'Pagarás RD\$ ${montoClienteCentral.toStringAsFixed(0)} '
+                            '(${_seats == 1 ? '1 asiento' : '$_seats asientos'} × '
+                            'RD\$ ${precioTotalPorSeat.toStringAsFixed(0)}) con AZUL',
+                      ),
+                      const SizedBox(height: 10),
+                    ],
                     _metodoTile(
                       value: 'transferencia',
                       groupValue: _metodo,
@@ -1007,8 +1100,11 @@ Reserva en RAI Driver: giras, excursiones y viajes en grupo por cupos.
                             total: total,
                             deposito: deposito,
                             restante: restante,
-                            // Central (giras por cupos): siempre transferencia a RAI.
-                            metodo: esCentral ? 'transferencia' : _metodo,
+                            metodo: esCentral
+                                ? (_metodo == 'tarjeta' && tarjetaAzulOn
+                                    ? 'tarjeta'
+                                    : 'transferencia')
+                                : _metodo,
                             origen: origen,
                             destino: destino,
                             choferWhatsApp: choferWaContacto,
@@ -1017,8 +1113,16 @@ Reserva en RAI Driver: giras, excursiones y viajes en grupo por cupos.
                             bancoTipoCuenta: bancoTipoCuenta,
                             bancoTitular: bancoTitular,
                           ),
-                  icon: const Icon(Icons.event_seat),
-                  label: Text(_saving ? 'Reservando…' : 'Reservar asientos'),
+                  icon: Icon(
+                    _metodo == 'tarjeta' ? Icons.credit_card : Icons.event_seat,
+                  ),
+                  label: Text(
+                    _saving
+                        ? 'Procesando…'
+                        : _metodo == 'tarjeta'
+                            ? 'Pagar con tarjeta'
+                            : 'Reservar asientos',
+                  ),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: accent,
                     foregroundColor: Colors.black,
@@ -1085,7 +1189,12 @@ Reserva en RAI Driver: giras, excursiones y viajes en grupo por cupos.
 
       if (!mounted) return;
 
-      if (metodo == 'transferencia') {
+      if (metodo == 'tarjeta') {
+        await _iniciarPagoTarjetaGira(
+          poolId: widget.poolId,
+          reservaId: result.reservaId,
+        );
+      } else if (metodo == 'transferencia') {
         if (!result.recaudoCentral &&
             (bancoNombre.trim().isEmpty ||
                 bancoCuenta.trim().isEmpty ||
@@ -1115,6 +1224,52 @@ Reserva en RAI Driver: giras, excursiones y viajes en grupo por cupos.
       _snack('❌ $e');
     } finally {
       if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _iniciarPagoTarjetaGira({
+    required String poolId,
+    required String reservaId,
+  }) async {
+    try {
+      final session = await AzulPoolReservaService.createSession(
+        poolId: poolId,
+        reservaId: reservaId,
+      );
+      if (!mounted) return;
+      if (session.omitido) {
+        _snack('Pago con tarjeta no está habilitado.');
+        return;
+      }
+      if (session.notConfigured) {
+        _snack(session.message ?? 'AZUL no configurado.');
+        return;
+      }
+      if (session.alreadyPaid) {
+        _snack('Este asiento ya está pagado.');
+        Navigator.pop(context, true);
+        return;
+      }
+      final url = session.paymentLaunchUrl ?? '';
+      if (url.isEmpty) {
+        _snack('No se pudo abrir el pago con tarjeta.');
+        return;
+      }
+      AzulPoolReservaService.registrarPagoEnCurso(
+        poolId: poolId,
+        reservaId: reservaId,
+      );
+      final opened = await AzulPoolReservaService.abrirLaunchUrl(url);
+      if (!opened) {
+        _snack('No se pudo abrir el navegador de pago.');
+        return;
+      }
+      _snack(
+        'Completá el pago en el navegador. Al volver a RAI verificamos tu asiento.',
+      );
+      if (mounted) Navigator.pop(context, true);
+    } catch (e) {
+      _snack('❌ $e');
     }
   }
 

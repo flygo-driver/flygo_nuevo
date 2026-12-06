@@ -15,6 +15,7 @@ import 'package:flygo_nuevo/servicios/navigation_service.dart';
 import 'package:flygo_nuevo/utils/calculos/estados.dart';
 import 'package:flygo_nuevo/utils/firebase_auth_resolve.dart';
 import 'package:flygo_nuevo/widgets/cliente_post_viaje_reopen_guard.dart';
+import 'package:flygo_nuevo/servicios/cliente_recibo_pendiente_store.dart';
 
 class ClientePostViajeListener extends StatefulWidget {
   final Widget child;
@@ -214,19 +215,44 @@ class _ClientePostViajeListenerState extends State<ClientePostViajeListener> {
       final NavigatorState? nav = NavigationService.navigatorKey.currentState;
       if (nav == null || !nav.mounted) {
         _ultimoViajeOfrecido = null;
+        final String destinoNav = (data['destino'] ?? data['destinoLabel'] ?? '')
+            .toString()
+            .trim();
+        await ClienteReciboPendienteStore.instance.markPending(
+          viajeId: viajeId,
+          destino: destinoNav.isEmpty ? null : destinoNav,
+        );
         return;
       }
 
       ActiveTripService.prepararSalidaClientePostViaje(viajeId: viajeId);
       ClientePostViajeReopenGuard.markOpened(viajeId);
-      await PostViajeClienteNav.abrirFacturaYFlujo(
+      final bool abrio = await PostViajeClienteNav.abrirFacturaYFlujo(
         viajeId: viajeId,
         viajeDataSemilla: Map<String, dynamic>.from(data),
       );
+      if (!abrio) {
+        final String destino = (data['destino'] ?? data['destinoLabel'] ?? '')
+            .toString()
+            .trim();
+        await ClienteReciboPendienteStore.instance.markPending(
+          viajeId: viajeId,
+          destino: destino.isEmpty ? null : destino,
+        );
+      }
       final String? uid = FirebaseAuth.instance.currentUser?.uid;
       await ClientePostViajeReopenGuard.markCompleted(
         viajeId: viajeId,
         uidCliente: uid,
+      );
+    } catch (e, st) {
+      debugPrint('[ClientePostViajeListener] post-viaje $e $st');
+      final String destino = (data['destino'] ?? data['destinoLabel'] ?? '')
+          .toString()
+          .trim();
+      await ClienteReciboPendienteStore.instance.markPending(
+        viajeId: viajeId,
+        destino: destino.isEmpty ? null : destino,
       );
     } finally {
       ActiveTripService.cancelarMantenimientoOverlayViaje();

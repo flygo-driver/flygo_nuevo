@@ -15,6 +15,7 @@ class TaxistaPickupClientePanel extends StatelessWidget {
     required this.clienteCerca,
     this.onVerCliente,
     this.onContactar,
+    this.omitirContactoEnTarjeta = false,
   });
 
   final Viaje viaje;
@@ -22,6 +23,7 @@ class TaxistaPickupClientePanel extends StatelessWidget {
   final bool clienteCerca;
   final VoidCallback? onVerCliente;
   final VoidCallback? onContactar;
+  final bool omitirContactoEnTarjeta;
 
   static const Color _acento = Color(0xFF64B5F6);
 
@@ -78,8 +80,9 @@ class TaxistaPickupClientePanel extends StatelessWidget {
           origen: viaje.origen,
           clienteCerca: clienteCerca,
           uidCliente: viaje.uidCliente.trim(),
-          onVerCliente: onVerCliente,
-          onContactar: onContactar,
+          onVerCliente: omitirContactoEnTarjeta ? null : onVerCliente,
+          onContactar: omitirContactoEnTarjeta ? null : onContactar,
+          mostrarChipCliente: !omitirContactoEnTarjeta,
         ),
       ],
     );
@@ -217,6 +220,7 @@ class _TarjetaRecogida extends StatelessWidget {
     required this.uidCliente,
     this.onVerCliente,
     this.onContactar,
+    this.mostrarChipCliente = true,
   });
 
   final String origen;
@@ -224,6 +228,7 @@ class _TarjetaRecogida extends StatelessWidget {
   final String uidCliente;
   final VoidCallback? onVerCliente;
   final VoidCallback? onContactar;
+  final bool mostrarChipCliente;
 
   @override
   Widget build(BuildContext context) {
@@ -312,7 +317,7 @@ class _TarjetaRecogida extends StatelessWidget {
               ),
             ),
           ],
-          if (uidCliente.isNotEmpty) ...[
+          if (mostrarChipCliente && uidCliente.isNotEmpty) ...[
             const SizedBox(height: 10),
             ClientePerfilConductorChip(uidCliente: uidCliente),
           ],

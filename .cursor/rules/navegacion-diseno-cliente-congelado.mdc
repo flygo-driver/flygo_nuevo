@@ -1,0 +1,39 @@
+---
+description: Candado — navegación y diseño cliente (mapa + sheet + evidencia modal). Complementa viaje-en-curso-produccion-congelado.
+alwaysApply: true
+---
+
+# Zona congelada — navegación y diseño (cliente)
+
+**Estado:** Aprobado. Tratar como **read-only** salvo desbloqueo explícito.
+
+## Desbloqueo (válido también para viaje en curso)
+
+Solo modificar si el usuario escribe explícitamente, por ejemplo:
+
+- `Desbloqueo autorizado`
+- `desbloquea viaje en curso producción`
+- `puedes tocar cámara / AZUL / hero taxista`
+- cambio **concreto** en una pantalla listada (sin refactors colaterales)
+
+## Archivos congelados (navegación + diseño)
+
+| Área | Archivos |
+|------|----------|
+| Viaje en curso cliente | `lib/pantallas/cliente/viaje_en_curso_cliente.dart`, `viaje_en_curso_cliente_pin_sync.dart`, `viaje_en_curso_cliente_pin_widgets.dart` |
+| Sheet / fases | `lib/widgets/cliente_viaje_sheet_policy.dart`, `cliente_viaje_sheet_scroll_host.dart`, `cliente_viaje_fase_navegacion_ui.dart`, `cliente_abordo_pin_hero_bar.dart` |
+| Evidencia | `lib/pantallas/cliente/evidencia_seguridad_grabar_screen.dart`, `lib/widgets/cliente/evidencia_seguridad_pin_button.dart`, `lib/servicios/cliente_evidencia_seguridad_host.dart` |
+| Reservas / servicios | `lib/pantallas/cliente/programar_viaje_multi.dart`, `espera_asignacion_turismo.dart` |
+| Programar (mapa+sheet) | `lib/pantallas/cliente/programar_viaje.dart` — **solo** layout mapa/sheet y CTAs visuales; no tarifas ni publicación |
+| Router activo | `lib/widgets/cliente_pantalla_viaje_activo.dart` |
+
+## Kit reutilizable (sí se puede extender sin desbloqueo)
+
+Archivos nuevos bajo `lib/widgets/cliente/` documentados en `docs/NAVEGACION_CLIENTE_ESTANDAR.md` pueden evolucionar si no rompen contratos del estándar.
+
+## No romper
+
+- PIN hero visible con evidencia en **modal** (fallback pantalla completa si CameraX falla).
+- `ClienteEvidenciaSeguridadHost` + pausa sync PIN con modal abierto.
+- `IgnorePointer` en mapa al arrastrar sheet (`ClienteSheetMapPointerGate`).
+- Scroll sheet: `ClampingScrollPhysics` vía `ClienteViajeSheetPolicy.scrollPhysics`.

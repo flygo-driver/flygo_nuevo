@@ -52,4 +52,22 @@ class TripPublishWindows {
       ),
     );
   }
+
+  /// Tras confirmar: overlay en curso vs [ViajeProgramadoConfirmacion] (espera al pool).
+  ///
+  /// - Tab **Ahora** (normal/motor): siempre overlay.
+  /// - Tab **Ahora** (turismo): overlay solo si la recogida cae dentro de T-45 min.
+  /// - Tab **Programar**: overlay solo si la recogida es casi inmediata; si no → pantalla de espera.
+  static bool clienteDebeAbrirOverlayTrasConfirmar({
+    required DateTime pickupUtc,
+    required DateTime nowUtc,
+    required bool tabAhora,
+    String tipoServicio = 'normal',
+  }) {
+    final bool casiInmediata =
+        esProgramadoRecogidaCasiInmediata(pickupUtc, nowUtc);
+    if (!tabAhora) return casiInmediata;
+    if (tipoServicio == 'turismo') return casiInmediata;
+    return true;
+  }
 }

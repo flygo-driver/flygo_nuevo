@@ -1,6 +1,8 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flygo_nuevo/modelo/tarifas_tramos_config.dart';
 import 'package:flygo_nuevo/servicios/organizador_giras_perfil_data.dart';
 import 'package:flygo_nuevo/servicios/taxista_operacion_gate.dart';
+import 'package:flygo_nuevo/utils/vehiculo_solicitado_pool.dart';
 
 /// Datos de registro operativo del conductor (Google o email).
 abstract final class TaxistaRegistroPerfilData {
@@ -27,6 +29,11 @@ abstract final class TaxistaRegistroPerfilData {
     if (!telefonoRdValido((data['telefono'] ?? '').toString())) return false;
     final tipo = (data['tipoServicio'] ?? '').toString().trim().toLowerCase();
     if (!tiposServicioValidos.contains(tipo)) return false;
+    if (tipo == 'normal' || tipo == 'bola_ahorro') {
+      if (VehiculoSolicitadoPool.tipoConductorDesdeUsuario(data).isEmpty) {
+        return false;
+      }
+    }
     if (tipo == 'turismo') {
       final sub = (data['tipoVehiculo'] ?? data['vehiculoTipo'] ?? '')
           .toString()
@@ -98,10 +105,13 @@ abstract final class TaxistaRegistroPerfilData {
 
     String vehiculoTipoLabel = modeloT;
     if (tipo == 'normal' || tipo == 'bola_ahorro') {
-      final tv = (tipoVehiculoNormal ?? 'Carro').trim();
-      datosVehiculo['tipoVehiculo'] = tv;
-      datosVehiculo['vehiculoTipo'] = tv;
-      vehiculoTipoLabel = tv;
+      final tv = TarifasTramosConfig.normalizarClaveVehiculo(
+        (tipoVehiculoNormal ?? 'Carro').trim(),
+      );
+      final canon = tv.isNotEmpty ? tv : 'Carro';
+      datosVehiculo['tipoVehiculo'] = canon;
+      datosVehiculo['vehiculoTipo'] = canon;
+      vehiculoTipoLabel = canon;
     } else if (tipo == 'motor') {
       datosVehiculo['tipoVehiculo'] = 'Motor';
       datosVehiculo['vehiculoTipo'] = 'Motor';

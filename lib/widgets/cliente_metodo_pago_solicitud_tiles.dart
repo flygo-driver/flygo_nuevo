@@ -97,8 +97,8 @@ class ClienteMetodoPagoSolicitudTiles extends StatelessWidget {
             PagoTarjetaClienteGate.bloqueado) ...<Widget>[
           const SizedBox(height: 8),
           Text(
-            'Tarjeta seleccionada (AZUL en desarrollo). Podés pagar en efectivo '
-            'o transferencia al conductor si preferís.',
+            'Tarjeta seleccionada. El cobro se confirma en el viaje cuando AZUL '
+            'esté activo; también podés usar efectivo o transferencia.',
             style: TextStyle(color: fgMuted, fontSize: 12, height: 1.35),
           ),
         ],

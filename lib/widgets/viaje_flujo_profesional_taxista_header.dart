@@ -18,6 +18,7 @@ class ViajeFlujoProfesionalTaxistaHeader extends StatelessWidget {
     required this.codigoVerificado,
     required this.montoFallback,
     this.codigoEsperado,
+    this.modoOperativoCompacto = false,
   });
 
   final String viajeId;
@@ -26,6 +27,7 @@ class ViajeFlujoProfesionalTaxistaHeader extends StatelessWidget {
   final bool codigoVerificado;
   final double montoFallback;
   final String? codigoEsperado;
+  final bool modoOperativoCompacto;
 
   bool get _fasePickup =>
       EstadosViaje.esAceptado(estadoBase) ||
@@ -49,6 +51,20 @@ class ViajeFlujoProfesionalTaxistaHeader extends StatelessWidget {
                 ? data['metodoPago'].toString()
                 : metodoPagoFallback)
             .trim();
+
+        if (modoOperativoCompacto) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              MetodoPagoVisualCard(
+                metodoPago: metodo,
+                viajeData: data.isEmpty ? null : data,
+                fondoOscuro: true,
+                subtitulo: _subtituloPago(metodo, data),
+              ),
+            ],
+          );
+        }
 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,

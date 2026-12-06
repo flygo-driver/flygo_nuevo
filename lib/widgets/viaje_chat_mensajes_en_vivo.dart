@@ -35,24 +35,11 @@ class ViajeChatMensajesEnVivo extends StatefulWidget {
 class _ViajeChatMensajesEnVivoState extends State<ViajeChatMensajesEnVivo> {
   /// Evita repetir vibración si el mismo snapshot se reconstruye.
   String? _ultimoDocIdConHaptico;
-  bool _chatListo = false;
-  bool _streamDemorado = false;
-  Timer? _streamEsperaTimer;
 
   @override
   void initState() {
     super.initState();
-    _prepararChat();
-    _streamEsperaTimer = Timer(const Duration(seconds: 4), () {
-      if (!mounted) return;
-      setState(() => _streamDemorado = true);
-    });
-  }
-
-  @override
-  void dispose() {
-    _streamEsperaTimer?.cancel();
-    super.dispose();
+    unawaited(_prepararChat());
   }
 
   Future<void> _prepararChat() async {
@@ -61,18 +48,10 @@ class _ViajeChatMensajesEnVivoState extends State<ViajeChatMensajesEnVivo> {
         uidA: widget.miUid,
         uidB: widget.otroUid,
         viajeId: widget.viajeId,
-      ).timeout(const Duration(seconds: 8));
+      ).timeout(const Duration(seconds: 4));
     } catch (_) {
       // El stream puede seguir funcionando si el doc ya existía.
     }
-    if (mounted) setState(() => _chatListo = true);
-  }
-
-  void _cancelarEsperaStream() {
-    if (_streamDemorado) return;
-    _streamEsperaTimer?.cancel();
-    _streamEsperaTimer = null;
-    if (mounted) setState(() => _streamDemorado = false);
   }
 
   void _abrirChat(BuildContext context) {
@@ -104,10 +83,6 @@ class _ViajeChatMensajesEnVivoState extends State<ViajeChatMensajesEnVivo> {
       return const SizedBox.shrink();
     }
 
-    if (!_chatListo) {
-      return _cajaEsqueleto(cs);
-    }
-
     return Material(
       color: Colors.transparent,
       child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
@@ -116,19 +91,14 @@ class _ViajeChatMensajesEnVivoState extends State<ViajeChatMensajesEnVivo> {
           limit: widget.previewLimit,
         ),
         builder: (context, snap) {
-          if (snap.connectionState == ConnectionState.waiting) {
-            if (_streamDemorado) {
-              return _cajaVacia(cs, context);
-            }
-            return _cajaEsqueleto(cs);
-          }
-          if (snap.hasError) {
-            _cancelarEsperaStream();
-            return _cajaError(cs);
+          // Nunca spinner: waiting/error/sin datos → caja usable al instante.
+          if (snap.hasError ||
+              snap.connectionState == ConnectionState.waiting ||
+              !snap.hasData) {
+            return _cajaVacia(cs, context);
           }
 
-          _cancelarEsperaStream();
-          final docs = snap.data?.docs ?? const [];
+          final docs = snap.data!.docs;
           if (docs.isEmpty) {
             return _cajaVacia(cs, context);
           }
@@ -247,51 +217,6 @@ class _ViajeChatMensajesEnVivoState extends State<ViajeChatMensajesEnVivo> {
             ),
           );
         },
-      ),
-    );
-  }
-
-  Widget _cajaEsqueleto(ColorScheme cs) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: cs.surfaceContainerHighest.withValues(alpha: 0.35),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.5)),
-      ),
-      child: Row(
-        children: [
-          SizedBox(
-            width: 20,
-            height: 20,
-            child: CircularProgressIndicator(
-              strokeWidth: 2,
-              color: cs.primary,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Text(
-            'Cargando mensajes…',
-            style: TextStyle(color: cs.onSurfaceVariant, fontSize: 13),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _cajaError(ColorScheme cs) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: cs.surfaceContainerHighest.withValues(alpha: 0.35),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.5)),
-      ),
-      child: Text(
-        'No se pudieron cargar mensajes.',
-        style: TextStyle(color: cs.error, fontSize: 12),
       ),
     );
   }

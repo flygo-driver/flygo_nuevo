@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">RAI Driver</string>
+    <string name="app_name">Rai Driver</string>
 
     <!-- Maps/Places: debe ser la misma clave restringida en Google Cloud que uses en la app (ver lib/keys.dart). -->
     <string name="google_maps_api_key">AIzaSyDp-DhgbYE70S0PrpuXzbdZ41Ojs-hKh0w</string>

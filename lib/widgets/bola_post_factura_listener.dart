@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
 import 'package:flygo_nuevo/pantallas/comun/factura_bola_pueblo.dart';
+import 'package:flygo_nuevo/servicios/bola_post_factura_cierre_sync.dart';
 import 'package:flygo_nuevo/servicios/navigation_service.dart';
 import 'package:flygo_nuevo/widgets/bola_post_factura_reopen_guard.dart';
 import 'package:flygo_nuevo/utils/bola_ahorro_pool_isolation.dart';
@@ -26,8 +27,8 @@ class BolaPostFacturaListener extends StatefulWidget {
 }
 
 class _BolaPostFacturaListenerState extends State<BolaPostFacturaListener> {
-  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _subComoCliente;
-  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _subComoTaxista;
+  final List<StreamSubscription<QuerySnapshot<Map<String, dynamic>>>> _subs =
+      <StreamSubscription<QuerySnapshot<Map<String, dynamic>>>>[];
   bool _primeraEmisionCliente = true;
   bool _primeraEmisionTaxista = true;
   String? _ultimaBolaOfrecida;
@@ -59,29 +60,47 @@ class _BolaPostFacturaListenerState extends State<BolaPostFacturaListener> {
         .orderBy('finalizadaEn', descending: true)
         .limit(1);
 
-    _subComoCliente = qCliente.snapshots().listen(
-      (QuerySnapshot<Map<String, dynamic>> snap) {
-        unawaited(_onBolasSnap(snap, u.uid, comoCliente: true));
-      },
-      onError: (_) {},
-    );
+    final Query<Map<String, dynamic>> qOwner = FirebaseFirestore.instance
+        .collection('bolas_pueblo')
+        .where('createdByUid', isEqualTo: u.uid)
+        .where('estado', isEqualTo: 'finalizada')
+        .orderBy('finalizadaEn', descending: true)
+        .limit(1);
 
-    _subComoTaxista = qTaxista.snapshots().listen(
-      (QuerySnapshot<Map<String, dynamic>> snap) {
-        unawaited(_onBolasSnap(snap, u.uid, comoCliente: false));
-      },
-      onError: (_) {},
-    );
+    void listen(
+      Query<Map<String, dynamic>> q, {
+      required bool comoClienteHint,
+    }) {
+      _subs.add(
+        q.snapshots().listen(
+          (QuerySnapshot<Map<String, dynamic>> snap) {
+            unawaited(_onBolasSnap(snap, u.uid, comoClienteHint: comoClienteHint));
+          },
+          onError: (_) {},
+        ),
+      );
+    }
+
+    listen(qCliente, comoClienteHint: true);
+    listen(qTaxista, comoClienteHint: false);
+    listen(qOwner, comoClienteHint: true);
+  }
+
+  bool _participaBolaFinalizada(Map<String, dynamic> d, String uid) {
+    final String u = uid.trim();
+    if (u.isEmpty) return false;
+    final String uidTx = (d['uidTaxista'] ?? '').toString().trim();
+    final String uidCli = (d['uidCliente'] ?? '').toString().trim();
+    final String owner = (d['createdByUid'] ?? '').toString().trim();
+    if (uidTx == u || uidCli == u) return true;
+    if (owner == u && (d['tipo'] ?? '').toString().trim() == 'pedido') {
+      return true;
+    }
+    return false;
   }
 
   bool _debeOfrecerFacturaBola(Map<String, dynamic> d) {
-    if ((d['estado'] ?? '').toString().trim().toLowerCase() != 'finalizada') {
-      return false;
-    }
-    // Viaje espejo: la factura la maneja FacturaViaje al finalizar Mi viaje.
-    final String espejo = (d['viajeEspejoId'] ?? '').toString().trim();
-    if (espejo.isNotEmpty) return false;
-    return true;
+    return (d['estado'] ?? '').toString().trim().toLowerCase() == 'finalizada';
   }
 
   String _roleDesdeBola(Map<String, dynamic> d, String uid) {
@@ -103,14 +122,14 @@ class _BolaPostFacturaListenerState extends State<BolaPostFacturaListener> {
   Future<void> _onBolasSnap(
     QuerySnapshot<Map<String, dynamic>> snap,
     String uid, {
-    required bool comoCliente,
+    required bool comoClienteHint,
   }) async {
     if (!mounted) return;
 
     final bool primera =
-        comoCliente ? _primeraEmisionCliente : _primeraEmisionTaxista;
+        comoClienteHint ? _primeraEmisionCliente : _primeraEmisionTaxista;
     if (primera) {
-      if (comoCliente) {
+      if (comoClienteHint) {
         _primeraEmisionCliente = false;
       } else {
         _primeraEmisionTaxista = false;
@@ -118,7 +137,9 @@ class _BolaPostFacturaListenerState extends State<BolaPostFacturaListener> {
       if (snap.docs.isNotEmpty) {
         final QueryDocumentSnapshot<Map<String, dynamic>> doc = snap.docs.first;
         final Map<String, dynamic> d = doc.data();
-        if (_debeOfrecerFacturaBola(d) && _finalizacionHaceSegundos(d)) {
+        if (_debeOfrecerFacturaBola(d) &&
+            _participaBolaFinalizada(d, uid) &&
+            _finalizacionHaceSegundos(d)) {
           await _ofrecerFacturaSiCorresponde(doc.id, d, uid);
         }
       }
@@ -134,6 +155,7 @@ class _BolaPostFacturaListenerState extends State<BolaPostFacturaListener> {
       if (raw == null) continue;
       final Map<String, dynamic> d = raw;
       if (!_debeOfrecerFacturaBola(d)) continue;
+      if (!_participaBolaFinalizada(d, uid)) continue;
       await _ofrecerFacturaSiCorresponde(change.doc.id, d, uid);
     }
   }
@@ -154,26 +176,47 @@ class _BolaPostFacturaListenerState extends State<BolaPostFacturaListener> {
     if (!mounted) return;
     if (_ultimaBolaOfrecida == bolaId || _facturaEnCurso) return;
 
-    _ultimaBolaOfrecida = bolaId;
     _facturaEnCurso = true;
-    BolaPostFacturaReopenGuard.markOpened(bolaId, role: role);
 
     SchedulerBinding.instance.addPostFrameCallback((_) {
-      unawaited(_abrirFactura(bolaId, role));
+      unawaited(_abrirFactura(bolaId, role, bolaData: d, uid: uid));
     });
   }
 
-  Future<void> _abrirFactura(String bolaId, String role) async {
+  Future<void> _abrirFactura(
+    String bolaId,
+    String role, {
+    Map<String, dynamic>? bolaData,
+    String? uid,
+  }) async {
+    bool mostrada = false;
     try {
       if (!mounted) return;
       if (await BolaPostFacturaReopenGuard.shouldSuppressAsync(
         bolaId,
         role: role,
+        bolaData: bolaData,
+      )) {
+        return;
+      }
+      if (bolaData != null) {
+        await BolaPostFacturaCierreSync.esperarCierreViajeEspejo(
+          bolaData: bolaData,
+        );
+      }
+      if (!mounted) return;
+      if (await BolaPostFacturaReopenGuard.shouldSuppressAsync(
+        bolaId,
+        role: role,
+        bolaData: bolaData,
       )) {
         return;
       }
       final NavigatorState? nav = NavigationService.navigatorKey.currentState;
       if (nav == null || !nav.mounted) return;
+
+      _ultimaBolaOfrecida = bolaId;
+      BolaPostFacturaReopenGuard.markOpened(bolaId, role: role);
 
       await FacturaBolaPueblo.mostrar(
         nav.context,
@@ -186,18 +229,24 @@ class _BolaPostFacturaListenerState extends State<BolaPostFacturaListener> {
         role: role,
         uid: uid,
       );
+      mostrada = true;
     } catch (_) {
     } finally {
       if (mounted) {
         _facturaEnCurso = false;
+        if (!mostrada) {
+          _ultimaBolaOfrecida = null;
+        }
       }
     }
   }
 
   @override
   void dispose() {
-    _subComoCliente?.cancel();
-    _subComoTaxista?.cancel();
+    for (final StreamSubscription<QuerySnapshot<Map<String, dynamic>>> s
+        in _subs) {
+      s.cancel();
+    }
     super.dispose();
   }
 

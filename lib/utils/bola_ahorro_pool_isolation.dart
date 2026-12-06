@@ -6,8 +6,8 @@ abstract final class BolaAhorroPoolIsolation {
   /// `true` = pool + cliente↔taxista sin listeners/banners/reconciliación Bola.
   static const bool activo = true;
 
-  /// `true` = aviso «en desarrollo» y sin entrada nueva al tablero (retomar sigue).
-  static const bool enDesarrollo = true;
+  /// `true` = aviso «en desarrollo» y bloqueo de entrada nueva al tablero (retomar sigue).
+  static const bool enDesarrollo = false;
 
   static bool bloquearInterferenciaEnFlujoPool() => activo;
 }

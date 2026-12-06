@@ -474,6 +474,8 @@ mixin _ViajeEnCursoClientePinSync on State<ViajeEnCursoCliente> {
 
   Future<void> _clienteViajeSyncPulseTick(String viajeId) async {
     if (!mounted) return;
+    if (ClienteEvidenciaSeguridadHost.modalEvidenciaAbierto) return;
+    if (_pinHost._sheetUsuarioInteractuandoAhora()) return;
     final String id = viajeId.trim();
     if (id.isEmpty) return;
     try {
@@ -508,7 +510,6 @@ mixin _ViajeEnCursoClientePinSync on State<ViajeEnCursoCliente> {
           NavigationService.kOverlayClienteViajeActivo,
         );
       }
-      if (mounted) setState(() {});
     } catch (e) {
       print('[VIAJE_ACTIVO] cliente sync pulse error: $e');
     }
@@ -757,13 +758,10 @@ mixin _ViajeEnCursoClientePinSync on State<ViajeEnCursoCliente> {
     }
 
     final bool sigCambio = sig != _lastLiveAbordoPinSig;
-    final bool pinLivePendienteUi =
-        abordoUi && !codigoVerificado && _pinAbordoLiveViajeId == viajeId;
-    if (!sigCambio && !pinLivePendienteUi) return;
+  // En abordo el PIN «pendiente» era siempre true → setState cada 900 ms y el sheet no deslizaba.
+    if (!sigCambio) return;
 
-    if (sigCambio) {
-      _lastLiveAbordoPinSig = sig;
-    }
+    _lastLiveAbordoPinSig = sig;
     _ingestarPulsoServidorViaje(viajeId, d);
 
     if (abordoUi) {
@@ -917,10 +915,12 @@ mixin _ViajeEnCursoClientePinSync on State<ViajeEnCursoCliente> {
       setState(() {});
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        _pinHost._solicitarExpandirSheetCliente(
-          target: _ViajeEnCursoClienteState._kViajeSheetPickupCompact,
-          forzar: false,
-        );
+        if (!_pinHost._sheetUsuarioPrefiereMapa) {
+          _pinHost._solicitarExpandirSheetCliente(
+            target: ClienteViajeSheetPolicy.kInicialFase,
+            forzar: false,
+          );
+        }
       });
     }
   }

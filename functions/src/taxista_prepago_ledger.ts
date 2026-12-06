@@ -3,6 +3,12 @@
  */
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import type { DocumentReference, DocumentSnapshot, Transaction } from "firebase-admin/firestore";
+import { logger } from "firebase-functions";
+
+import { emitirFacturaTaxista } from "./facturacion/facturacion_service.js";
+import type { MetodoPagoFiscal } from "./facturacion/tipos.js";
+
+type AnyMap = Record<string, unknown>;
 
 const db = () => getFirestore();
 
@@ -485,4 +491,130 @@ export async function ledgerRecargaPrepagoVerificadaCf(
       ? { referencia: params.referencia.trim() }
       : {}),
   });
+}
+
+async function taxistaFiscalDesdeUsuario(
+  uid: string,
+): Promise<{ nombre: string; rnc?: string }> {
+  const snap = await db().collection("usuarios").doc(uid.trim()).get();
+  const u = (snap.data() ?? {}) as AnyMap;
+  const nombre = String(u.nombre ?? u.displayName ?? u.nombreCompleto ?? "").trim();
+  const rnc = String(u.rnc ?? u.RNC ?? "").trim();
+  return {
+    nombre: nombre || "Conductor RAI",
+    ...(rnc ? { rnc } : {}),
+  };
+}
+
+/** e-CF recarga prepago (idempotente si la recarga ya tiene `encf`). */
+export async function emitirFiscalRecargaPrepagoSiAplica(args: {
+  recargaId: string;
+  uidTaxista: string;
+  montoRd: number;
+  metodoPago: MetodoPagoFiscal;
+}): Promise<{ emitido: boolean; encf?: string }> {
+  const recargaId = args.recargaId.trim();
+  const uidTaxista = args.uidTaxista.trim();
+  if (!recargaId || !uidTaxista) return { emitido: false };
+
+  const recRef = db().collection("recargas_comision_taxista").doc(recargaId);
+  const recSnap = await recRef.get();
+  if (!recSnap.exists) return { emitido: false };
+  const rec = (recSnap.data() ?? {}) as AnyMap;
+  const encfPrev = String(rec.encf ?? "").trim();
+  if (encfPrev) return { emitido: false, encf: encfPrev };
+
+  const monto = Number(args.montoRd);
+  if (!Number.isFinite(monto) || monto <= 0) return { emitido: false };
+
+  const taxista = await taxistaFiscalDesdeUsuario(uidTaxista);
+  try {
+    const factura = await emitirFacturaTaxista(taxista, monto, {
+      metodoPago: args.metodoPago,
+    });
+    await recRef.set(
+      {
+        encf: factura.encf,
+        urlPdf: factura.documentStampUrl,
+        securityCode: factura.securityCode,
+        fiscalRecargaProcesado: true,
+        fiscalRecargaItbis: factura.itbis,
+        fiscalRecargaMontoBase: factura.montoComision,
+        fiscalV2Error: false,
+        fiscalV2ErrorMensaje: FieldValue.delete(),
+        fiscalRecargaEmitidoEn: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true },
+    );
+    return { emitido: true, encf: factura.encf };
+  } catch (e) {
+    const msg = String(e ?? "Error emisión fiscal recarga").trim().slice(0, 500);
+    logger.error("[emitirFiscalRecargaPrepago]", { recargaId, uidTaxista, error: msg });
+    await recRef.set(
+      {
+        fiscalV2Error: true,
+        fiscalV2ErrorMensaje: msg,
+        fiscalV2ErrorEn: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true },
+    );
+    return { emitido: false };
+  }
+}
+
+/**
+ * Espejo Bola Ahorro: alinea `bolas_pueblo` con fiscal del viaje y, si hace falta,
+ * marca `fiscalV2Error` en el viaje para el scheduler `scheduledFiscalReintentoPronesoft`.
+ */
+export async function sincronizarFiscalBolaDesdeViajeEspejo(args: {
+  bolaId: string;
+  viajeEspejoId: string;
+}): Promise<void> {
+  const vid = args.viajeEspejoId.trim();
+  const bid = args.bolaId.trim();
+  if (!vid || !bid) return;
+
+  const vRef = db().collection("viajes").doc(vid);
+  const vSnap = await vRef.get();
+  if (!vSnap.exists) return;
+  const v = (vSnap.data() ?? {}) as AnyMap;
+  if (String(v.tipoServicio ?? "").trim() !== "bola_ahorro") return;
+
+  const encf = String(v.encf ?? "").trim();
+  const espera = v.fiscalV2EsperandoEleccionCliente === true;
+  const completado = v.completado === true;
+
+  const bolaPatch: AnyMap = {
+    viajeEspejoId: vid,
+    updatedAt: FieldValue.serverTimestamp(),
+  };
+
+  if (encf) {
+    bolaPatch.fiscalV2Error = false;
+    bolaPatch.encfEspejo = encf;
+    bolaPatch.fiscalV2ErrorMensaje = FieldValue.delete();
+  } else if (v.fiscalV2Error === true) {
+    bolaPatch.fiscalV2Error = true;
+    bolaPatch.fiscalV2ErrorMensaje = String(
+      v.fiscalV2ErrorMensaje ??
+        "Pendiente reintento fiscal (espejo Bola Ahorro).",
+    );
+  } else if (completado && !espera) {
+    const errMsg =
+      "Bola Ahorro: viaje espejo completado sin e-CF; reintento programado (Pronosoft).";
+    await vRef.set(
+      {
+        fiscalV2Error: true,
+        fiscalV2ErrorMensaje: errMsg,
+        fiscalV2ErrorEn: FieldValue.serverTimestamp(),
+      },
+      { merge: true },
+    );
+    bolaPatch.fiscalV2Error = true;
+    bolaPatch.fiscalV2ErrorMensaje = errMsg;
+  }
+
+  await db().collection("bolas_pueblo").doc(bid).set(bolaPatch, { merge: true });
 }

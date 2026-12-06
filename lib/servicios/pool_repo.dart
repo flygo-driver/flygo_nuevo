@@ -749,27 +749,8 @@ class PoolRepo {
       q = q.where('origenTown', isEqualTo: origenTown!.trim());
     }
 
-    final tipoFiltro = (tipo ?? '').trim().toLowerCase();
-    if (tipoFiltro.isNotEmpty && tipoFiltro != 'todos') {
-      if (tipoFiltro == 'excursion' || tipoFiltro == 'excursiones') {
-        q = q.where('tipo', whereIn: ['excursion', 'excursiones']);
-      } else if (tipoFiltro == 'tour' || tipoFiltro == 'tours') {
-        q = q.where('tipo', whereIn: [
-          'tour',
-          'tours',
-          'gira',
-          'giras',
-          'Gira',
-          'Giras',
-        ]);
-      } else if (tipoFiltro == 'consular' || tipoFiltro == 'consulares') {
-        q = q.where('tipo', whereIn: ['consular', 'consulares']);
-      } else if (tipoFiltro == 'grupal' || tipoFiltro == 'grupales') {
-        q = q.where('tipo', whereIn: ['grupal', 'grupales', 'viaje grupal']);
-      } else {
-        q = q.where('tipo', isEqualTo: tipoFiltro);
-      }
-    }
+    // [tipo] se aplica en cliente (PoolCategoriaCatalogo), no en Firestore.
+    tipo?.trim();
 
     return q.snapshots();
   }

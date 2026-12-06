@@ -37,12 +37,15 @@ class _ChatScreenState extends State<ChatScreen> {
   String chatId = '';
   final TextEditingController _ctrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
+  final FocusNode _inputFocus = FocusNode();
   bool _chatReady = false;
   bool _chatError = false;
   String? _chatErrorMsg;
   bool _sending = false;
   int _lastDocCount = 0;
   StreamSubscription<User?>? _authSub;
+  String? _viajeIdEfectivo;
+  bool _ensureChatEnCurso = false;
 
   void _onCtrlChanged() => setState(() {});
 
@@ -78,6 +81,38 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  void _abrirChatConIdRapido(String cid, {String? viajeId}) {
+    if (!mounted || cid.trim().isEmpty) return;
+    setState(() {
+      chatId = cid.trim();
+      _viajeIdEfectivo = viajeId?.trim();
+      _chatReady = true;
+      _chatError = false;
+      _chatErrorMsg = null;
+    });
+  }
+
+  Future<void> _asegurarChatEnBackground({
+    required String viajeId,
+    required String cidEsperado,
+  }) async {
+    if (_ensureChatEnCurso) return;
+    _ensureChatEnCurso = true;
+    try {
+      await ChatRepo.prepareViajeChat(
+        viajeId: viajeId,
+        uidA: miUid,
+        uidB: widget.otroUid,
+      ).timeout(const Duration(seconds: 14));
+    } catch (e) {
+      uxLog('CHAT', 'ensure background', e);
+    } finally {
+      _ensureChatEnCurso = false;
+    }
+    if (!mounted || chatId == cidEsperado) return;
+    setState(() => chatId = cidEsperado);
+  }
+
   Future<void> _prepare() async {
     if (miUid.isEmpty) {
       if (!mounted) return;
@@ -95,29 +130,39 @@ class _ChatScreenState extends State<ChatScreen> {
       });
       return;
     }
-    try {
-      final viajeId = await _viajeIdParaChat();
+
+    final viajeDirecto = (widget.viajeId ?? '').trim();
+    String viajeId = viajeDirecto;
+    if (viajeId.isEmpty) {
+      viajeId = await _viajeIdParaChat()
+          .timeout(const Duration(seconds: 8), onTimeout: () => '');
+    }
+
+    // Atajo: mostrar el hilo al instante (chats/{viajeId}) y asegurar permisos en fondo.
+    if (viajeId.isNotEmpty) {
       // ignore: avoid_print
       print(
-        '[CHAT] prepare miUid=$miUid otroUid=${widget.otroUid.trim()} viajeId=$viajeId',
+        '[CHAT] fast-open miUid=$miUid otroUid=${widget.otroUid.trim()} viajeId=$viajeId',
       );
-      final cid = viajeId.isNotEmpty
-          ? await ChatRepo.prepareViajeChat(
-              viajeId: viajeId,
-              uidA: miUid,
-              uidB: widget.otroUid,
-            )
-          : await ChatRepo.resolveOrCreateChatId(
-              uidA: miUid,
-              uidB: widget.otroUid,
-            );
+      _abrirChatConIdRapido(viajeId, viajeId: viajeId);
+      unawaited(_asegurarChatEnBackground(
+        viajeId: viajeId,
+        cidEsperado: viajeId,
+      ));
+      return;
+    }
+
+    try {
+      // ignore: avoid_print
+      print(
+        '[CHAT] prepare dm miUid=$miUid otroUid=${widget.otroUid.trim()}',
+      );
+      final cid = await ChatRepo.resolveOrCreateChatId(
+        uidA: miUid,
+        uidB: widget.otroUid,
+      ).timeout(const Duration(seconds: 14));
       if (!mounted) return;
-      setState(() {
-        chatId = cid;
-        _chatReady = true;
-        _chatError = false;
-        _chatErrorMsg = null;
-      });
+      _abrirChatConIdRapido(cid);
     } catch (e, st) {
       uxLog('CHAT', 'prepare falló', e);
       if (kDebugMode) {
@@ -125,6 +170,7 @@ class _ChatScreenState extends State<ChatScreen> {
       }
       if (!mounted) return;
       setState(() {
+        _chatReady = false;
         _chatError = true;
         _chatErrorMsg = 'No se pudo preparar el chat: $e';
       });
@@ -134,6 +180,7 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void dispose() {
     _authSub?.cancel();
+    _inputFocus.dispose();
     _ctrl.dispose();
     _scrollCtrl.dispose();
     super.dispose();
@@ -170,8 +217,10 @@ class _ChatScreenState extends State<ChatScreen> {
     setState(() => _sending = true);
     _ctrl.clear();
     try {
+      final String viajeEnvio =
+          (_viajeIdEfectivo ?? widget.viajeId ?? chatId).trim();
       await MensajeriaService.enviarMensajeViaje(
-        viajeId: chatId,
+        viajeId: viajeEnvio.isNotEmpty ? viajeEnvio : chatId,
         deUid: miUid,
         texto: t,
       );
@@ -247,11 +296,93 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  Widget _barraEscribir(BuildContext context, ColorScheme cs) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          Expanded(
+            child: TextField(
+              controller: _ctrl,
+              focusNode: _inputFocus,
+              enabled: !_sending && _chatReady,
+              minLines: 1,
+              maxLines: 4,
+              maxLength: ChatScreen.kMaxMensajeLen,
+              enableInteractiveSelection: true,
+              onTap: () => _inputFocus.requestFocus(),
+              buildCounter: (
+                context, {
+                required int currentLength,
+                required bool isFocused,
+                required int? maxLength,
+              }) =>
+                  const SizedBox.shrink(),
+              style: TextStyle(color: cs.onSurface),
+              decoration: InputDecoration(
+                hintText: _chatReady
+                    ? 'Escribe un mensaje…'
+                    : 'Preparando el chat…',
+                hintStyle: TextStyle(color: cs.onSurfaceVariant),
+                filled: true,
+                fillColor: cs.surfaceContainerHighest,
+                contentPadding: const EdgeInsets.symmetric(
+                    vertical: 12, horizontal: 14),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: BorderSide(color: cs.outlineVariant),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: BorderSide(color: cs.outlineVariant),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: BorderSide(color: cs.primary, width: 2),
+                ),
+              ),
+              onSubmitted: (_) {
+                if (!_sending && _ctrl.text.trim().isNotEmpty) {
+                  unawaited(_send());
+                }
+              },
+              textInputAction: TextInputAction.send,
+            ),
+          ),
+          const SizedBox(width: 8),
+          _sending
+              ? Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: SizedBox(
+                    width: 24,
+                    height: 24,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: cs.primary,
+                    ),
+                  ),
+                )
+              : IconButton.filledTonal(
+                  onPressed: (_sending ||
+                          _ctrl.text.trim().isEmpty ||
+                          !_chatReady)
+                      ? null
+                      : () => unawaited(_send()),
+                  icon: Icon(Icons.send, color: cs.primary),
+                ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final double keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
 
     return Scaffold(
+      resizeToAvoidBottomInset: true,
       backgroundColor: cs.surface,
       appBar: AppBar(
         title: Text(
@@ -264,10 +395,7 @@ class _ChatScreenState extends State<ChatScreen> {
         surfaceTintColor: cs.surfaceTint,
         elevation: 0,
       ),
-      body: Column(
-        children: [
-          Expanded(
-            child: _chatError
+      body: _chatError
                 ? Center(
                     child: Padding(
                       padding: const EdgeInsets.all(24),
@@ -303,10 +431,14 @@ class _ChatScreenState extends State<ChatScreen> {
                 : StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
                     stream: ChatRepo.streamMensajes(chatId),
                     builder: (context, snap) {
-                      if (snap.connectionState == ConnectionState.waiting) {
+                      if (snap.connectionState == ConnectionState.waiting &&
+                          !snap.hasData) {
                         return Center(
-                            child:
-                                CircularProgressIndicator(color: cs.primary));
+                          child: Text(
+                            'Empieza la conversación',
+                            style: TextStyle(color: cs.onSurfaceVariant),
+                          ),
+                        );
                       }
                       if (snap.hasError) {
                         final msg = snap.error.toString();
@@ -354,6 +486,8 @@ class _ChatScreenState extends State<ChatScreen> {
                       return ListView.builder(
                         controller: _scrollCtrl,
                         reverse: true,
+                        keyboardDismissBehavior:
+                            ScrollViewKeyboardDismissBehavior.onDrag,
                         itemCount: docs.length,
                         itemBuilder: (_, i) {
                           final m = docs[i].data();
@@ -362,79 +496,18 @@ class _ChatScreenState extends State<ChatScreen> {
                       );
                     },
                   ),
-          ),
-          SafeArea(
+      bottomNavigationBar: AnimatedPadding(
+        padding: EdgeInsets.only(bottom: keyboardInset),
+        duration: const Duration(milliseconds: 80),
+        curve: Curves.easeOut,
+        child: Material(
+          elevation: 6,
+          color: cs.surface,
+          child: SafeArea(
             top: false,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _ctrl,
-                      enabled: !_sending,
-                      maxLength: ChatScreen.kMaxMensajeLen,
-                      buildCounter: (
-                        context, {
-                        required int currentLength,
-                        required bool isFocused,
-                        required int? maxLength,
-                      }) =>
-                          const SizedBox.shrink(),
-                      style: TextStyle(color: cs.onSurface),
-                      decoration: InputDecoration(
-                        hintText: 'Escribe un mensaje…',
-                        hintStyle: TextStyle(color: cs.onSurfaceVariant),
-                        filled: true,
-                        fillColor: cs.surfaceContainerHighest,
-                        contentPadding: const EdgeInsets.symmetric(
-                            vertical: 12, horizontal: 14),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(14),
-                          borderSide: BorderSide(color: cs.outlineVariant),
-                        ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(14),
-                          borderSide: BorderSide(color: cs.outlineVariant),
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(14),
-                          borderSide: BorderSide(color: cs.primary, width: 2),
-                        ),
-                      ),
-                      onSubmitted: (_) {
-                        if (!_sending &&
-                            _ctrl.text.trim().isNotEmpty) {
-                          unawaited(_send());
-                        }
-                      },
-                      textInputAction: TextInputAction.send,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  _sending
-                      ? Padding(
-                          padding: const EdgeInsets.all(12),
-                          child: SizedBox(
-                            width: 24,
-                            height: 24,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: cs.primary,
-                            ),
-                          ),
-                        )
-                      : IconButton.filledTonal(
-                          onPressed: (_sending || _ctrl.text.trim().isEmpty)
-                              ? null
-                              : () => unawaited(_send()),
-                          icon: Icon(Icons.send, color: cs.primary),
-                        ),
-                ],
-              ),
-            ),
+            child: _barraEscribir(context, cs),
           ),
-        ],
+        ),
       ),
     );
   }

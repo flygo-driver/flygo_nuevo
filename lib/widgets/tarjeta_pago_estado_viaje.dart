@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 
 import 'package:flygo_nuevo/utils/formatos_moneda.dart';
 import 'package:flygo_nuevo/utils/metodo_pago_viaje.dart';
+import 'package:flygo_nuevo/utils/precio_viaje_doc.dart';
+import 'package:flygo_nuevo/widgets/taxista_confirmar_cobro_viaje_panel.dart';
 import 'package:flygo_nuevo/utils/negocio_aliado_viaje_doc.dart';
 import 'package:flygo_nuevo/servicios/viajes_repo.dart';
 import 'package:flygo_nuevo/widgets/metodo_pago_visual_badge.dart';
@@ -149,16 +151,39 @@ class EfectivoPagoTaxistaBanner extends StatelessWidget {
           );
         }
 
-        return MetodoPagoEstadoBanner(
-          metodoPago: metodo,
-          titulo: desdeTarjeta
-              ? 'Pago en EFECTIVO (cambió desde tarjeta)'
-              : 'Cobrá en EFECTIVO',
-          detalle: desdeTarjeta
-              ? 'La tarjeta no se cobró. El cliente eligió pagar en mano. '
-                  'Cobrá ${FormatosMoneda.rd(monto)} antes de dejarlo salir.'
-              : 'Cobrá ${FormatosMoneda.rd(monto)} en efectivo al pasajero al finalizar el viaje.',
-          estado: MetodoPagoBannerEstado.info,
+        final bool postCierre = viajeDocCompletado(data);
+        final bool faltaConfirmar =
+            postCierre && !MetodoPagoViaje.efectivoCobroConfirmadoPorConductor(data);
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            MetodoPagoEstadoBanner(
+              metodoPago: metodo,
+              titulo: desdeTarjeta
+                  ? 'Tarjeta fallida · cobrá en EFECTIVO'
+                  : (faltaConfirmar
+                      ? 'Cobrá en EFECTIVO y confirmá'
+                      : 'Cobrá en EFECTIVO'),
+              detalle: desdeTarjeta
+                  ? 'Tarjeta fallida. Cobrá ${FormatosMoneda.rd(monto)} en mano '
+                      'y tocá «Ya cobré en efectivo» para liberar al cliente.'
+                  : (faltaConfirmar
+                      ? 'Viaje finalizado: registrá ${FormatosMoneda.rd(monto)} '
+                          'con «Ya cobré en efectivo» antes de tomar otro viaje.'
+                      : 'Cobrá ${FormatosMoneda.rd(monto)} en efectivo al pasajero al finalizar el viaje.'),
+              estado: faltaConfirmar
+                  ? MetodoPagoBannerEstado.advertencia
+                  : MetodoPagoBannerEstado.info,
+            ),
+            if (faltaConfirmar) ...[
+              const SizedBox(height: 10),
+              TaxistaConfirmarCobroViajePanel(
+                viajeId: viajeId,
+                metodoPagoFallback: metodoPagoFallback,
+              ),
+            ],
+          ],
         );
       },
     );

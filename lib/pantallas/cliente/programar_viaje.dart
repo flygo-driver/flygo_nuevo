@@ -6,6 +6,7 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -33,22 +34,30 @@ import 'package:flygo_nuevo/servicios/location_permission_service.dart';
 import 'package:flygo_nuevo/servicios/negocio_aliado_promo_service.dart';
 import 'package:flygo_nuevo/servicios/negocio_aliado_config.dart';
 import 'package:flygo_nuevo/servicios/rai_ubicacion_cliente_service.dart';
+import 'package:flygo_nuevo/servicios/calculadora_costos_service.dart';
 import 'package:flygo_nuevo/utils/formatos_moneda.dart';
 import 'package:flygo_nuevo/utils/rai_map_presentation.dart';
 import 'package:flygo_nuevo/servicios/cliente_verificacion_identidad_service.dart';
 import 'package:flygo_nuevo/utils/crear_viaje_errores.dart';
-import 'package:flygo_nuevo/servicios/cliente_cobro_tarjeta_pendiente_service.dart';
-import 'package:flygo_nuevo/widgets/cliente_tarjeta_pendiente_sheet.dart';
+import 'package:flygo_nuevo/servicios/cliente_bloqueo_tarjeta_antes_crear.dart';
 import 'package:flygo_nuevo/servicios/viajes_repo.dart';
 import 'package:flygo_nuevo/servicios/active_trip_service.dart';
+import 'package:flygo_nuevo/servicios/cliente_confirm_viaje_perf.dart';
+import 'package:flygo_nuevo/servicios/cliente_programar_entrada_perf.dart';
+import 'package:flygo_nuevo/servicios/cliente_entrada_viaje_curso_coordinator.dart';
 import 'package:flygo_nuevo/widgets/overflow_safe_labeled_dropdown.dart';
 import 'package:flygo_nuevo/widgets/campo_lugar_autocomplete.dart';
 import 'package:flygo_nuevo/widgets/cliente_viaje_orientacion_banner.dart';
+import 'package:flygo_nuevo/widgets/cliente/cliente_sheet_map_pointer_gate.dart';
+import 'package:flygo_nuevo/widgets/cliente_viaje_sheet_policy.dart';
 import 'package:flygo_nuevo/widgets/cotizacion_precio_loading.dart';
 import 'package:flygo_nuevo/widgets/cotizacion_desglose_panel.dart';
 import 'package:flygo_nuevo/widgets/promo_mxk_cliente_panel.dart';
 import 'package:flygo_nuevo/widgets/cliente_negocio_aliado_cotizacion_banner.dart';
+import 'package:flygo_nuevo/widgets/cliente/cliente_rnc_credito_fiscal_field.dart';
 import 'package:flygo_nuevo/widgets/programar_viaje_futuro_animation.dart';
+import 'package:flygo_nuevo/widgets/programar_viaje_lista_vehiculos_precio.dart';
+import 'package:flygo_nuevo/widgets/programar_viaje_resumen_ruta_compacto.dart';
 import 'package:flygo_nuevo/widgets/map_nearby_drivers_layer.dart';
 import 'package:flygo_nuevo/widgets/parpadeo_ruta_programar.dart';
 import 'package:flygo_nuevo/servicios/cliente_metodo_pago_preferido_service.dart';
@@ -71,6 +80,7 @@ import 'package:flygo_nuevo/servicios/turismo_catalogo_rd.dart';
 
 // ✅ NUEVO SERVICIO UNIFICADO DE TARIFAS
 import 'package:flygo_nuevo/servicios/tarifa_service_unificado.dart';
+import 'package:flygo_nuevo/servicios/productos_config_service.dart';
 import 'package:flygo_nuevo/utils/trip_publish_windows.dart';
 
 // ===== Flags / Reglas =====
@@ -214,8 +224,11 @@ class _ProgramarViajeState extends State<ProgramarViaje>
 
   bool ubicacionObtenida = false;
   bool _cargando = false;
+  bool _confirmandoCreacionViaje = false;
+  String _mensajeCreandoViaje = 'Preparando tu viaje…';
   String _metodoPagoCategoria = 'efectivo';
   bool _metodoPagoElegidoPorCliente = false;
+  final TextEditingController _rncCreditoFiscalCtrl = TextEditingController();
 
   // Autocomplete
   DetalleLugar? _origenDetManual;
@@ -243,6 +256,8 @@ class _ProgramarViajeState extends State<ProgramarViaje>
   // ===== Panel deslizante
   final DraggableScrollableController _sheetCtrl =
       DraggableScrollableController();
+
+  final ClienteSheetMapPointerGate _sheetMapGate = ClienteSheetMapPointerGate();
 
   static const double _sheetMinFracProgramar = 0.30;
   static const List<double> _sheetSnapSizesProgramar = <double>[
@@ -357,6 +372,9 @@ class _ProgramarViajeState extends State<ProgramarViaje>
   // ✅ Timer para debounce del cálculo automático
   Timer? _calculoDebounce;
 
+  /// Mapa / cotización tras escribir en buscadores (sin rebuild por tecla).
+  Timer? _mapaOverlayTrasTextoDebounce;
+
   /// Al invalidar (p. ej. X en destino), los cálculos async viejos no reaplican precio.
   int _cotizacionSeq = 0;
 
@@ -419,15 +437,13 @@ class _ProgramarViajeState extends State<ProgramarViaje>
   @override
   void initState() {
     super.initState();
+    ClienteProgramarEntradaPerf.marca('programar_initState');
     PoolTimbreSessionGuard.activarSesionPasajero();
 
     if (widget.modoAhora) {
       fechaHora = DateTime.now();
     } else {
       fechaHora = DateTime.now().add(const Duration(minutes: 20));
-      if (kUsePlacesAutocomplete) {
-        _origenBuscarDireccion = true;
-      }
     }
 
     // 🔥 Si viene con destino precargado (desde catálogo turismo)
@@ -464,16 +480,40 @@ class _ProgramarViajeState extends State<ProgramarViaje>
 
     _initUbicacionParaMapa();
     unawaited(RaiUbicacionClienteService.instance.ensureStarted());
+    unawaited(TarifaServiceUnificado().recargarConfiguracionTarifas());
     RaiUbicacionClienteService.instance.modo
         .addListener(_onModoUbicacionCliente);
 
-    WidgetsBinding.instance.addPostFrameCallback((_) => _expandSheet());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      ClienteProgramarEntradaPerf.marca('programar_primer_frame');
+      _expandSheet();
+    });
     _nudgeCtrl.repeat(reverse: true);
     _nudgeTimer = Timer(const Duration(seconds: 5), () {
       if (mounted) _nudgeCtrl.stop();
     });
 
     unawaited(_cargarMetodoPagoPreferido());
+    unawaited(_precargarRncCreditoFiscalPerfil());
+  }
+
+  Future<void> _precargarRncCreditoFiscalPerfil() async {
+    final String? uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null || uid.isEmpty) return;
+    try {
+      final fs.DocumentSnapshot<Map<String, dynamic>> snap = await fs
+          .FirebaseFirestore.instance
+          .collection('usuarios')
+          .doc(uid)
+          .get();
+      final String? rnc = ClienteRncCreditoFiscalField.paraCrearViajeSinBloquear(
+        (snap.data()?['rnc'] ?? '').toString(),
+      );
+      if (rnc == null || !mounted) return;
+      if (_rncCreditoFiscalCtrl.text.trim().isEmpty) {
+        _rncCreditoFiscalCtrl.text = rnc;
+      }
+    } catch (_) {}
   }
 
   Future<void> _cargarMetodoPagoPreferido() async {
@@ -494,6 +534,13 @@ class _ProgramarViajeState extends State<ProgramarViaje>
 
   String get _metodoPagoEtiquetaDocumento =>
       ClienteMetodoPagoPreferidoService.etiquetaDocumentoDesdeCategoria(
+        _metodoPagoCategoria,
+      );
+
+  /// Total mostrado al pasajero (tarjeta incluye cargo por servicio).
+  double get _totalMostradoCliente =>
+      CalculadoraCostosService.totalPasajero(
+        precioCalculado,
         _metodoPagoCategoria,
       );
 
@@ -559,13 +606,16 @@ class _ProgramarViajeState extends State<ProgramarViaje>
 
   @override
   void dispose() {
+    _sheetMapGate.dispose();
     RaiUbicacionClienteService.instance.modo
         .removeListener(_onModoUbicacionCliente);
     _posSub?.cancel();
     _nudgeTimer?.cancel();
     _nudgeCtrl.dispose();
     _peajeCtrl.dispose();
+    _rncCreditoFiscalCtrl.dispose();
     _calculoDebounce?.cancel();
+    _mapaOverlayTrasTextoDebounce?.cancel();
     _programarMapGestureEndDebounce?.cancel();
     LocationPermissionService.stopGentleRetry();
     super.dispose();
@@ -644,8 +694,19 @@ class _ProgramarViajeState extends State<ProgramarViaje>
       _vistaResumenCotizada &&
       ubicacionObtenida &&
       precioCalculado > 0 &&
-      !_cargando &&
+      (!_cargando || _confirmandoCreacionViaje) &&
       (tipoServicio != 'turismo' || _destinoTurismoSeleccionado != null);
+
+  /// «Ahora»: destino arriba y GPS abajo. Programado: origen y destino editables.
+  bool get _layoutDestinoPrimero {
+    if (_mostrarResumenCotizacion) return false;
+    if (!widget.modoAhora) return false;
+    return tipoServicio == 'normal' ||
+        tipoServicio == 'motor' ||
+        tipoServicio == 'turismo';
+  }
+
+  bool _origenGpsAutomaticoProgramar() => true;
 
   /// Misma lógica que multiparada: no bloquear confirmar si ya hay precio válido
   /// (el debounce solo espera la primera cotización).
@@ -654,6 +715,9 @@ class _ProgramarViajeState extends State<ProgramarViaje>
     final bool precioListo = _precioCotizadoValidoParaValor(precioCalculado);
     if (_cargando && !precioListo) return false;
     if ((_calculoDebounce?.isActive ?? false) && !precioListo) return false;
+    if (!_tieneOrigenParaCalculo() || !_tieneDestinoParaCalculo()) {
+      return false;
+    }
     if (!ubicacionObtenida || latCliente == null || latDestino == null) {
       return false;
     }
@@ -670,12 +734,56 @@ class _ProgramarViajeState extends State<ProgramarViaje>
             Navigator.of(context),
           ) : null;
 
+  void _salirDeConfirmacionCreando() {
+    if (!mounted) return;
+    setState(() {
+      _cargando = false;
+      _confirmandoCreacionViaje = false;
+    });
+  }
+
+  void _alConfirmarVehiculoNormalDesdeLista({
+    required String tipo,
+    double? precioRd,
+  }) {
+    if (tipoVehiculo != tipo) {
+      if (precioRd == null || precioRd <= 0) {
+        setState(() => tipoVehiculo = tipo);
+        _intentarCalculoTrasOrigenListo();
+        return;
+      }
+      setState(() {
+        tipoVehiculo = tipo;
+        precioCalculado = precioRd;
+      });
+    } else if (precioRd != null && precioRd > 0) {
+      setState(() => precioCalculado = precioRd);
+    }
+    if (!_precioCotizadoValidoParaValor(precioCalculado)) return;
+    _onConfirmarViaje?.call();
+  }
+
+  void _alConfirmarMotorDesdeLista() {
+    _onConfirmarViaje?.call();
+  }
+
   /// Turismo programado: tras cotizar desde catálogo no saltamos al resumen
   /// compacto (oculta fecha, vehículo e ida y vuelta).
   bool get _esTurismoProgramado =>
       widget.tipoServicio == 'turismo' && !widget.modoAhora;
 
-  bool get _debeAutoMostrarResumenTrasCotizar => !_esTurismoProgramado;
+  bool _turismoConRecogidaFutura() {
+    if (tipoServicio != 'turismo') return false;
+    return !TripPublishWindows.esProgramadoRecogidaCasiInmediata(
+      fechaHora.toUtc(),
+      DateTime.now().toUtc(),
+    );
+  }
+
+  /// Solo «viaje ahora»: resumen compacto tras cotizar. Programado mantiene el formulario
+  /// con origen, destino, fecha y confirmación visibles.
+  bool get _debeAutoMostrarResumenTrasCotizar =>
+      widget.modoAhora && !_esTurismoProgramado;
 
   void _trasCotizarTurismoProgramado() {
     if (!_esTurismoProgramado || precioCalculado <= 0) return;
@@ -693,7 +801,7 @@ class _ProgramarViajeState extends State<ProgramarViaje>
       if (!mounted) return;
       try {
         _sheetCtrl.animateTo(
-          0.52,
+          0.72,
           duration: const Duration(milliseconds: 360),
           curve: Curves.easeOutCubic,
         );
@@ -769,17 +877,38 @@ class _ProgramarViajeState extends State<ProgramarViaje>
     LocationPermissionService.stopGentleRetry();
 
     try {
-      final pos = await Geolocator.getCurrentPosition(
+      Position? pos = await Geolocator.getLastKnownPosition();
+      pos ??= await Geolocator.getCurrentPosition(
         desiredAccuracy: LocationAccuracy.medium,
       );
       final here = LatLng(pos.latitude, pos.longitude);
       _origenMap = here;
+      latCliente = pos.latitude;
+      lonCliente = pos.longitude;
+      origenTexto = origenTexto.trim().isEmpty ? 'Ubicación actual' : origenTexto;
       _updateOrigenMarker(here);
 
       setState(() {
         _cargandoUbicacion = false;
         _mapMyLocationEnabled = true;
+        ubicacionObtenida = latCliente != null && lonCliente != null;
       });
+      ClienteProgramarEntradaPerf.marca('ubicacion_mapa_lista');
+
+      unawaited(() async {
+        try {
+          final Position fresh = await Geolocator.getCurrentPosition(
+            desiredAccuracy: LocationAccuracy.medium,
+          );
+          if (!mounted) return;
+          final LatLng fresca = LatLng(fresh.latitude, fresh.longitude);
+          _origenMap = fresca;
+          latCliente = fresh.latitude;
+          lonCliente = fresh.longitude;
+          _updateOrigenMarker(fresca);
+          if (mounted) setState(() => ubicacionObtenida = true);
+        } catch (_) {}
+      }());
 
       await _programarMapAnimate(
         (c) => c.animateCamera(
@@ -1217,6 +1346,20 @@ class _ProgramarViajeState extends State<ProgramarViaje>
       precio > 0 ||
       (_negocioPromoEval?.esViajeGratis == true && precio >= 0);
 
+  /// Debug: mantener pulsado el título de la barra → recarga Firestore + recotiza.
+  Future<void> _debugForzarRecargaTarifas() async {
+    if (!kDebugMode) return;
+    final TarifaServiceUnificado servicio = TarifaServiceUnificado();
+    await servicio.recargarConfiguracionTarifas();
+    if (!mounted) return;
+    final String msg = servicio.resumenDebugConfigTarifas();
+    debugPrint('[tarifas debug] $msg');
+    _snack(msg);
+    if (distanciaKm > 0) {
+      _intentarCalculoTrasOrigenListo();
+    }
+  }
+
   // ====== CALCULAR PRECIO CON TARIFA POR TIPO DE SERVICIO ======
   Future<double> _calcularPrecioPorTipo(
     double distancia,
@@ -1227,9 +1370,14 @@ class _ProgramarViajeState extends State<ProgramarViaje>
     double? lonOrigen,
     double? latDestinoCot,
     double? lonDestinoCot,
+    String? cotizarTipoServicio,
+    String? cotizarTipoVehiculo,
+    bool aplicarPromoAliado = true,
   }) async {
+    final String servicioCot = cotizarTipoServicio ?? tipoServicio;
+    final String vehiculoCot = cotizarTipoVehiculo ?? tipoVehiculo;
     final servicio = TarifaServiceUnificado();
-    await servicio.recargar();
+    await servicio.recargarConfiguracionTarifas();
     final user = FirebaseAuth.instance.currentUser;
 
     int contadorViajes = 1;
@@ -1257,10 +1405,10 @@ class _ProgramarViajeState extends State<ProgramarViaje>
           'lonDestinoCotizacion': lonDestCot,
           'momentoRecogidaHoraPico': momentoPico,
         };
-        if (tipoServicio == 'normal') {
+        if (servicioCot == 'normal') {
           return servicio.calcularPrecioConDesglose(
-            tipoServicio: tipoServicio,
-            tipoVehiculo: tipoVehiculo,
+            tipoServicio: servicioCot,
+            tipoVehiculo: vehiculoCot,
             distanciaKm: distancia,
             idaVuelta: idaVuelta,
             peaje: peaje,
@@ -1274,9 +1422,9 @@ class _ProgramarViajeState extends State<ProgramarViaje>
             momentoRecogidaHoraPico: momentoPico,
           );
         }
-        if (tipoServicio == 'motor') {
+        if (servicioCot == 'motor') {
           return servicio.calcularPrecioConDesglose(
-            tipoServicio: tipoServicio,
+            tipoServicio: servicioCot,
             distanciaKm: distancia,
             idaVuelta: idaVuelta,
             peaje: peaje,
@@ -1290,12 +1438,12 @@ class _ProgramarViajeState extends State<ProgramarViaje>
             momentoRecogidaHoraPico: momentoPico,
           );
         }
-        if (tipoServicio == 'turismo') {
+        if (servicioCot == 'turismo') {
           final String vehiculo = _tipoVehiculoTurismo;
           final String subtipo =
               _destinoTurismoSeleccionado?.subtipo ?? 'CIUDAD';
           return servicio.calcularPrecioConDesglose(
-            tipoServicio: tipoServicio,
+            tipoServicio: servicioCot,
             tipoVehiculo: vehiculo,
             subtipoTurismo: subtipo,
             distanciaKm: distancia,
@@ -1316,8 +1464,12 @@ class _ProgramarViajeState extends State<ProgramarViaje>
       }
 
       final result = await cotizar();
+      if (cotizarTipoServicio == null && cotizarTipoVehiculo == null) {
       _cotizacionDesglose = result.desglose;
-      return await _aplicarPromoNegocioAliado(result.precio);
+      }
+      final double base = result.precio;
+      if (!aplicarPromoAliado) return base;
+      return await _aplicarPromoNegocioAliado(base);
     } catch (e) {
       if (mounted) _snack('Error calculando precio: $e');
       return 0.0;
@@ -1351,7 +1503,7 @@ class _ProgramarViajeState extends State<ProgramarViaje>
     }
 
     final servicio = TarifaServiceUnificado();
-    await servicio.recargar();
+    await servicio.recargarConfiguracionTarifas();
     final RaiDistanciaCotizacion? distRes =
         await RaiOfflineCotizacionService.resolverDistancia(
       originLat: nuevoOrigenLat,
@@ -1395,6 +1547,21 @@ class _ProgramarViajeState extends State<ProgramarViaje>
 
     if (mounted) setState(() {});
     return true;
+  }
+
+  void _trasCambioTextoBusqueda({
+    required void Function() actualizarEstado,
+    void Function()? limpiarMapa,
+  }) {
+    actualizarEstado();
+    _mapaOverlayTrasTextoDebounce?.cancel();
+    _mapaOverlayTrasTextoDebounce =
+        Timer(const Duration(milliseconds: 300), () {
+      if (!mounted) return;
+      limpiarMapa?.call();
+      setState(() {});
+      _intentarCalculoTrasOrigenListo();
+    });
   }
 
   void _invalidarCotizacion() {
@@ -1554,7 +1721,7 @@ class _ProgramarViajeState extends State<ProgramarViaje>
 
   void _programarCalculoAutomatico() {
     _calculoDebounce?.cancel();
-    _calculoDebounce = Timer(const Duration(milliseconds: 800), () {
+    _calculoDebounce = Timer(const Duration(milliseconds: 280), () {
       _obtenerUbicacionYCalcularPrecio(automatico: true);
     });
   }
@@ -1591,7 +1758,7 @@ class _ProgramarViajeState extends State<ProgramarViaje>
     setState(() => _cargando = true);
     final int runId = _cotizacionSeq;
     try {
-      if (widget.modoAhora) {
+      if (_origenGpsAutomaticoProgramar()) {
         final ready = await LocationPermissionService.ensureLocationReady(
           context: context,
           requestIfDenied: false,
@@ -1613,6 +1780,8 @@ class _ProgramarViajeState extends State<ProgramarViaje>
             ready.position!.longitude,
           );
           _origenMap = ll;
+          latCliente = ll.latitude;
+          lonCliente = ll.longitude;
           _updateOrigenMarker(ll);
           if (mounted) setState(() {});
         }
@@ -1714,7 +1883,7 @@ class _ProgramarViajeState extends State<ProgramarViaje>
       double dist = 0;
       DirectionsResult? dir;
       final servicio = TarifaServiceUnificado();
-      await servicio.recargar();
+      await servicio.recargarConfiguracionTarifas();
       final maxKm = servicio.distanciaMaximaCotizableKm;
       final RaiDistanciaCotizacion? distRes =
           await RaiOfflineCotizacionService.resolverDistancia(
@@ -1817,8 +1986,13 @@ class _ProgramarViajeState extends State<ProgramarViaje>
 
       if (_debeAutoMostrarResumenTrasCotizar) {
         _animarSheetParaResumenCotizado();
-      } else {
+      } else if (_esTurismoProgramado) {
         _trasCotizarTurismoProgramado();
+      } else if (!widget.modoAhora) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          _expandToMax();
+        });
       }
 
       if (_map != null && runId == _cotizacionSeq) {
@@ -2131,7 +2305,7 @@ class _ProgramarViajeState extends State<ProgramarViaje>
         bool estimadoOffline = false;
         String distanciaFuente = '';
         final servicioDist = TarifaServiceUnificado();
-        await servicioDist.recargar();
+        await servicioDist.recargarConfiguracionTarifas();
         final RaiDistanciaCotizacion? distRes =
             await RaiOfflineCotizacionService.resolverDistancia(
           originLat: origen.lat,
@@ -2352,7 +2526,7 @@ class _ProgramarViajeState extends State<ProgramarViaje>
       messenger.showSnackBar(const SnackBar(content: Text(kMsgCalcFirst)));
       return;
     }
-    if (!widget.modoAhora) {
+    if (!widget.modoAhora || tipoServicio == 'turismo') {
       final now = DateTime.now();
       final maxFuturo = now.add(const Duration(days: kMaxDiasProgramacion));
       if (fechaHora.isAfter(maxFuturo)) {
@@ -2366,43 +2540,90 @@ class _ProgramarViajeState extends State<ProgramarViaje>
       }
     }
 
-    if (await _bloquearSiTaxista()) return;
+    final String? rncFiscalParaViaje =
+        ClienteRncCreditoFiscalField.paraCrearViajeSinBloquear(
+      _rncCreditoFiscalCtrl.text,
+    );
 
+    // Feedback inmediato: antes Firestore/GPS bloqueaban sin pintar nada.
+    setState(() {
+      _cargando = true;
+      _confirmandoCreacionViaje = true;
+      _mensajeCreandoViaje = 'Validando tu solicitud…';
+    });
+    ClienteConfirmViajePerf.iniciar();
+    ClienteConfirmViajePerf.marca('ui_instantanea');
+
+    if (await _bloquearSiTaxista()) {
+      ClienteConfirmViajePerf.cerrar(nota: 'bloqueo_rol');
+      _salirDeConfirmacionCreando();
+      return;
+    }
+
+    ClienteConfirmViajePerf.marca('antes_chequeo_activo');
     if (await ActiveTripService.clienteViajeActivoImpideNuevoPedido(
       u.uid,
       nuevoEsAhora: widget.modoAhora,
+      // Enlace + sesión; la transacción de crear viaje hace query si hace falta.
+      soloEnlaceRapido: true,
     )) {
-      messenger.showSnackBar(
-        const SnackBar(content: Text(kMsgClienteYaTieneViajeActivo)),
+      ClienteConfirmViajePerf.cerrar(nota: 'bloqueado_viaje_activo');
+      _salirDeConfirmacionCreando();
+      if (!ActiveTripService.clienteDebeOmitirSnackViajeActivoDuplicado()) {
+        messenger.showSnackBar(
+          const SnackBar(content: Text(kMsgClienteYaTieneViajeActivo)),
+        );
+      }
+      await ActiveTripService.retomarViajeOperativoClienteTrasBloqueoCreacion(
+        u.uid,
+        nuevoEsAhora: widget.modoAhora,
       );
       return;
     }
+    ClienteConfirmViajePerf.marca('despues_chequeo_activo');
 
-    if (await ClienteCobroTarjetaPendienteService.usuarioTieneBloqueoTarjeta(
+    if (!await ClienteBloqueoTarjetaAntesCrear.puedeContinuarCreandoViaje(
+      context: context,
       uid: u.uid,
+      metodoPagoCategoria: _metodoPagoCategoria,
     )) {
-      if (mounted) {
-        await ClienteTarjetaPendienteSheet.mostrar(context);
-      }
+      ClienteConfirmViajePerf.cerrar(nota: 'bloqueo_tarjeta');
+      _salirDeConfirmacionCreando();
       return;
     }
 
-    setState(() => _cargando = true);
+    ActiveTripService.marcarClienteCreandoViaje();
+    if (mounted) {
+      setState(() => _mensajeCreandoViaje = 'Preparando tu viaje…');
+    }
+    ClienteConfirmViajePerf.marca('ui_creando');
     final ({NavigatorState? tab, NavigatorState? raiz}) nav = navCapturado;
+    var viajeCreadoYNavegado = false;
     try {
       if (widget.modoAhora) {
         if (!mounted) return;
-        final ready = await LocationPermissionService.ensureLocationReady(
-          context: context,
-          requestIfDenied: false,
-        );
+        if (mounted) {
+          setState(() {
+            _mensajeCreandoViaje = 'Confirmando tu ubicación…';
+          });
+        }
+        ClienteConfirmViajePerf.marca('gps_inicio');
+        LocationReadiness ready;
+        final Position? lastKnown = await Geolocator.getLastKnownPosition();
+        if (lastKnown != null) {
+          ready = LocationReadiness(ok: true, position: lastKnown);
+        } else {
+          ready = await LocationPermissionService.ensureLocationReady(
+            context: context,
+            requestIfDenied: false,
+          );
+        }
         if (!ready.isUsable) {
           if (!RaiUbicacionClienteService.instance.bannerActivo) {
             messenger.showSnackBar(
               SnackBar(content: Text(LocationReadiness.kMsgEsperandoUbicacion)),
             );
           }
-          if (mounted) setState(() => _cargando = false);
           return;
         }
         if (ready.position != null) {
@@ -2430,7 +2651,6 @@ class _ProgramarViajeState extends State<ProgramarViaje>
                 ),
               ),
             );
-            if (mounted) setState(() => _cargando = false);
             return;
           }
           if (metrosMovidos > _kMetrosRecotizarAlConfirmar && mounted) {
@@ -2438,16 +2658,21 @@ class _ProgramarViajeState extends State<ProgramarViaje>
               SnackBar(
                 content: Text(
                   'Precio actualizado según tu ubicación: '
-                  '${FormatosMoneda.rd(precioCalculado)}.',
+                  '${FormatosMoneda.rd(_totalMostradoCliente)}.',
                 ),
                 duration: const Duration(seconds: 3),
               ),
             );
           }
         }
+        ClienteConfirmViajePerf.marca('gps_fin');
       }
-      await u.getIdToken(true);
-
+      if (mounted) {
+        setState(() {
+          _mensajeCreandoViaje = 'Conectando con conductores cercanos…';
+        });
+      }
+      ClienteConfirmViajePerf.marca('crear_inicio');
       final origenLegible = (origenTexto.isNotEmpty)
           ? origenTexto
           : (!widget.modoAhora &&
@@ -2459,12 +2684,23 @@ class _ProgramarViajeState extends State<ProgramarViaje>
 
       final DateTime nowUtc = DateTime.now().toUtc();
       final DateTime fechaProgramadaUtc =
-          widget.modoAhora ? nowUtc : fechaHora.toUtc();
+          (widget.modoAhora && tipoServicio != 'turismo')
+              ? nowUtc
+              : fechaHora.toUtc();
 
-      /// Programar con recogida dentro de [poolLeadMinutesProgramado] min → como tab Ahora (mapa ya).
-      /// Recogida más lejana → pantalla de espera hasta que abra el pool (luego salta a en curso sola).
-      final bool viajeInmediato = TripPublishWindows.esProgramadoRecogidaCasiInmediata(
-          fechaProgramadaUtc, nowUtc);
+      /// Recogida dentro de T-45 min → pool ya; si no → pantalla de espera hasta [publishAt].
+      final bool viajeInmediato =
+          TripPublishWindows.esProgramadoRecogidaCasiInmediata(
+        fechaProgramadaUtc,
+        nowUtc,
+      );
+      final bool viajeOverlayInmediato =
+          TripPublishWindows.clienteDebeAbrirOverlayTrasConfirmar(
+        pickupUtc: fechaProgramadaUtc,
+        nowUtc: nowUtc,
+        tabAhora: widget.modoAhora,
+        tipoServicio: tipoServicio,
+      );
 
       DateTime publishAt;
       DateTime acceptAfter;
@@ -2530,33 +2766,36 @@ class _ProgramarViajeState extends State<ProgramarViaje>
                 ? _tipoVehiculoTurismo
                 : 'carro')
             : widget.subtipoTurismo,
-        forzarEsAhora: (widget.modoAhora || viajeInmediato) ? true : null,
+        forzarEsAhora: viajeOverlayInmediato ? true : null,
         catalogoTurismoId: tipoServicio == 'turismo'
             ? _destinoTurismoSeleccionado?.id
             : widget.catalogoTurismoId,
         extras: extras,
         publishAt: publishAt,
         acceptAfter: acceptAfter,
+        rncFiscal: rncFiscalParaViaje,
       );
+      ClienteConfirmViajePerf.marca('crear_fin');
 
-      final bool viajeOverlayInmediato = widget.modoAhora || viajeInmediato;
-      if (viajeOverlayInmediato) {
-        await NavigationService.navegarTrasConfirmarViajeInmediatoCliente(
-          viajeId: id,
-          fechaHoraPickup: fechaProgramadaUtc,
-          preNav: nav.tab,
-          preNavRaiz: nav.raiz,
-        );
-      } else {
-        await NavigationService.navegarTrasCrearViajeCliente(
-          viajeId: id,
-          fechaHoraPickup: fechaProgramadaUtc,
-          tipoServicio: tipoServicio,
-          preNav: nav.tab,
-          preNavRaiz: nav.raiz,
-          abrirEnCursoAlConfirmar: true,
-        );
+      if (mounted) {
+        setState(() {
+          _mensajeCreandoViaje = 'Listo — abriendo tu viaje…';
+        });
       }
+      ClienteConfirmViajePerf.marca('navegacion_inicio');
+      await ClienteEntradaViajeCursoCoordinator.completarTrasCrearViaje(
+        viajeId: id,
+        fechaHoraPickup: fechaProgramadaUtc,
+        viajeOverlayInmediato: viajeOverlayInmediato,
+        viajeInmediato: viajeInmediato,
+        tipoServicio: tipoServicio,
+        preNav: nav.tab,
+        preNavRaiz: nav.raiz,
+      );
+      ClienteConfirmViajePerf.marca('navegacion_fin');
+      ClienteConfirmViajePerf.cerrar(nota: 'ok');
+      viajeCreadoYNavegado = true;
+      ActiveTripService.notificarRebuildShell();
 
       final accion = viajeInmediato
           ? 'solicitado exitosamente'
@@ -2572,11 +2811,32 @@ class _ProgramarViajeState extends State<ProgramarViaje>
     } on fs.FirebaseException catch (e) {
       await CrearViajeErrores.manejarEnUi(context, e);
     } on StateError catch (e) {
+      if (e.message == kMsgClienteYaTieneViajeActivo) {
+        await ActiveTripService.retomarViajeOperativoClienteTrasBloqueoCreacion(
+          u.uid,
+          nuevoEsAhora: widget.modoAhora,
+        );
+        if (!ActiveTripService.clienteDebeOmitirSnackViajeActivoDuplicado()) {
+          messenger.showSnackBar(
+            const SnackBar(content: Text(kMsgClienteYaTieneViajeActivo)),
+          );
+        }
+        return;
+      }
       messenger.showSnackBar(SnackBar(content: Text(e.message)));
     } catch (e) {
       await CrearViajeErrores.manejarEnUi(context, e);
     } finally {
-      if (mounted) setState(() => _cargando = false);
+      ActiveTripService.desmarcarClienteCreandoViaje();
+      if (!viajeCreadoYNavegado) {
+        ClienteConfirmViajePerf.cerrar(nota: 'interrumpido');
+      }
+      if (mounted && !viajeCreadoYNavegado) {
+        setState(() {
+          _cargando = false;
+          _confirmandoCreacionViaje = false;
+        });
+      }
     }
   }
 
@@ -3005,52 +3265,490 @@ class _ProgramarViajeState extends State<ProgramarViaje>
     );
   }
 
-  Widget _filaResumenViaje({
-    required IconData icon,
-    required String etiqueta,
-    required String valor,
+  Widget _resumenRutaCompactoArriba({
     required Color textPrimary,
     required Color textMuted,
     required Color accent,
+    required Color dividerSoft,
+    required Color origenAccent,
+    required Color destinoAccent,
+    Color? origenFill,
+    Color? destinoFill,
+    Color? origenBorde,
+    Color? destinoBorde,
+    required bool mapFloating,
+    required bool fondoClaro,
+    required Color themedBg,
+    required bool isDark,
+    required Color c,
+    String titulo = 'Listo para confirmar',
   }) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    return ProgramarViajeResumenRutaCompacto(
+      origen: _lineaOrigenResumen(),
+      destino: _lineaDestinoResumen(),
+      distanciaKm: distanciaKm,
+      textPrimary: textPrimary,
+      textMuted: textMuted,
+      accent: accent,
+      dividerSoft: dividerSoft,
+      origenAccent: origenAccent,
+      destinoAccent: destinoAccent,
+      origenFill: origenFill,
+      destinoFill: destinoFill,
+      origenBorde: origenBorde,
+      destinoBorde: destinoBorde,
+      mapFloating: mapFloating,
+      fondoClaro: fondoClaro,
+      themedBg: themedBg,
+      isDark: isDark,
+      servicioColor: c,
+      peaje: _peaje,
+      idaYVuelta: idaYVuelta,
+      titulo: titulo,
+    );
+  }
+
+  Widget _buildDestinoTurismoCard({
+    required bool uiMockup,
+    required bool isDark,
+    required bool mapFloating,
+    required Color textPrimary,
+    required Color textSecondary,
+    required Color textMuted,
+    required Color switchCardBorder,
+    required ({
+      Color origenAccent,
+      Color origenFill,
+      Color destinoAccent,
+      Color destinoFill,
+      Color origenBorde,
+      Color destinoBorde,
+    }) pRuta,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Icon(icon, size: 22, color: accent),
-        const SizedBox(width: 10),
-        Expanded(
+        ParpadeoRutaProgramar(
+          pulseColor: uiMockup && isDark
+              ? const Color(0xFFC084FC)
+              : pRuta.destinoAccent,
+          child: _seccionRutaCard(
+            titulo: uiMockup ? 'DESTINO' : '¿A dónde quieres ir?',
+            icono: uiMockup ? Icons.search_rounded : Icons.explore,
+            accent: pRuta.destinoAccent,
+            fill: pRuta.destinoFill,
+            tituloColor: uiMockup && isDark ? Colors.white : textPrimary,
+            mockupRuta: uiMockup,
+            isDark: isDark,
+            mapFloating: mapFloating,
+            ayudaHeader: uiMockup ? 'Llegada' : null,
+            ayudaColor: textMuted,
+            lineaTimeline:
+                uiMockup ? const Color(0xFFC084FC) : null,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                CampoLugarAutocomplete(
+                  label: 'Buscar destino',
+                  mapaIntegradoEnPantalla: true,
+                  asistenteDireccionHabilitado: true,
+                  hint: uiMockup
+                      ? 'Buscar destino, playa u hotel…'
+                      : 'Hotel, playa, aeropuerto o lugar en RD…',
+                  initialText: _destinoTurismoSeleccionado?.nombre ??
+                      (destinoTexto.isNotEmpty ? destinoTexto : null),
+                  country: 'DO',
+                  biasLat: latCliente ?? _origenMap?.latitude,
+                  biasLon: lonCliente ?? _origenMap?.longitude,
+                  fieldAccent: mapFloating
+                      ? const Color(0xFFD8B4FE)
+                      : (uiMockup && isDark
+                          ? const Color(0xFFD8B4FE)
+                          : pRuta.destinoAccent),
+                  fieldFill: mapFloating
+                      ? const Color(0xFF111827).withValues(alpha: 0.92)
+                      : (isDark
+                          ? (uiMockup
+                              ? const Color(0xFF1E0B36)
+                              : const Color(0xFF1A0F2E))
+                          : Colors.white),
+                  onPlaceSelected: (det) async {
+                    await _aplicarDestinoTurismoDesdeBusqueda(det);
+                  },
+                  onTextChanged: (t) {
+                    _trasCambioTextoBusqueda(
+                      actualizarEstado: () {
+                        destino = t;
+                        _destinoDet = null;
+                        _destinoTurismoSeleccionado = null;
+                        latDestino = null;
+                        lonDestino = null;
+                        if (t.trim().isEmpty) destinoTexto = '';
+                        _invalidarCotizacion();
+                      },
+                      limpiarMapa: () {
+                        _markers.removeWhere(
+                            (m) => m.markerId.value == 'destino');
+                        _polylines.clear();
+                      },
+                    );
+                  },
+                ),
+                const SizedBox(height: 12),
+                if (_destinoTurismoSeleccionado == null)
+                  OutlinedButton.icon(
+                    onPressed: _mostrarSelectorDestinosTuristicos,
+                    icon: Icon(
+                      Icons.travel_explore_rounded,
+                      color: pRuta.destinoAccent,
+                    ),
+                    label: const Text('Explorar catálogo turístico'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: pRuta.destinoAccent,
+                      side: BorderSide(
+                        color: pRuta.destinoAccent.withValues(alpha: 0.65),
+                      ),
+                      minimumSize: const Size(double.infinity, 48),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                  )
+                else
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: mapFloating
+                          ? Colors.white.withValues(alpha: 0.10)
+                          : (isDark
+                              ? const Color(0xFF0F172A)
+                              : Colors.white),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: mapFloating
+                            ? const Color(0xFFD8B4FE).withValues(alpha: 0.65)
+                            : pRuta.destinoAccent.withValues(alpha: 0.55),
+                      ),
+                    ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                etiqueta,
-                maxLines: 2,
-                softWrap: true,
-                overflow: TextOverflow.ellipsis,
+                        Row(
+                          children: [
+                            Icon(
+                              Icons.check_circle,
+                              color: mapFloating
+                                  ? const Color(0xFFD8B4FE)
+                                  : pRuta.destinoAccent,
+                              size: 20,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                _destinoTurismoSeleccionado!.nombre,
                 style: TextStyle(
-                  color: textMuted,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.4,
-                ),
-              ),
-              const SizedBox(height: 2),
+                                  color: textPrimary,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
               Text(
-                valor,
-                maxLines: 4,
-                softWrap: true,
-                overflow: TextOverflow.ellipsis,
+                          _destinoTurismoSeleccionado!.ciudad,
+                          style: TextStyle(color: textSecondary),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          'Distancia: ${FormatosMoneda.km(distanciaKm)}',
+                          style: TextStyle(color: textMuted),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          child: TextFormField(
+                            controller: _peajeCtrl,
+                            keyboardType: TextInputType.number,
+                            style: TextStyle(color: textPrimary),
+                            decoration: InputDecoration(
+                              labelText: 'Peaje (RD\$)',
+                              hintText: 'Ej: 100',
+                              labelStyle: TextStyle(color: textSecondary),
+                              hintStyle: TextStyle(color: textMuted),
+                              prefixIcon:
+                                  Icon(Icons.toll, color: textMuted),
+                              filled: true,
+                              fillColor: isDark
+                                  ? const Color(0xFF1A1A1A)
+                                  : const Color(0xFFF8FAFC),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                borderSide:
+                                    BorderSide(color: switchCardBorder),
+                              ),
+                              focusedBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                borderSide: BorderSide(
+                                  color: pRuta.destinoAccent,
+                                  width: 2,
+                                ),
+                              ),
+                            ),
+                            onChanged: (value) {
+                              _peaje = double.tryParse(value) ?? 0.0;
+                              _calculoDebounce?.cancel();
+                              _calculoDebounce = Timer(
+                                const Duration(milliseconds: 300),
+                                () {
+                                  if (mounted) {
+                                    _intentarCalculoTrasOrigenListo();
+                                  }
+                                },
+                              );
+                            },
+                          ),
+                        ),
+                        TextButton.icon(
+                          onPressed: () {
+                            setState(() {
+                              _destinoTurismoSeleccionado = null;
+                              _invalidarCotizacion();
+                              latDestino = null;
+                              lonDestino = null;
+                              destinoTexto = '';
+                              destino = '';
+                              _peaje = 0.0;
+                              _peajeCtrl.clear();
+                            });
+                          },
+                          icon: const Icon(Icons.refresh, size: 16),
+                          label: const Text('Cambiar destino'),
+                          style: TextButton.styleFrom(
+                            foregroundColor: pRuta.destinoAccent,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+      ],
+    );
+  }
+
+  Widget _buildCampoDestinoProgramar({
+    required bool uiRutaMockup,
+    required bool isDark,
+    required bool mapFloating,
+    required Color textPrimary,
+    required Color textMuted,
+    required ({
+      Color origenAccent,
+      Color origenFill,
+      Color destinoAccent,
+      Color destinoFill,
+      Color origenBorde,
+      Color destinoBorde,
+    }) pRuta,
+  }) {
+    return ParpadeoRutaProgramar(
+      pulseColor: uiRutaMockup && isDark
+          ? const Color(0xFFC084FC)
+          : pRuta.destinoAccent,
+      child: _seccionRutaCard(
+        titulo: uiRutaMockup ? 'DESTINO' : 'Destino',
+        icono: Icons.search_rounded,
+        accent: pRuta.destinoAccent,
+        fill: pRuta.destinoFill,
+        tituloColor: uiRutaMockup && isDark ? Colors.white : textPrimary,
+        mockupRuta: uiRutaMockup,
+        isDark: isDark,
+        mapFloating: mapFloating,
+        ayudaHeader: uiRutaMockup ? 'Llegada' : null,
+        ayudaColor: textMuted,
+        lineaTimeline: uiRutaMockup ? const Color(0xFFC084FC) : null,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            CampoLugarAutocomplete(
+              key: _destinoCampoKey,
+              label: 'Buscar destino',
+              mapaIntegradoEnPantalla: true,
+              asistenteDireccionHabilitado: true,
+              biasLat: _origenMap?.latitude,
+              biasLon: _origenMap?.longitude,
+              hint: uiRutaMockup
+                  ? 'Buscar destino, barrio u hotel…'
+                  : '¿A dónde vas?',
+              fieldAccent: mapFloating
+                  ? const Color(0xFFD8B4FE)
+                  : (uiRutaMockup && isDark
+                      ? const Color(0xFFD8B4FE)
+                      : pRuta.destinoAccent),
+              fieldFill: mapFloating
+                  ? const Color(0xFF111827).withValues(alpha: 0.92)
+                  : (isDark
+                      ? (uiRutaMockup
+                          ? const Color(0xFF1E0B36)
+                          : const Color(0xFF1A0F2E))
+                      : Colors.white),
+              onPlaceSelected: (det) async {
+                _destinoDet = det;
+                destino = det.displayLabel;
+                destinoTexto = det.displayLabel;
+                latDestino = det.lat;
+                lonDestino = det.lon;
+
+                final destLL = LatLng(det.lat, det.lon);
+                _markers.removeWhere((m) => m.markerId.value == 'destino');
+                _markers.add(
+                  Marker(
+                    markerId: const MarkerId('destino'),
+                    position: destLL,
+                    icon: BitmapDescriptor.defaultMarkerWithHue(
+                        BitmapDescriptor.hueGreen),
+                    infoWindow:
+                        const InfoWindow(title: 'Destino · Llegada'),
+                    zIndexInt: 6,
+                  ),
+                );
+                _syncProgramarMapHalos();
+                setState(() {});
+
+                if (_origenMap != null) {
+                  await _dibujarRutaReal(
+                    oLat: _origenMap!.latitude,
+                    oLon: _origenMap!.longitude,
+                    dLat: det.lat,
+                    dLon: det.lon,
+                    previewOnly: true,
+                  );
+                }
+
+                _invalidarPrecioCalculado();
+                if (mounted) setState(() {});
+                _intentarCalculoTrasOrigenListo();
+              },
+              onTextChanged: (t) {
+                _trasCambioTextoBusqueda(
+                  actualizarEstado: () {
+                    destino = t;
+                    _destinoDet = null;
+                    latDestino = null;
+                    lonDestino = null;
+                    destinoTexto = '';
+                    _invalidarCotizacion();
+                  },
+                  limpiarMapa: () {
+                    _markers.removeWhere(
+                        (m) => m.markerId.value == 'destino');
+                    _polylines.clear();
+                  },
+                );
+              },
+            ),
+            if (destinoTexto.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  'Destino seleccionado: $destinoTexto',
                 style: TextStyle(
-                  color: textPrimary,
-                  fontSize: 15,
+                    color: pRuta.destinoAccent,
+                    fontSize: 12,
                   fontWeight: FontWeight.w600,
-                  height: 1.25,
+                  ),
                 ),
               ),
             ],
           ),
         ),
-      ],
+    );
+  }
+
+  void _enlazarProgramarMotorDesdeResumen() {
+    if (tipoServicio == 'motor') return;
+    Navigator.pushReplacement(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => ProgramarViaje(
+          modoAhora: widget.modoAhora,
+          tipoServicio: 'motor',
+          destinoPrecargado:
+              destinoTexto.isNotEmpty ? destinoTexto : destino,
+          latDestinoPrecargado: latDestino,
+          lonDestinoPrecargado: lonDestino,
+        ),
+      ),
+    );
+  }
+
+  void _enlazarProgramarNormalDesdeMotor() {
+    if (tipoServicio != 'motor') return;
+    Navigator.pushReplacement(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => ProgramarViaje(
+          modoAhora: widget.modoAhora,
+          destinoPrecargado:
+              destinoTexto.isNotEmpty ? destinoTexto : destino,
+          latDestinoPrecargado: latDestino,
+          lonDestinoPrecargado: lonDestino,
+        ),
+      ),
+    );
+  }
+
+  Widget _listaVehiculosPrecioResumen({
+    required Color textPrimary,
+    required Color textMuted,
+    required Color accent,
+    required bool mapFloating,
+  }) {
+    return ProgramarViajeListaVehiculosPrecio(
+      key: ValueKey<String>(
+        'resumen_${tipoServicio}_${tipoVehiculo}_${distanciaKm}_'
+        '${precioCalculado}_$_metodoPagoCategoria',
+      ),
+      tipoSeleccionado: tipoVehiculo,
+      onSeleccionar: (String v) {
+        if (tipoVehiculo == v) return;
+        setState(() => tipoVehiculo = v);
+        _intentarCalculoTrasOrigenListo();
+      },
+      distanciaKm: distanciaKm,
+      precioCalculado: precioCalculado,
+      metodoPagoCategoria: _metodoPagoCategoria,
+      idaYVuelta: idaYVuelta,
+      peaje: _peaje,
+      textPrimary: textPrimary,
+      textMuted: textMuted,
+      accent: accent,
+      mapFloating: mapFloating,
+      motorActivo: tipoServicio == 'motor',
+      incluirMotor: ProductosConfigService.muestraMotor,
+      onSeleccionarMotor: _enlazarProgramarMotorDesdeResumen,
+      onSeleccionarVehiculoNormal: _enlazarProgramarNormalDesdeMotor,
+      onConfirmarVehiculo: _alConfirmarVehiculoNormalDesdeLista,
+      onConfirmarMotor: _alConfirmarMotorDesdeLista,
+      cotizarOpcion: ({required bool esMotor, String? tipoVehiculo}) async {
+        if (distanciaKm <= 0) return 0;
+        return _calcularPrecioPorTipo(
+          distanciaKm,
+          idaYVuelta,
+          peaje: _peaje,
+          directions: _ultimaDirectionsCotizacion,
+          latOrigen: latCliente,
+          lonOrigen: lonCliente,
+          latDestinoCot: latDestino,
+          lonDestinoCot: lonDestino,
+          cotizarTipoServicio: esMotor ? 'motor' : 'normal',
+          cotizarTipoVehiculo: esMotor ? null : tipoVehiculo,
+          aplicarPromoAliado: true,
+        );
+      },
     );
   }
 
@@ -3105,6 +3803,24 @@ class _ProgramarViajeState extends State<ProgramarViaje>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          _resumenRutaCompactoArriba(
+            textPrimary: textPrimary,
+            textMuted: textMuted,
+            accent: accent,
+            dividerSoft: dividerSoft,
+            origenAccent: pRes.origenAccent,
+            destinoAccent: pRes.destinoAccent,
+            origenFill: pRes.origenFill,
+            destinoFill: pRes.destinoFill,
+            origenBorde: pRes.origenBorde,
+            destinoBorde: pRes.destinoBorde,
+            mapFloating: mapFloating,
+            fondoClaro: fondoClaro,
+            themedBg: themedBg,
+            isDark: isDark,
+            c: c,
+          ),
+          const SizedBox(height: 10),
           Container(
             padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
             decoration: BoxDecoration(
@@ -3156,113 +3872,51 @@ class _ProgramarViajeState extends State<ProgramarViaje>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Row(
-                  children: [
-                    Icon(Icons.check_circle_rounded,
-                        color: accent, size: 26),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        'Listo para confirmar',
-                        style: TextStyle(
-                          color: textPrimary,
-                          fontWeight: FontWeight.w800,
-                          fontSize: 17,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                _filaResumenViaje(
-                  icon: Icons.trip_origin,
-                  etiqueta: 'ORIGEN',
-                  valor: _lineaOrigenResumen(),
-                  textPrimary: textPrimary,
-                  textMuted: textMuted,
-                  accent: pRes.origenAccent,
-                ),
-                const SizedBox(height: 14),
-                _filaResumenViaje(
-                  icon: Icons.search_rounded,
-                  etiqueta: 'DESTINO',
-                  valor: _lineaDestinoResumen(),
-                  textPrimary: textPrimary,
-                  textMuted: textMuted,
-                  accent: pRes.destinoAccent,
-                ),
-                const SizedBox(height: 16),
-                Divider(color: dividerSoft, height: 1),
-                const SizedBox(height: 12),
-                SizedBox(
-                  width: double.infinity,
-                  child: Wrap(
-                    alignment: WrapAlignment.center,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [
-                      Text(
-                        FormatosMoneda.km(distanciaKm),
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                            color: textSecondary, fontWeight: FontWeight.w600),
-                      ),
-                      if (idaYVuelta)
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 10, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: accent.withValues(alpha: 0.18),
-                            borderRadius: BorderRadius.circular(20),
-                            border: mapFloating
-                                ? Border.all(
-                                    color:
-                                        accent.withValues(alpha: 0.6))
-                                : null,
-                          ),
-                          child: Text(
-                            'Ida y vuelta',
-                            style: TextStyle(
-                                color: accent,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-                if (_peaje > 0) ...[
-                  const SizedBox(height: 6),
-                  Text(
-                    'Peaje incluido: ${FormatosMoneda.rd(_peaje)}',
-                    textAlign: TextAlign.center,
-                    maxLines: 3,
-                    softWrap: true,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: textMuted, fontSize: 12),
-                  ),
-                ],
                 if (tipoServicio == 'turismo') ...[
-                  const SizedBox(height: 6),
                   Text(
                     'Vehículo: ${_mapTipoVehiculoTurismo(_tipoVehiculoTurismo)}',
                     textAlign: TextAlign.center,
-                    maxLines: 3,
-                    softWrap: true,
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(color: textMuted, fontSize: 12),
                   ),
+                  const SizedBox(height: 10),
                 ],
-                if (tipoServicio == 'normal') ...[
-                  const SizedBox(height: 6),
+                ClienteMetodoPagoSolicitudTiles(
+                  categoriaSeleccionada: _metodoPagoCategoria,
+                  onCategoriaChanged: _onMetodoPagoCategoriaChanged,
+                  fondoOscuro: mapFloating,
+                ),
+                const SizedBox(height: 12),
+                ClienteRncCreditoFiscalField(
+                  controller: _rncCreditoFiscalCtrl,
+                  fondoOscuro: mapFloating,
+                ),
+                if (tipoServicio == 'normal' || tipoServicio == 'motor') ...[
+                const SizedBox(height: 14),
+                      Text(
+                    'Elige tu vehículo',
+                        style: TextStyle(
+                      color: textPrimary,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
                   Text(
-                    'Vehículo: $tipoVehiculo',
-                    textAlign: TextAlign.center,
-                    maxLines: 3,
-                    softWrap: true,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: textMuted, fontSize: 12),
+                    'Tocá el precio o el vehículo para confirmar el viaje',
+                            style: TextStyle(
+                      color: textMuted,
+                      fontSize: 12.5,
+                      height: 1.3,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  _listaVehiculosPrecioResumen(
+                    textPrimary: textPrimary,
+                    textMuted: textMuted,
+                    accent: accent,
+                    mapFloating: mapFloating,
                   ),
                 ],
                 PromoMxKClientePanel(
@@ -3273,6 +3927,7 @@ class _ProgramarViajeState extends State<ProgramarViaje>
                   mutedColor: textMuted,
                 ),
                 ClienteNegocioAliadoCotizacionBanner(eval: _negocioPromoEval),
+                if (tipoServicio == 'turismo') ...[
                 const SizedBox(height: 4),
                 Text(
                   'TOTAL A PAGAR',
@@ -3285,17 +3940,24 @@ class _ProgramarViajeState extends State<ProgramarViaje>
                   ),
                 ),
                 const SizedBox(height: 8),
-                Container(
+                  Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      onTap: _onConfirmarViaje,
+                      borderRadius: BorderRadius.circular(16),
+                      child: Container(
                   width: double.infinity,
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 12),
                   decoration: BoxDecoration(
                     color: mapFloating
                         ? Colors.white.withValues(alpha: 0.08)
-                        : precioColor.withValues(alpha: fondoClaro ? 0.10 : 0.14),
+                              : precioColor.withValues(
+                                  alpha: fondoClaro ? 0.10 : 0.14),
                     borderRadius: BorderRadius.circular(16),
                     border: Border.all(
-                      color: precioColor.withValues(alpha: fondoClaro ? 0.42 : 0.55),
+                            color: precioColor.withValues(
+                                alpha: fondoClaro ? 0.42 : 0.55),
                       width: fondoClaro ? 2 : 1.5,
                     ),
                   ),
@@ -3303,7 +3965,7 @@ class _ProgramarViajeState extends State<ProgramarViaje>
                     fit: BoxFit.scaleDown,
                     alignment: Alignment.center,
                     child: Text(
-                      FormatosMoneda.rd(precioCalculado),
+                      FormatosMoneda.rd(_totalMostradoCliente),
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         color: precioColor,
@@ -3315,6 +3977,31 @@ class _ProgramarViajeState extends State<ProgramarViaje>
                     ),
                   ),
                 ),
+                    ),
+                  ),
+                  if (CalculadoraCostosService.aplicaFeeTarjeta(
+                    _metodoPagoCategoria,
+                  )) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      'Tarifa ${FormatosMoneda.rd(precioCalculado)} '
+                      '+ cargo tarjeta '
+                      '${FormatosMoneda.rd(CalculadoraCostosService.serviceFeeTarjeta(precioCalculado))}',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: textMuted,
+                        fontSize: 12,
+                        height: 1.3,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 4),
+                  Text(
+                    'Tocá el total para confirmar el viaje',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: textMuted, fontSize: 12),
+                  ),
+                ],
                 RaiCotizacionOfflineHint(visible: _precioEsEstimadoOffline),
                 _buildRecargoCondicionesHint(textSecondary, textMuted),
                 if (distanciaKm > 0)
@@ -3382,12 +4069,6 @@ class _ProgramarViajeState extends State<ProgramarViaje>
                     ),
                   ),
                 ],
-                const SizedBox(height: 14),
-                ClienteMetodoPagoSolicitudTiles(
-                  categoriaSeleccionada: _metodoPagoCategoria,
-                  onCategoriaChanged: _onMetodoPagoCategoriaChanged,
-                  fondoOscuro: mapFloating,
-                ),
                 const SizedBox(height: 18),
                 SizedBox(
                   width: double.infinity,
@@ -3416,8 +4097,8 @@ class _ProgramarViajeState extends State<ProgramarViaje>
                           ? 'Confirmar viaje'
                           : 'Confirmar programación',
                       style: const TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.w800,
+                          fontSize: 17,
+                          fontWeight: FontWeight.w800,
                         color: Colors.white,
                       ),
                     ),
@@ -3785,7 +4466,7 @@ class _ProgramarViajeState extends State<ProgramarViaje>
     required Color textSecondary,
     required bool mapFloating,
   }) {
-    if (!_esTurismoProgramado ||
+    if ((!_esTurismoProgramado && !_turismoConRecogidaFutura()) ||
         _destinoTurismoSeleccionado == null ||
         precioCalculado <= 0) {
       return const SizedBox.shrink();
@@ -3928,6 +4609,8 @@ class _ProgramarViajeState extends State<ProgramarViaje>
         appBar: RaiAppBar(
           title: tipoServicio == 'turismo' ? 'Turismo RAI' : 'Programar Viaje',
           backWhenCanPop: true,
+          onTitleLongPress:
+              kDebugMode ? () => unawaited(_debugForzarRecargaTarifas()) : null,
         ),
         body: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -3937,7 +4620,9 @@ class _ProgramarViajeState extends State<ProgramarViaje>
             child: Stack(
         children: [
           Positioned.fill(
-            child: GoogleMap(
+            child: RepaintBoundary(
+              child: _sheetMapGate.wrapMap(
+                GoogleMap(
               padding: _programarMapPadding(context),
               initialCameraPosition: const CameraPosition(
                 target: LatLng(18.4861, -69.9312),
@@ -3975,6 +4660,8 @@ class _ProgramarViajeState extends State<ProgramarViaje>
               onCameraIdle: _onProgramarMapCameraIdle,
               compassEnabled: true,
               mapToolbarEnabled: false,
+              ),
+              ),
             ),
           ),
           MapNearbyDriversLayer(
@@ -4062,6 +4749,61 @@ class _ProgramarViajeState extends State<ProgramarViaje>
                 ),
               ),
             )
+          else if (_confirmandoCreacionViaje)
+            Positioned.fill(
+              child: AbsorbPointer(
+                child: ColoredBox(
+                  color: Colors.black.withValues(alpha: 0.45),
+                  child: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 28),
+                      child: Material(
+                        color: const Color(0xFF0F172A).withValues(alpha: 0.97),
+                        borderRadius: BorderRadius.circular(20),
+                        elevation: 12,
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(28, 32, 28, 28),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const SizedBox(
+                                width: 44,
+                                height: 44,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 3,
+                                  color: Color(0xFF49F18B),
+                                ),
+                              ),
+                              const SizedBox(height: 22),
+                              Text(
+                                _mensajeCreandoViaje,
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.w800,
+                                  height: 1.25,
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              Text(
+                                'En un momento verás tu viaje en curso',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: Colors.white.withValues(alpha: 0.78),
+                                  fontSize: 13.5,
+                                  height: 1.35,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            )
           else if (_cargando &&
               (widget.modoAhora || tipoServicio == 'turismo') &&
               _tieneDestinoParaCalculo())
@@ -4111,7 +4853,7 @@ class _ProgramarViajeState extends State<ProgramarViaje>
           DraggableScrollableSheet(
             controller: _sheetCtrl,
             minChildSize: _sheetMinFracProgramar,
-            maxChildSize: 0.75,
+            maxChildSize: 0.88,
             initialChildSize:
                 tipoServicio == 'turismo' ? 0.38 : 0.32,
             snap: true,
@@ -4235,8 +4977,11 @@ class _ProgramarViajeState extends State<ProgramarViaje>
                           key: _formKey,
                           child: DefaultTextStyle.merge(
                             style: TextStyle(shadows: chromeLegibilityShadows),
+                            child: ClienteSheetScrollPointerListener(
+                              gate: _sheetMapGate,
                             child: ListView(
                             controller: controller,
+                            physics: ClienteViajeSheetPolicy.scrollPhysics,
                             children: [
                               GestureDetector(
                                 onTap: _expandToMax,
@@ -4269,12 +5014,14 @@ class _ProgramarViajeState extends State<ProgramarViaje>
                                                 ? (_destinoTurismoSeleccionado !=
                                                         null
                                                     ? (_esTurismoProgramado
-                                                        ? 'Destino listo · elige fecha y opciones abajo'
+                                                        ? 'Origen y destino listos · elige fecha y confirma abajo'
                                                         : 'Desliza para ver precio y confirmar')
-                                                    : 'Busca un destino o abre el catálogo abajo')
+                                                    : 'Indicá origen y destino turístico abajo')
+                                                : (!widget.modoAhora
+                                                    ? 'Completá origen, destino y fecha para programar'
                                                 : (_mostrarResumenCotizacion
                                                     ? 'Toca “Cambiar ruta” abajo para el buscador y opciones'
-                                                    : 'Desliza o toca para ver todo'),
+                                                        : 'Desliza o toca para ver todo')),
                                             textAlign: TextAlign.center,
                                             style: TextStyle(
                                                 color: freeTextMutedColor,
@@ -4289,7 +5036,8 @@ class _ProgramarViajeState extends State<ProgramarViaje>
                                 ),
                               ),
                               const SizedBox(height: 12),
-                              if (!_mostrarResumenCotizacion)
+                              if (!_mostrarResumenCotizacion &&
+                                  !_layoutDestinoPrimero)
                                 ClienteViajeOrientacionBanner(
                                   mensaje: ClienteViajeOrientacionCopy.programarViaje(
                                     modoAhora: widget.modoAhora,
@@ -4301,7 +5049,8 @@ class _ProgramarViajeState extends State<ProgramarViaje>
                                   ),
                                   accentColor: _colorServicio,
                                 ),
-                              if (!_mostrarResumenCotizacion)
+                              if (!_mostrarResumenCotizacion &&
+                                  !_layoutDestinoPrimero)
                                 const SizedBox(height: 10),
                               if (_mostrarResumenCotizacion)
                                 _tarjetaResumenCotizacion(),
@@ -4312,32 +5061,33 @@ class _ProgramarViajeState extends State<ProgramarViaje>
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
                                     const SizedBox(height: 12),
+                                    if (!_layoutDestinoPrimero)
                                     _selectorTipoServicio(),
+                                    if (!_layoutDestinoPrimero)
                                     const SizedBox(height: 12),
                                     const SizedBox(height: 14),
                                     Padding(
                                       padding: const EdgeInsets.only(
                                           top: 4, bottom: 2),
-                                      child: uiRutaMockup
+                                      child: _layoutDestinoPrimero
                                           ? Column(
                                               crossAxisAlignment:
                                                   CrossAxisAlignment.start,
                                               children: [
                                                 Text(
-                                                  'Tu recorrido',
+                                                  '¿A dónde vamos hoy?',
                                                   style: TextStyle(
                                                     color: freeTextColor,
                                                     fontWeight: FontWeight.w900,
-                                                    fontSize: 18,
-                                                    letterSpacing: -0.2,
+                                                    fontSize: 26,
+                                                    letterSpacing: -0.5,
+                                                    height: 1.08,
                                                     shadows:
                                                         freeTextHaloShadows,
                                                   ),
                                                 ),
                                                 Text(
-                                                  widget.modoAhora
-                                                      ? 'Salida: tu ubicación (GPS) · llegada: escribila abajo'
-                                                      : 'Completá salida y llegada',
+                                                  'Escribí o elegí tu destino abajo',
                                                   style: TextStyle(
                                                     color: freeTextMutedColor,
                                                     fontSize: 12.5,
@@ -4361,101 +5111,34 @@ class _ProgramarViajeState extends State<ProgramarViaje>
                                               ),
                                             ),
                                     ),
-                                    const SizedBox(height: 8),
-                                    if (widget.modoAhora && uiRutaMockup)
-                                      Padding(
-                                        padding:
-                                            const EdgeInsets.only(bottom: 10),
-                                        child: Row(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: [
-                                            Container(
-                                              padding: const EdgeInsets.all(8),
-                                              decoration: BoxDecoration(
-                                                borderRadius:
-                                                    BorderRadius.circular(10),
-                                                border: Border.all(
-                                                  color: mapFloating
-                                                      ? const Color(0xFF000000)
-                                                          .withValues(
-                                                              alpha: 0.92)
-                                                      : pRuta.origenBorde
-                                                          .withValues(
-                                                              alpha: 0.65),
-                                                  width:
-                                                      mapFloating ? 1.4 : 1.0,
-                                                ),
-                                                color: mapFloating
-                                                    ? Colors.white.withValues(
-                                                        alpha: 0.95)
-                                                    : pRuta.origenAccent
-                                                        .withValues(
-                                                            alpha: 0.12),
-                                                boxShadow: mapFloating
-                                                    ? <BoxShadow>[
-                                                        BoxShadow(
-                                                          color: Colors.black
-                                                              .withValues(
-                                                                  alpha: 0.18),
-                                                          blurRadius: 6,
-                                                          offset: const Offset(
-                                                              0, 2),
-                                                        ),
-                                                      ]
-                                                    : null,
-                                              ),
-                                              child: Icon(
-                                                Icons.gps_fixed_rounded,
-                                                color: mapFloating
-                                                    ? const Color(0xFFD97706)
-                                                    : pRuta.origenAccent,
-                                                size: 20,
-                                              ),
-                                            ),
-                                            const SizedBox(width: 10),
-                                            Expanded(
-                                              child: Column(
-                                                crossAxisAlignment:
-                                                    CrossAxisAlignment.start,
-                                                children: [
-                                                  Text(
-                                                    'Salida',
-                                                    style: TextStyle(
-                                                      color: mapFloating
-                                                          ? const Color(
-                                                              0xFF000000)
-                                                          : pRuta
-                                                              .origenAccent,
-                                                      fontWeight:
-                                                          FontWeight.w900,
-                                                      fontSize: 13,
-                                                      shadows:
-                                                          freeTextHaloShadows,
-                                                    ),
-                                                  ),
-                                                  const SizedBox(height: 2),
-                                                  Text(
-                                                    'Tu ubicación en el mapa. Mové el pin si hace falta.',
-                                                    style: TextStyle(
-                                                      color:
-                                                          freeTextMutedColor,
-                                                      fontSize: 12,
-                                                      height: 1.3,
-                                                      fontWeight: mapFloating
-                                                          ? FontWeight.w700
-                                                          : FontWeight.w400,
-                                                      shadows:
-                                                          freeTextHaloShadows,
-                                                    ),
-                                                  ),
-                                                ],
-                                              ),
-                                            ),
-                                          ],
-                                        ),
+                                    const SizedBox(height: 10),
+                                    if (_layoutDestinoPrimero &&
+                                        tipoServicio != 'turismo' &&
+                                        kUsePlacesAutocomplete)
+                                      _buildCampoDestinoProgramar(
+                                        uiRutaMockup: true,
+                                        isDark: isDark,
+                                        mapFloating: mapFloating,
+                                        textPrimary: textPrimary,
+                                        textMuted: textMuted,
+                                        pRuta: pRuta,
                                       ),
-                                    if (!widget.modoAhora || !uiRutaMockup)
+                                    if (_layoutDestinoPrimero &&
+                                        tipoServicio == 'turismo')
+                                      _buildDestinoTurismoCard(
+                                        uiMockup: true,
+                                        isDark: isDark,
+                                        mapFloating: mapFloating,
+                                        textPrimary: textPrimary,
+                                        textSecondary: textSecondary,
+                                        textMuted: textMuted,
+                                        switchCardBorder: switchCardBorder,
+                                        pRuta: pRuta,
+                                      ),
+                                    if (_layoutDestinoPrimero)
+                                      const SizedBox(height: 10),
+                                    const SizedBox(height: 8),
+                                    if (!_layoutDestinoPrimero)
                                       ParpadeoRutaProgramar(
                                         pulseColor: pRuta.origenAccent,
                                         child: _seccionRutaCard(
@@ -4479,7 +5162,7 @@ class _ProgramarViajeState extends State<ProgramarViaje>
                                           lineaTimeline: uiRutaMockup
                                               ? const Color(0xFFFFB74D)
                                               : null,
-                                          child: widget.modoAhora
+                                          child: _layoutDestinoPrimero
                                               ? Column(
                                                   crossAxisAlignment:
                                                       CrossAxisAlignment
@@ -4688,14 +5371,16 @@ class _ProgramarViajeState extends State<ProgramarViaje>
                                                             _intentarCalculoTrasOrigenListo();
                                                           },
                                                           onTextChanged: (t) {
-                                                            setState(() {
+                                                            _trasCambioTextoBusqueda(
+                                                              actualizarEstado:
+                                                                  () {
                                                               origenManual = t;
                                                               _origenDetManual =
                                                                   null;
                                                               origenTexto = '';
                                                               _invalidarCotizacion();
-                                                            });
-                                                            _intentarCalculoTrasOrigenListo();
+                                                              },
+                                                            );
                                                           },
                                                         ),
                                                         const SizedBox(
@@ -4962,8 +5647,7 @@ class _ProgramarViajeState extends State<ProgramarViaje>
                                                     ),
                                         ),
                                       ),
-                                    if (!_tieneDestinoParaCalculo() &&
-                                        widget.tipoServicio != 'turismo') ...[
+                                    if (!_tieneDestinoParaCalculo()) ...[
                                       _bannerAntesDeElegirDestino(
                                         destinoAccent: pRuta.destinoAccent,
                                         destinoFill: pRuta.destinoFill,
@@ -4973,435 +5657,102 @@ class _ProgramarViajeState extends State<ProgramarViaje>
                                       ),
                                       const SizedBox(height: 12),
                                     ],
-                                    if (widget.tipoServicio != 'turismo' &&
+                                    if (!_layoutDestinoPrimero &&
+                                        widget.tipoServicio != 'turismo' &&
                                         kUsePlacesAutocomplete)
-                                      ParpadeoRutaProgramar(
-                                        pulseColor: uiRutaMockup && isDark
-                                            ? const Color(0xFFC084FC)
-                                            : pRuta.destinoAccent,
-                                        child: _seccionRutaCard(
-                                          titulo: uiRutaMockup
-                                              ? 'DESTINO'
-                                              : 'Destino',
-                                          icono: Icons.search_rounded,
-                                          accent: pRuta.destinoAccent,
-                                          fill: pRuta.destinoFill,
-                                          tituloColor: uiRutaMockup && isDark
-                                              ? Colors.white
-                                              : textPrimary,
-                                          mockupRuta: uiRutaMockup,
+                                      _buildCampoDestinoProgramar(
+                                        uiRutaMockup: uiRutaMockup,
                                           isDark: isDark,
                                           mapFloating: mapFloating,
-                                          ayudaHeader:
-                                              uiRutaMockup ? 'Llegada' : null,
-                                          ayudaColor: textMuted,
-                                          lineaTimeline: uiRutaMockup
-                                              ? const Color(0xFFC084FC)
-                                              : null,
-                                          child: Column(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
-                                            children: [
-                                              Stack(
-                                                children: [
-                                                  CampoLugarAutocomplete(
-                                                    key: _destinoCampoKey,
-                                                    label: 'Buscar destino',
-                                                    mapaIntegradoEnPantalla:
-                                                        true,
-                                                    asistenteDireccionHabilitado:
-                                                        true,
-                                                    biasLat:
-                                                        _origenMap?.latitude,
-                                                    biasLon:
-                                                        _origenMap?.longitude,
-                                                    hint: uiRutaMockup
-                                                        ? 'Dirección, barrio, hotel o lugar en RD…'
-                                                        : '¿A dónde vas?',
-                                                    fieldAccent: mapFloating
-                                                        ? const Color(
-                                                            0xFFD8B4FE)
-                                                        : (uiRutaMockup &&
-                                                                isDark
-                                                            ? const Color(
-                                                                0xFFD8B4FE)
-                                                            : pRuta
-                                                                .destinoAccent),
-                                                    fieldFill: mapFloating
-                                                        ? const Color(
-                                                                0xFF111827)
-                                                            .withValues(
-                                                                alpha: 0.92)
-                                                        : (isDark
-                                                            ? (uiRutaMockup
-                                                                ? const Color(
-                                                                    0xFF1E0B36)
-                                                                : const Color(
-                                                                    0xFF1A0F2E))
-                                                            : Colors.white),
-                                                    onPlaceSelected:
-                                                        (det) async {
-                                                      _destinoDet = det;
-                                                      destino =
-                                                          det.displayLabel;
-                                                      destinoTexto =
-                                                          det.displayLabel;
-                                                      latDestino = det.lat;
-                                                      lonDestino = det.lon;
-
-                                                      final destLL = LatLng(
-                                                          det.lat, det.lon);
-                                                      _markers.removeWhere(
-                                                          (m) =>
-                                                              m.markerId
-                                                                  .value ==
-                                                              'destino');
-                                                      _markers.add(
-                                                        Marker(
-                                                          markerId:
-                                                              const MarkerId(
-                                                                  'destino'),
-                                                          position: destLL,
-                                                          icon: BitmapDescriptor
-                                                              .defaultMarkerWithHue(
-                                                                  BitmapDescriptor
-                                                                      .hueGreen),
-                                                          infoWindow:
-                                                              const InfoWindow(
-                                                                  title:
-                                                                      'Destino · Llegada'),
-                                                          zIndexInt: 6,
-                                                        ),
-                                                      );
-                                                      _syncProgramarMapHalos();
-                                                      setState(() {});
-
-                                                      if (_origenMap != null) {
-                                                        await _dibujarRutaReal(
-                                                          oLat: _origenMap!
-                                                              .latitude,
-                                                          oLon: _origenMap!
-                                                              .longitude,
-                                                          dLat: det.lat,
-                                                          dLon: det.lon,
-                                                          previewOnly: true,
-                                                        );
-                                                      }
-
-                                                      _invalidarPrecioCalculado();
-                                                      if (mounted) setState(() {});
-                                                      _intentarCalculoTrasOrigenListo();
-                                                    },
-                                                    onTextChanged: (t) {
-                                                      _markers.removeWhere(
-                                                          (m) =>
-                                                              m.markerId
-                                                                  .value ==
-                                                              'destino');
-                                                      _polylines.clear();
-                                                      setState(() {
-                                                        destino = t;
-                                                        _destinoDet = null;
-                                                        latDestino = null;
-                                                        lonDestino = null;
-                                                        destinoTexto = '';
-                                                        _invalidarCotizacion();
-                                                      });
-                                                      _intentarCalculoTrasOrigenListo();
-                                                    },
-                                                  ),
-                                                ],
-                                              ),
-                                              if (destinoTexto.isNotEmpty)
+                                        textPrimary: textPrimary,
+                                        textMuted: textMuted,
+                                        pRuta: pRuta,
+                                      ),
+                                    if (_layoutDestinoPrimero)
                                                 Padding(
                                                   padding:
-                                                      const EdgeInsets.only(
-                                                          top: 6),
-                                                  child: Text(
-                                                    'Destino seleccionado: $destinoTexto',
-                                                    style: TextStyle(
-                                                      color:
-                                                          pRuta.destinoAccent,
-                                                      fontSize: 12,
-                                                      fontWeight:
-                                                          FontWeight.w600,
-                                                    ),
-                                                  ),
-                                                ),
-                                            ],
-                                          ),
-                                        ),
-                                      ),
-                                    if (widget.tipoServicio == 'turismo') ...[
-                                      ParpadeoRutaProgramar(
-                                        pulseColor: pRuta.destinoAccent,
-                                        child: _seccionRutaCard(
-                                          titulo: '¿A dónde quieres ir?',
-                                          icono: Icons.explore,
-                                          accent: pRuta.destinoAccent,
-                                          fill: pRuta.destinoFill,
-                                          tituloColor: textPrimary,
-                                          mapFloating: mapFloating,
-                                          child: Column(
+                                            const EdgeInsets.only(bottom: 10),
+                                        child: Row(
                                             crossAxisAlignment:
-                                                CrossAxisAlignment.stretch,
+                                              CrossAxisAlignment.start,
                                             children: [
-                                              CampoLugarAutocomplete(
-                                                label: 'Buscar destino',
-                                                mapaIntegradoEnPantalla: true,
-                                                asistenteDireccionHabilitado:
-                                                    true,
-                                                hint:
-                                                    'Hotel, playa, aeropuerto o lugar en RD…',
-                                                initialText:
-                                                    _destinoTurismoSeleccionado
-                                                            ?.nombre ??
-                                                        (destinoTexto
-                                                                .isNotEmpty
-                                                            ? destinoTexto
-                                                            : null),
-                                                country: 'DO',
-                                                biasLat: latCliente ??
-                                                    _origenMap?.latitude,
-                                                biasLon: lonCliente ??
-                                                    _origenMap?.longitude,
-                                                fieldAccent: mapFloating
-                                                    ? const Color(0xFFD8B4FE)
-                                                    : pRuta.destinoAccent,
-                                                fieldFill: mapFloating
-                                                    ? const Color(0xFF111827)
-                                                        .withValues(alpha: 0.92)
-                                                    : (isDark
-                                                        ? const Color(
-                                                            0xFF1A0F2E)
-                                                        : Colors.white),
-                                                onPlaceSelected: (det) async {
-                                                  await _aplicarDestinoTurismoDesdeBusqueda(
-                                                      det);
-                                                },
-                                                onTextChanged: (t) {
-                                                  _markers.removeWhere((m) =>
-                                                      m.markerId.value ==
-                                                      'destino');
-                                                  _polylines.clear();
-                                                  setState(() {
-                                                    destino = t;
-                                                    _destinoDet = null;
-                                                    _destinoTurismoSeleccionado =
-                                                        null;
-                                                    latDestino = null;
-                                                    lonDestino = null;
-                                                    if (t.trim().isEmpty) {
-                                                      destinoTexto = '';
-                                                    }
-                                                    _invalidarCotizacion();
-                                                  });
-                                                },
-                                              ),
-                                              const SizedBox(height: 12),
-                                              if (_destinoTurismoSeleccionado ==
-                                                  null) ...[
-                                                OutlinedButton.icon(
-                                                  onPressed:
-                                                      _mostrarSelectorDestinosTuristicos,
-                                                  icon: Icon(
-                                                    Icons.travel_explore_rounded,
-                                                    color: pRuta.destinoAccent,
-                                                  ),
-                                                  label: const Text(
-                                                    'Explorar catálogo turístico',
-                                                  ),
-                                                  style: OutlinedButton.styleFrom(
-                                                    foregroundColor:
-                                                        pRuta.destinoAccent,
-                                                    side: BorderSide(
-                                                      color: pRuta.destinoAccent
-                                                          .withValues(
-                                                              alpha: 0.65),
-                                                    ),
-                                                    minimumSize: const Size(
-                                                      double.infinity,
-                                                      48,
-                                                    ),
-                                                    shape:
-                                                        RoundedRectangleBorder(
-                                                      borderRadius:
-                                                          BorderRadius.circular(
-                                                              12),
-                                                    ),
-                                                  ),
-                                                ),
-                                              ] else
                                                 Container(
-                                                  padding:
-                                                      const EdgeInsets.all(12),
+                                              padding: const EdgeInsets.all(8),
                                                   decoration: BoxDecoration(
-                                                    // En flotante el padre
-                                                    // (_seccionRutaCard) ya es
-                                                    // oscuro: usamos blanco
-                                                    // semitransparente para
-                                                    // separarse sin tapar.
-                                                    color: mapFloating
-                                                        ? Colors.white
-                                                            .withValues(
-                                                                alpha: 0.10)
-                                                        : (isDark
-                                                            ? const Color(
-                                                                0xFF0F172A)
-                                                            : Colors.white),
                                                     borderRadius:
-                                                        BorderRadius.circular(
-                                                            12),
+                                                    BorderRadius.circular(10),
                                                     border: Border.all(
                                                       color: mapFloating
-                                                          ? const Color(
-                                                                  0xFFD8B4FE)
+                                                      ? const Color(0xFF000000)
                                                               .withValues(
-                                                                  alpha: 0.65)
-                                                          : pRuta.destinoAccent
+                                                              alpha: 0.92)
+                                                      : pRuta.origenBorde
                                                               .withValues(
-                                                                  alpha: 0.55),
-                                                    ),
-                                                  ),
+                                                              alpha: 0.65),
+                                                  width:
+                                                      mapFloating ? 1.4 : 1.0,
+                                                ),
+                                                color: mapFloating
+                                                    ? Colors.white.withValues(
+                                                        alpha: 0.95)
+                                                    : pRuta.origenAccent
+                                                        .withValues(
+                                                            alpha: 0.12),
+                                                boxShadow: mapFloating
+                                                    ? <BoxShadow>[
+                                                        BoxShadow(
+                                                          color: Colors.black
+                                                              .withValues(
+                                                                  alpha: 0.18),
+                                                          blurRadius: 6,
+                                                          offset: const Offset(
+                                                              0, 2),
+                                                        ),
+                                                      ]
+                                                    : null,
+                                              ),
+                                              child: Icon(
+                                                Icons.gps_fixed_rounded,
+                                                color: mapFloating
+                                                    ? const Color(0xFFD97706)
+                                                    : pRuta.origenAccent,
+                                                size: 20,
+                                              ),
+                                            ),
+                                            const SizedBox(width: 10),
+                                            Expanded(
                                                   child: Column(
                                                     crossAxisAlignment:
-                                                        CrossAxisAlignment
-                                                            .start,
+                                                    CrossAxisAlignment.start,
                                                     children: [
-                                                      Row(
-                                                        children: [
-                                                          Icon(
-                                                              Icons
-                                                                  .check_circle,
+                                                  Text(
+                                                    'Salida',
+                                                    style: TextStyle(
                                                               color: mapFloating
                                                                   ? const Color(
-                                                                      0xFFD8B4FE)
+                                                              0xFF000000)
                                                                   : pRuta
-                                                                      .destinoAccent,
-                                                              size: 20),
-                                                          const SizedBox(
-                                                              width: 8),
-                                                          Expanded(
-                                                            child: Text(
-                                                              _destinoTurismoSeleccionado!
-                                                                  .nombre,
-                                                              style: TextStyle(
-                                                                color:
-                                                                    textPrimary,
+                                                              .origenAccent,
                                                                 fontWeight:
-                                                                    FontWeight
-                                                                        .bold,
-                                                              ),
-                                                            ),
-                                                          ),
-                                                        ],
-                                                      ),
-                                                      const SizedBox(height: 4),
+                                                          FontWeight.w900,
+                                                      fontSize: 13,
+                                                      shadows:
+                                                          freeTextHaloShadows,
+                                                    ),
+                                                  ),
+                                                  const SizedBox(height: 2),
                                                       Text(
-                                                        _destinoTurismoSeleccionado!
-                                                            .ciudad,
+                                                    'Tu ubicación en el mapa. Mové el pin si hace falta.',
                                                         style: TextStyle(
                                                             color:
-                                                                textSecondary),
-                                                      ),
-                                                      const SizedBox(height: 8),
-                                                      Text(
-                                                        'Distancia: ${FormatosMoneda.km(distanciaKm)}',
-                                                        style: TextStyle(
-                                                            color: textMuted),
-                                                      ),
-                                                      Padding(
-                                                        padding:
-                                                            const EdgeInsets
-                                                                .symmetric(
-                                                                vertical: 8),
-                                                        child: TextFormField(
-                                                          controller:
-                                                              _peajeCtrl,
-                                                          keyboardType:
-                                                              TextInputType
-                                                                  .number,
-                                                          style: TextStyle(
-                                                              color:
-                                                                  textPrimary),
-                                                          decoration:
-                                                              InputDecoration(
-                                                            labelText:
-                                                                'Peaje (RD\$)',
-                                                            hintText: 'Ej: 100',
-                                                            labelStyle: TextStyle(
-                                                                color:
-                                                                    textSecondary),
-                                                            hintStyle: TextStyle(
-                                                                color:
-                                                                    textMuted),
-                                                            prefixIcon: Icon(
-                                                                Icons.toll,
-                                                                color:
-                                                                    textMuted),
-                                                            filled: true,
-                                                            fillColor: isDark
-                                                                ? const Color(
-                                                                    0xFF1A1A1A)
-                                                                : const Color(
-                                                                    0xFFF8FAFC),
-                                                            border:
-                                                                OutlineInputBorder(
-                                                              borderRadius:
-                                                                  BorderRadius
-                                                                      .circular(
-                                                                          12),
-                                                              borderSide:
-                                                                  BorderSide(
-                                                                      color:
-                                                                          switchCardBorder),
-                                                            ),
-                                                            focusedBorder:
-                                                                OutlineInputBorder(
-                                                              borderRadius:
-                                                                  BorderRadius
-                                                                      .circular(
-                                                                          12),
-                                                              borderSide: BorderSide(
-                                                                  color: pRuta
-                                                                      .destinoAccent,
-                                                                  width: 2),
-                                                            ),
-                                                          ),
-                                                          onChanged: (value) {
-                                                            setState(() {
-                                                              _peaje = double
-                                                                      .tryParse(
-                                                                          value) ??
-                                                                  0.0;
-                                                            });
-                                                            _intentarCalculoTrasOrigenListo();
-                                                          },
-                                                        ),
-                                                      ),
-                                                      TextButton.icon(
-                                                        onPressed: () {
-                                                          setState(() {
-                                                            _destinoTurismoSeleccionado =
-                                                                null;
-                                                            _invalidarCotizacion();
-                                                            latDestino = null;
-                                                            lonDestino = null;
-                                                            destinoTexto = '';
-                                                            destino = '';
-                                                            _peaje = 0.0;
-                                                            _peajeCtrl.clear();
-                                                          });
-                                                        },
-                                                        icon: const Icon(
-                                                            Icons.refresh,
-                                                            size: 16),
-                                                        label: const Text(
-                                                            'Cambiar destino'),
-                                                        style: TextButton
-                                                            .styleFrom(
-                                                          foregroundColor: pRuta
-                                                              .destinoAccent,
+                                                          freeTextMutedColor,
+                                                      fontSize: 12,
+                                                      height: 1.3,
+                                                      fontWeight: mapFloating
+                                                          ? FontWeight.w700
+                                                          : FontWeight.w400,
+                                                      shadows:
+                                                          freeTextHaloShadows,
                                                         ),
                                                       ),
                                                     ],
@@ -5410,12 +5761,22 @@ class _ProgramarViajeState extends State<ProgramarViaje>
                                             ],
                                           ),
                                         ),
+                                    if (widget.tipoServicio == 'turismo' &&
+                                        !_layoutDestinoPrimero)
+                                      _buildDestinoTurismoCard(
+                                        uiMockup: false,
+                                        isDark: isDark,
+                                        mapFloating: mapFloating,
+                                        textPrimary: textPrimary,
+                                        textSecondary: textSecondary,
+                                        textMuted: textMuted,
+                                        switchCardBorder: switchCardBorder,
+                                        pRuta: pRuta,
                                       ),
-                                      const SizedBox(height: 8),
-                                    ],
-                                    if (!widget.modoAhora &&
-                                        tipoServicio == 'turismo' &&
-                                        _destinoTurismoSeleccionado != null) ...[
+                                    if (tipoServicio == 'turismo' &&
+                                        _destinoTurismoSeleccionado != null &&
+                                        (_esTurismoProgramado ||
+                                            _turismoConRecogidaFutura())) ...[
                                       _bannerCompletarTurismoProgramado(
                                         textPrimary: textPrimary,
                                         textSecondary: textSecondary,
@@ -5471,8 +5832,7 @@ class _ProgramarViajeState extends State<ProgramarViaje>
                                       ),
                                       const SizedBox(height: 8),
                                     ],
-                                    if (!widget.modoAhora &&
-                                        tipoServicio == 'turismo' &&
+                                    if (tipoServicio == 'turismo' &&
                                         _destinoTurismoSeleccionado != null) ...[
                                       const ProgramarViajeFuturoAnimation(),
                                       _selectorFechaHoraProgramado(
@@ -5545,7 +5905,8 @@ class _ProgramarViajeState extends State<ProgramarViaje>
                                     ),
                                     const SizedBox(height: 10),
                                     if (tipoServicio != 'motor') ...[
-                                      if (tipoServicio == 'normal')
+                                      if (tipoServicio == 'normal' &&
+                                          !_layoutDestinoPrimero)
                                         _Caja(
                                           mapFloating: mapFloating,
                                           strongChrome: sheetStrongChrome,
@@ -5620,7 +5981,8 @@ class _ProgramarViajeState extends State<ProgramarViaje>
                                         ),
                                       const SizedBox(height: 10),
                                     ],
-                                    if (precioCalculado > 0)
+                                    if (precioCalculado > 0 &&
+                                        !_mostrarResumenCotizacion)
                                       Container(
                                         margin: const EdgeInsets.symmetric(
                                             vertical: 16),
@@ -5635,33 +5997,82 @@ class _ProgramarViajeState extends State<ProgramarViaje>
                                         ),
                                         child: Column(
                                           crossAxisAlignment:
-                                              CrossAxisAlignment.center,
+                                              CrossAxisAlignment.stretch,
                                           children: [
+                                            _resumenRutaCompactoArriba(
+                                              textPrimary: textPrimary,
+                                              textMuted: textMuted,
+                                              accent: _colorServicio,
+                                              dividerSoft: dividerSoft,
+                                              origenAccent: pRuta.origenAccent,
+                                              destinoAccent: pRuta.destinoAccent,
+                                              origenFill: pRuta.origenFill,
+                                              destinoFill: pRuta.destinoFill,
+                                              origenBorde: pRuta.origenBorde,
+                                              destinoBorde: pRuta.destinoBorde,
+                                              mapFloating: mapFloating,
+                                              fondoClaro: !mapFloating &&
+                                                  ThemeData.estimateBrightnessForColor(
+                                                          Theme.of(context)
+                                                              .scaffoldBackgroundColor) ==
+                                                      Brightness.light,
+                                              themedBg: Theme.of(context)
+                                                  .scaffoldBackgroundColor,
+                                              isDark: isDark,
+                                              c: _colorServicio,
+                                              titulo: widget.modoAhora
+                                                  ? 'Listo para confirmar'
+                                                  : 'Viaje programado',
+                                            ),
+                                            const SizedBox(height: 12),
+                                            if ((tipoServicio == 'normal' ||
+                                                    tipoServicio == 'motor') &&
+                                                precioCalculado > 0) ...[
+                                              ClienteMetodoPagoSolicitudTiles(
+                                                categoriaSeleccionada:
+                                                    _metodoPagoCategoria,
+                                                onCategoriaChanged:
+                                                    _onMetodoPagoCategoriaChanged,
+                                                fondoOscuro: sheetStrongChrome,
+                                              ),
+                                              const SizedBox(height: 12),
                                             Text(
-                                              'DISTANCIA',
-                                              textAlign: TextAlign.center,
+                                                'Elige tu vehículo',
                                               style: TextStyle(
-                                                color: _colorServicio,
-                                                fontSize: 12,
-                                                fontWeight: FontWeight.w600,
-                                                letterSpacing: 1,
+                                                  color: textPrimary,
+                                                  fontSize: 15,
+                                                  fontWeight: FontWeight.w800,
                                               ),
                                             ),
                                             const SizedBox(height: 4),
                                             Text(
-                                              FormatosMoneda.km(distanciaKm),
-                                              textAlign: TextAlign.center,
+                                                'Tocá el precio o el vehículo para confirmar',
                                               style: TextStyle(
-                                                color: textSecondary,
-                                                fontSize: 16,
+                                                  color: textMuted,
+                                                  fontSize: 12.5,
+                                                  height: 1.3,
+                                                ),
                                               ),
+                                              const SizedBox(height: 8),
+                                              _listaVehiculosPrecioResumen(
+                                                textPrimary: textPrimary,
+                                                textMuted: textMuted,
+                                                accent: _colorServicio,
+                                                mapFloating: mapFloating,
+                                              ),
+                                            const SizedBox(height: 12),
+                                            ] else ...[
+                                              ClienteMetodoPagoSolicitudTiles(
+                                                categoriaSeleccionada:
+                                                    _metodoPagoCategoria,
+                                                onCategoriaChanged:
+                                                    _onMetodoPagoCategoriaChanged,
+                                                fondoOscuro: sheetStrongChrome,
                                             ),
                                             const SizedBox(height: 12),
-                                            SizedBox(
-                                              width: double.infinity,
-                                              child:
-                                                  Divider(color: dividerSoft),
-                                            ),
+                                            ],
+                                            if (!(_layoutDestinoPrimero &&
+                                                tipoServicio == 'normal')) ...[
                                             const SizedBox(height: 12),
                                             Text(
                                               'TOTAL',
@@ -5678,37 +6089,34 @@ class _ProgramarViajeState extends State<ProgramarViaje>
                                                 alignment: Alignment.center,
                                                 child: Text(
                                                   FormatosMoneda.rd(
-                                                      precioCalculado),
+                                                    _totalMostradoCliente,
+                                                  ),
                                                   textAlign: TextAlign.center,
                                                   style: TextStyle(
                                                     color: _colorServicio,
                                                     fontSize: 42,
-                                                    fontWeight: FontWeight.w900,
+                                                      fontWeight:
+                                                          FontWeight.w900,
                                                   ),
                                                 ),
                                               ),
                                             ),
-                                            if (_peaje > 0)
-                                              Padding(
-                                                padding: const EdgeInsets.only(
-                                                    top: 8),
-                                                child: Text(
-                                                  'Incluye peaje: ${FormatosMoneda.rd(_peaje)}',
+                                            if (CalculadoraCostosService
+                                                .aplicaFeeTarjeta(
+                                              _metodoPagoCategoria,
+                                            )) ...[
+                                              const SizedBox(height: 4),
+                                              Text(
+                                                'Incluye cargo por servicio tarjeta',
                                                   textAlign: TextAlign.center,
                                                   style: TextStyle(
-                                                      color: textMuted,
-                                                      fontSize: 12),
+                                                  color: textSecondary,
+                                                  fontSize: 11,
                                                 ),
                                               ),
-                                            const SizedBox(height: 16),
-                                            ClienteMetodoPagoSolicitudTiles(
-                                              categoriaSeleccionada:
-                                                  _metodoPagoCategoria,
-                                              onCategoriaChanged:
-                                                  _onMetodoPagoCategoriaChanged,
-                                              fondoOscuro: sheetStrongChrome,
-                                            ),
-                                            const SizedBox(height: 20),
+                                            ],
+                                            ],
+                                            const SizedBox(height: 8),
                                             Builder(
                                               builder: (context) {
                                                 final Color ctaFill =
@@ -5912,6 +6320,7 @@ class _ProgramarViajeState extends State<ProgramarViaje>
                             ],
                           ),
                           ),
+                          ),
                         ),
                       ),
                     ),
@@ -6047,11 +6456,13 @@ class _Banner extends StatelessWidget {
   final String text;
   final IconData icon;
   final bool mapFloating;
+  final bool showProgress;
 
   const _Banner({
     required this.text,
     required this.icon,
     this.mapFloating = false,
+    this.showProgress = false,
   });
 
   @override
@@ -6093,13 +6504,30 @@ class _Banner extends StatelessWidget {
         boxShadow: floatingShadow,
       ),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Icon(icon, color: accent),
           const SizedBox(width: 10),
           Expanded(
-            child: Text(
-              text,
-              style: TextStyle(color: textColor, fontWeight: FontWeight.w800),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  text,
+                  style: TextStyle(
+                    color: textColor,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                if (showProgress) ...[
+                  const SizedBox(height: 8),
+                  LinearProgressIndicator(
+                    minHeight: 3,
+                    backgroundColor: accent.withValues(alpha: 0.2),
+                    color: accent,
+                  ),
+                ],
+              ],
             ),
           ),
         ],

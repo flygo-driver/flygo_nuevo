@@ -8,10 +8,9 @@ abstract final class RecargoZonaDificilService {
 
   static bool condicionesAdversasParaZona(RecargoCondicionesCotizacion recargo) {
     return recargo.lluvia ||
-        recargo.horaPico ||
         recargo.tapon ||
         (recargo.ratioTrafico ?? 1.0) >=
-            TarifasDinamicasConfig.ratioTaponModerado;
+            TarifasDinamicasConfig.ratioTaponFuerte;
   }
 
   static bool aplicaRecargoZona({
@@ -20,10 +19,8 @@ abstract final class RecargoZonaDificilService {
     required ZonaDificilRd? zona,
   }) {
     if (zona == null) return false;
-    if (condicionesAdversasParaZona(recargo)) return true;
-    final double ratio = recargo.ratioTrafico ?? 1.0;
-    return distanciaKm >= TarifasDinamicasConfig.kmMinimoZonaPeriferica &&
-        ratio >= TarifasDinamicasConfig.ratioPorMinutoLeve;
+    // Periferia solo con mal tiempo real (lluvia o tapón fuerte), no por km/ratio leve.
+    return condicionesAdversasParaZona(recargo);
   }
 
   static ZonaDificilRd? resolverZona({

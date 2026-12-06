@@ -4,6 +4,7 @@ import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flygo_nuevo/pantallas/cliente/cliente_cuenta_tab.dart';
@@ -17,6 +18,8 @@ import 'package:flygo_nuevo/servicios/active_trip_service.dart';
 import 'package:flygo_nuevo/servicios/rai_connectivity_service.dart';
 import 'package:flygo_nuevo/servicios/rai_local_read_cache.dart';
 import 'package:flygo_nuevo/servicios/viajes_repo.dart';
+import 'package:flygo_nuevo/widgets/bola_acuerdo_auto_nav_listener.dart';
+import 'package:flygo_nuevo/widgets/bola_post_factura_isolation_listener.dart';
 import 'package:flygo_nuevo/widgets/bola_cancelacion_listener.dart';
 import 'package:flygo_nuevo/widgets/bola_post_factura_listener.dart';
 import 'package:flygo_nuevo/utils/bola_ahorro_pool_isolation.dart';
@@ -24,6 +27,7 @@ import 'package:flygo_nuevo/utils/viaje_pool_taxista_gate.dart';
 import 'package:flygo_nuevo/widgets/cliente_fidelidad_milestone_listener.dart';
 import 'package:flygo_nuevo/widgets/cliente_post_viaje_listener.dart';
 import 'package:flygo_nuevo/widgets/cliente_viaje_activo_retomar_banner.dart';
+import 'package:flygo_nuevo/widgets/cliente_recibo_pendiente_banner.dart';
 import 'package:flygo_nuevo/widgets/rai_offline_banner.dart';
 import 'package:flygo_nuevo/widgets/rai_asistente_fab.dart';
 import 'package:flygo_nuevo/widgets/cliente_registro_gate.dart';
@@ -79,7 +83,11 @@ class ClienteShell extends StatelessWidget {
         child: _ClienteShellScaffold(),
       ),
     );
-    if (!BolaAhorroPoolIsolation.bloquearInterferenciaEnFlujoPool()) {
+    if (BolaAhorroPoolIsolation.bloquearInterferenciaEnFlujoPool()) {
+      core = BolaPostFacturaIsolationListener(
+        child: BolaAcuerdoAutoNavListener(child: core),
+      );
+    } else {
       core = BolaCancelacionListener(
         child: BolaPostFacturaListener(child: core),
       );
@@ -112,9 +120,15 @@ class _ClienteShellScaffoldState extends State<_ClienteShellScaffold> {
   VoidCallback? _offlineListener;
   VoidCallback? _shellRebuildListener;
 
-  static const Duration _kBootstrapViajeMaxWait = Duration(seconds: 8);
-  static const Duration _kBootstrapQueryMaxWait = Duration(seconds: 5);
+  static const Duration _kBootstrapViajeMaxWait = Duration(seconds: 15);
+  static const Duration _kBootstrapQueryMaxWait = Duration(seconds: 10);
   static const int _kTabExperiencias = 2;
+
+  void _logBootstrapViaje(String msg) {
+    if (kDebugMode) {
+      print('[VIAJE_ACTIVO] cliente_shell $msg');
+    }
+  }
 
   String? _lastDeepLinkPoolOpened;
 
@@ -221,6 +235,12 @@ class _ClienteShellScaffoldState extends State<_ClienteShellScaffold> {
     super.initState();
     ClienteShellNavBridge.bind(
       popAllTabRoutes: _popAllTabRoutes,
+      setViajeActivoShell: (bool mostrar) {
+        if (!mounted) return;
+        if (_viajeActivoShell != mostrar) {
+          setState(() => _viajeActivoShell = mostrar);
+        }
+      },
       pushOnInicioTab: (Widget page) {
         final NavigatorState? nav = _navigatorKeys[0].currentState;
         if (nav == null || !nav.mounted) return Future<Object?>.value(null);
@@ -257,6 +277,18 @@ class _ClienteShellScaffoldState extends State<_ClienteShellScaffold> {
         _viajeActivoShell = false;
       }
 
+      unawaited(
+        ActiveTripService.intentarOverlayClienteDesdeCacheLocal(uid).then(
+          (bool overlayCache) {
+            if (!mounted || !overlayCache) return;
+            if (_viajeActivoShell != true) {
+              _logBootstrapViaje('arranque → overlay optimista (caché local)');
+              setState(() => _viajeActivoShell = true);
+            }
+          },
+        ),
+      );
+
       _offlineListener = () => _resolverBootstrapSiOffline(uid);
       RaiConnectivityService.instance.offline.addListener(_offlineListener!);
 
@@ -276,7 +308,9 @@ class _ClienteShellScaffoldState extends State<_ClienteShellScaffold> {
           }
           return;
         }
-        if (!ActiveTripService.clienteSuprimirOverlayViajeActivo) {
+        if (!ActiveTripService.clienteSuprimirOverlayViajeActivo ||
+            ActiveTripService.clienteCreandoViaje ||
+            ActiveTripService.clienteBlindajeEntradaViajeEnCurso) {
           final String vid =
               ActiveTripService.viajeOperativoClienteConocido;
           if (vid.isNotEmpty &&
@@ -312,7 +346,34 @@ class _ClienteShellScaffoldState extends State<_ClienteShellScaffold> {
       _viajeActivoSub =
           ActiveTripService.streamTieneViajeActivo(uid).listen((bool ok) {
         if (!mounted) return;
-        if (ActiveTripService.clienteSuprimirOverlayViajeActivo) {
+        if (ActiveTripService.retomarClienteEnCurso &&
+            _viajeActivoShell == true) {
+          return;
+        }
+        if (!ok &&
+            ActiveTripService.clienteShellMantenerEntradaViajePeseAStreamInactivo()) {
+          if (_viajeActivoShell != true) {
+            print(
+              '[VIAJE_ACTIVO] cliente_shell stream → overlay (entrada viaje, ok=false)',
+            );
+            setState(() => _viajeActivoShell = true);
+          }
+          return;
+        }
+        if (ActiveTripService.clienteSuprimirOverlayViajeActivo &&
+            !ActiveTripService.clienteCreandoViaje &&
+            !ActiveTripService.clienteBlindajeEntradaViajeEnCurso &&
+            !ActiveTripService.clienteShellMantenerEntradaViajePeseAStreamInactivo()) {
+          if (ActiveTripService.debeMantenerOverlayViajeEnShell &&
+              ActiveTripService.viajeOperativoClienteConocido.isNotEmpty) {
+            if (_viajeActivoShell != true) {
+              print(
+                '[VIAJE_ACTIVO] cliente_shell stream → overlay tras confirmar',
+              );
+              setState(() => _viajeActivoShell = true);
+            }
+            return;
+          }
           if (_viajeActivoShell != false) {
             print(
               '[VIAJE_ACTIVO] cliente_shell solicitud/cotización → mantener home',
@@ -340,9 +401,26 @@ class _ClienteShellScaffoldState extends State<_ClienteShellScaffold> {
         }
         if (_viajeActivoShell == true &&
             !ok &&
-            (ActiveTripService.debeMantenerOverlayViajeEnShell ||
-                ActiveTripService.retomarClienteEnCurso ||
-                ActiveTripService.viajeOperativoClienteConocido.isNotEmpty)) {
+            ActiveTripService.clienteShellMantenerEntradaViajePeseAStreamInactivo()) {
+          return;
+        }
+        if (!ok &&
+            ActiveTripService.clienteShellMantenerEntradaViajePeseAStreamInactivo()) {
+          if (_viajeActivoShell != true) {
+            print(
+              '[VIAJE_ACTIVO] cliente_shell stream → overlay (creando/blindaje)',
+            );
+            setState(() => _viajeActivoShell = true);
+          }
+          return;
+        }
+        if (!ok && ActiveTripService.clienteBlindajeEntradaViajeEnCurso) {
+          if (_viajeActivoShell != true) {
+            print(
+              '[VIAJE_ACTIVO] cliente_shell stream → blindaje entrada, overlay ON',
+            );
+            setState(() => _viajeActivoShell = true);
+          }
           return;
         }
         if (_viajeActivoShell != ok) {
@@ -379,9 +457,13 @@ class _ClienteShellScaffoldState extends State<_ClienteShellScaffold> {
     required bool porTimeout,
   }) async {
     if (!mounted || _bootstrapViajeResuelto) return;
-    if (_bootstrapViajeEnCurso && !porTimeout) return;
-    if (porTimeout && _bootstrapViajeEnCurso) {
-      print('[VIAJE_ACTIVO] cliente_shell bootstrap timeout forzado');
+    if (_bootstrapViajeEnCurso) {
+      if (porTimeout) {
+        _logBootstrapViaje(
+          'bootstrap reintento omitido (consulta aún en curso)',
+        );
+      }
+      return;
     }
     _bootstrapViajeEnCurso = true;
     try {
@@ -404,7 +486,7 @@ class _ClienteShellScaffoldState extends State<_ClienteShellScaffold> {
           docQuery = await ActiveTripService.obtenerDocumentoViajeActivo(uid)
               .timeout(_kBootstrapQueryMaxWait);
         } on TimeoutException {
-          print('[VIAJE_ACTIVO] cliente_shell bootstrap query timeout');
+          _logBootstrapViaje('bootstrap query timeout (${_kBootstrapQueryMaxWait.inSeconds}s)');
         }
         if (docQuery != null && docQuery.exists) {
           if (ActiveTripService.viajeClienteDescartadoEnSesion(docQuery.id) ||
@@ -599,17 +681,37 @@ class _ClienteShellScaffoldState extends State<_ClienteShellScaffold> {
               uid,
             ).timeout(_kBootstrapQueryMaxWait);
           } on TimeoutException {
-            print(
-              '[VIAJE_ACTIVO] cliente_shell bootstrap validar caché timeout',
+            _logBootstrapViaje(
+              'bootstrap validar caché timeout (${_kBootstrapQueryMaxWait.inSeconds}s)',
             );
           }
           if (!sigue && docQuery == null) {
-            mostrarViaje = false;
-            ActiveTripService.cancelarMantenimientoOverlayViaje();
-            unawaited(RaiLocalReadCache.clearActiveTripId(uid));
-            print(
-              '[VIAJE_ACTIVO] cliente_shell bootstrap → caché invalidada, sin viaje',
-            );
+            final String vidOp =
+                ActiveTripService.viajeOperativoClienteConocido.trim();
+            if (ActiveTripService.debeMantenerOverlayViajeEnShell &&
+                vidOp.isNotEmpty) {
+              print(
+                '[VIAJE_ACTIVO] cliente_shell bootstrap → overlay recién confirmado id=$vidOp',
+              );
+            } else if (ActiveTripService.clienteBlindajeEntradaViajeEnCurso &&
+                ActiveTripService.viajeOperativoClienteConocido.isNotEmpty) {
+              mostrarViaje = true;
+              print(
+                '[VIAJE_ACTIVO] cliente_shell bootstrap → blindaje entrada, mantener overlay',
+              );
+            } else if (ActiveTripService.clienteShellMantenerEntradaViajePeseAStreamInactivo()) {
+              mostrarViaje = true;
+              print(
+                '[VIAJE_ACTIVO] cliente_shell bootstrap → entrada viaje recién confirmada',
+              );
+            } else {
+              mostrarViaje = false;
+              ActiveTripService.cancelarMantenimientoOverlayViaje(forzar: true);
+              unawaited(RaiLocalReadCache.clearActiveTripId(uid));
+              print(
+                '[VIAJE_ACTIVO] cliente_shell bootstrap → caché invalidada, sin viaje',
+              );
+            }
           }
         }
       }
@@ -617,12 +719,21 @@ class _ClienteShellScaffoldState extends State<_ClienteShellScaffold> {
       if (!mounted) return;
       _bootstrapViajeResuelto = true;
       _bootstrapViajeTimeout?.cancel();
-      print(
-        '[VIAJE_ACTIVO] cliente_shell bootstrap '
-        '${porTimeout ? 'timeout' : 'inicio'} → viaje=$mostrarViaje',
-      );
+      if (porTimeout) {
+        _logBootstrapViaje('bootstrap timeout → viaje=$mostrarViaje');
+      } else if (kDebugMode) {
+        print(
+          '[VIAJE_ACTIVO] cliente_shell bootstrap inicio → viaje=$mostrarViaje',
+        );
+      }
       if (_viajeActivoShell != mostrarViaje) {
-        setState(() => _viajeActivoShell = mostrarViaje);
+        final bool mantenerOverlayConfirmado =
+            !mostrarViaje &&
+            ActiveTripService.debeMantenerOverlayViajeEnShell &&
+            ActiveTripService.viajeOperativoClienteConocido.isNotEmpty;
+        setState(
+          () => _viajeActivoShell = mantenerOverlayConfirmado || mostrarViaje,
+        );
       }
       if (!mostrarViaje) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -695,12 +806,22 @@ class _ClienteShellScaffoldState extends State<_ClienteShellScaffold> {
     final String? uidOffline = FirebaseAuth.instance.currentUser?.uid;
     // Si ya pedimos overlay (p. ej. tras confirmar viaje), no quedarse en spinner
     // aunque el stream de viajeActivo aún no haya emitido.
-    final bool forzarInicio = ActiveTripService.clientePostViajeEnHome;
+    final bool forzarInicio = ActiveTripService.clientePostViajeEnHome &&
+        !ActiveTripService.clienteCreandoViaje &&
+        !ActiveTripService.clienteBlindajeEntradaViajeEnCurso &&
+        !ActiveTripService.debeMantenerOverlayViajeEnShell;
     final bool suprimirOverlaySolicitud =
-        ActiveTripService.clienteSuprimirOverlayViajeActivo;
+        ActiveTripService.clienteSuprimirOverlayViajeActivo &&
+        !ActiveTripService.clienteCreandoViaje &&
+        !ActiveTripService.clienteBlindajeEntradaViajeEnCurso &&
+        !ActiveTripService.debeMantenerOverlayViajeEnShell &&
+        !ActiveTripService.retomarClienteEnCurso &&
+        ActiveTripService.viajeOperativoClienteConocido.trim().isEmpty;
     final bool overlayForzado = !forzarInicio &&
         !suprimirOverlaySolicitud &&
-        ActiveTripService.debeMantenerOverlayViajeEnShell;
+        (ActiveTripService.debeMantenerOverlayViajeEnShell ||
+            ActiveTripService.clienteCreandoViaje ||
+            ActiveTripService.clienteBlindajeEntradaViajeEnCurso);
     if (_viajeActivoShell == null && !overlayForzado && !forzarInicio) {
       return Scaffold(
         body: Column(
@@ -717,9 +838,11 @@ class _ClienteShellScaffoldState extends State<_ClienteShellScaffold> {
         ),
       );
     }
+    // Tras confirmar: [debeMantenerOverlayViajeEnShell] gana aunque el tab
+    // aún no haya hecho pop de ProgramarViaje (evita quedarse en cotización).
     final bool full = !forzarInicio &&
-        !suprimirOverlaySolicitud &&
-        (_viajeActivoShell == true || overlayForzado);
+        (overlayForzado ||
+            (!suprimirOverlaySolicitud && _viajeActivoShell == true));
     if (full) {
       print(
           '[VIAJE_ACTIVO] cliente_shell: pantalla completa ViajeEnCursoCliente (sin tabs)');
@@ -769,6 +892,7 @@ class _ClienteShellScaffoldState extends State<_ClienteShellScaffold> {
           const RaiUbicacionClienteBanner(),
           if (uidOffline != null && uidOffline.isNotEmpty)
             ClienteViajeActivoRetomarBanner(uid: uidOffline),
+          const ClienteReciboPendienteBanner(),
           Expanded(
             child: RaiUbicacionBannerScope(
               child: IndexedStack(
@@ -787,14 +911,23 @@ class _ClienteShellScaffoldState extends State<_ClienteShellScaffold> {
           ),
         ],
       ),
-      bottomNavigationBar: ColoredBox(
-        color: barSurface,
+      bottomNavigationBar: DecoratedBox(
+        decoration: BoxDecoration(
+          color: barOscura ? const Color(0xFF0A0C10) : barSurface,
+          border: Border(
+            top: BorderSide(
+              color: barOscura
+                  ? Colors.white.withValues(alpha: 0.06)
+                  : Colors.black.withValues(alpha: 0.06),
+            ),
+          ),
+        ),
         child: Theme(
           data: Theme.of(context).copyWith(
             navigationBarTheme: NavigationBarThemeData(
               height: MediaQuery.textScalerOf(context).scale(58).clamp(58, 76),
               elevation: 0,
-              indicatorColor: navAccent.withValues(alpha: 0.16),
+              indicatorColor: navAccent.withValues(alpha: 0.10),
               labelTextStyle: WidgetStateProperty.resolveWith((states) {
                 final selected = states.contains(WidgetState.selected);
                 return TextStyle(
@@ -812,16 +945,19 @@ class _ClienteShellScaffoldState extends State<_ClienteShellScaffold> {
                 );
               }),
               indicatorShape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(10),
               ),
+              overlayColor: WidgetStateProperty.all(Colors.transparent),
             ),
           ),
           child: SafeArea(
             top: false,
             minimum: EdgeInsets.zero,
             child: NavigationBar(
-              backgroundColor: barSurface,
+              backgroundColor:
+                  barOscura ? const Color(0xFF0A0C10) : barSurface,
               surfaceTintColor: Colors.transparent,
+              shadowColor: Colors.transparent,
               selectedIndex: _index,
               onDestinationSelected: _seleccionarTab,
               labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,

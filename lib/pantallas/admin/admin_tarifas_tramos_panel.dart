@@ -76,7 +76,7 @@ class _AdminTarifasTramosPanelState extends State<AdminTarifasTramosPanel> {
   @override
   void initState() {
     super.initState();
-    _tramo1Ctrl = TextEditingController(text: '40');
+    _tramo1Ctrl = TextEditingController(text: '20');
     _tramo2Ctrl = TextEditingController(text: '80');
     _tramo3Ctrl = TextEditingController(text: '140');
     _minimoLargaCtrl = TextEditingController(text: '1200');

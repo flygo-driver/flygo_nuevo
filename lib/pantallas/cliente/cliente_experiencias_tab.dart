@@ -1,11 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
 import 'package:flygo_nuevo/pantallas/comun/bola_pueblo_actions.dart';
 import 'package:flygo_nuevo/pantallas/servicios_extras/pools_cliente_lista.dart';
 import 'package:flygo_nuevo/pantallas/servicios_extras/pools_cliente_mis_giras.dart';
-import 'package:flygo_nuevo/utilidades/constante.dart' show rutaBolaPueblo, etiquetaBolaAhorroUi;
-import 'package:flygo_nuevo/widgets/bola_en_desarrollo_aviso.dart';
+import 'package:flygo_nuevo/utilidades/constante.dart' show etiquetaBolaAhorroUi;
 import 'package:flygo_nuevo/pantallas/cliente/bola_conductores_en_ruta_cliente.dart';
 import 'package:flygo_nuevo/servicios/bola_pueblo_repo.dart';
 import 'package:flygo_nuevo/servicios/cliente_viaje_activo_gate.dart';
@@ -122,32 +123,13 @@ class ClienteExperienciasTab extends StatelessWidget {
                 ),
                 subtitle: Text(subtitle),
                 trailing: Icon(Icons.chevron_right, color: cs.outline),
-                onTap: () async {
-                  if (activa != null) {
-                    final String? id = activa['id'];
-                    if (id != null && id.isNotEmpty) {
-                      await BolaPuebloDialogs.abrirModoViajeBolaPorId(
-                        context: context,
-                        bolaId: id,
-                      );
-                      return;
-                    }
-                  }
-                  if (!context.mounted) return;
-                  if (!await BolaEnDesarrolloAviso.intentarEntrarTablero(
-                    context,
-                  )) {
-                    return;
-                  }
-                  if (!context.mounted) return;
-                  if (!await ClienteViajeActivoGate.intentarFlujoNuevoViaje(
-                    context,
-                  )) {
-                    return;
-                  }
-                  if (!context.mounted) return;
-                  Navigator.of(context, rootNavigator: true)
-                      .pushNamed(rutaBolaPueblo);
+                onTap: () {
+                  unawaited(
+                    BolaPuebloDialogs.entrarBolaDesdeCliente(
+                      context: context,
+                      bolaActiva: activa,
+                    ),
+                  );
                 },
               ),
             );

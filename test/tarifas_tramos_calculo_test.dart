@@ -14,7 +14,8 @@ void main() {
       tramos: tramos,
       claveVehiculo: 'Carro',
     );
-    expect(r.nucleoRd, 314);
+    // Nacional: 27 RD$/km en 0–20 (base test 50).
+    expect(r.nucleoRd, 374);
     expect(r.desglose['esLargaDistancia'], false);
   });
 
@@ -67,11 +68,12 @@ void main() {
       claveVehiculo: 'Carro',
     );
     expect(r.desglose['esLargaDistancia'], true);
-    expect(r.nucleoRd, greaterThan(7000));
+    expect(r.nucleoRd, greaterThan(4000));
+    expect(r.nucleoRd, lessThan(6200));
     final lineas = r.desglose['lineas'] as List;
-    expect(lineas.length, 4);
+    expect(lineas.length, greaterThanOrEqualTo(4));
     final ultima = lineas.last as Map;
-    expect((ultima['km'] as num).toDouble(), 25); // 165-140
+    expect((ultima['km'] as num).toDouble(), 65); // 165-100 (tramo 250+)
   });
 
   test('viaje 250 km sigue acumulando en tramo final', () {
@@ -83,10 +85,11 @@ void main() {
       tramos: tramos,
       claveVehiculo: 'Carro',
     );
-    expect(r.nucleoRd, greaterThan(12000));
+    expect(r.nucleoRd, greaterThan(6000));
+    expect(r.nucleoRd, lessThan(8500));
     final lineas = r.desglose['lineas'] as List;
     final ultima = lineas.last as Map;
-    expect((ultima['km'] as num).toDouble(), 110); // 250-140
+    expect((ultima['km'] as num).toDouble(), 150); // 250-100
   });
 }
 

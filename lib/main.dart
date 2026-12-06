@@ -45,6 +45,7 @@ import 'package:flygo_nuevo/servicios/custom_theme_service.dart';
 import 'package:flygo_nuevo/servicios/text_scale_service.dart';
 import 'package:flygo_nuevo/servicios/comision_viaje_pct_service.dart';
 import 'package:flygo_nuevo/servicios/finance_config_service.dart';
+import 'package:flygo_nuevo/servicios/tarifas_dinamicas_config_service.dart';
 import 'package:flygo_nuevo/servicios/google_auth.dart';
 import 'package:flygo_nuevo/servicios/web_auth_bootstrap.dart';
 import 'package:flygo_nuevo/servicios/productos_config_service.dart';
@@ -79,6 +80,7 @@ import 'package:flygo_nuevo/pantallas/cliente/pago_metodo.dart';
 import 'package:flygo_nuevo/pantallas/cliente/bola_conductores_en_ruta_cliente.dart';
 
 // 🔴 NUEVO - REGISTRO CLIENTE (DESDE AUTH)
+import 'package:flygo_nuevo/auth/problemas_entrada_page.dart';
 import 'package:flygo_nuevo/auth/registro_cliente.dart';
 
 // 🧭 Comunes
@@ -98,6 +100,7 @@ import 'package:flygo_nuevo/auth/registro_taxista.dart';
 // 🔴 NUEVOS IMPORTS PARA PAGOS
 import 'package:flygo_nuevo/pantallas/taxista/bloqueado_por_pagos.dart';
 import 'package:flygo_nuevo/pantallas/taxista/mis_pagos.dart';
+import 'package:flygo_nuevo/pantallas/taxista/billetera_taxista_screen.dart';
 import 'package:flygo_nuevo/pantallas/admin/verificar_pagos.dart';
 
 // ================== FLAGS ==================
@@ -404,6 +407,7 @@ class _RaiBootstrapState extends State<RaiBootstrap> {
       ComisionViajePctService.startPeriodicRefresh();
       unawaited(FinanceConfigService.ensureStarted());
       unawaited(ProductosConfigService.ensureStarted());
+      unawaited(TarifasDinamicasConfigService.ensureStarted());
 
       unawaited(
         AnalyticsRai.logFunnel(
@@ -713,6 +717,7 @@ class _RaiAppState extends State<RaiApp> {
             // 🔴 NUEVO - REGISTRO (DESDE AUTH)
             '/registro_cliente': (_) => const RegistroCliente(),
             '/registro_taxista': (_) => const RegistroTaxista(),
+            '/problemas_entrada': (_) => const ProblemasEntradaPage(),
 
             // Cliente
             '/cliente_home': (_) => const ClienteShellWithDeepLink(),
@@ -772,6 +777,7 @@ class _RaiAppState extends State<RaiApp> {
 
             // 🔴 NUEVAS RUTAS DE PAGOS
             '/mis_pagos': (_) => const MisPagos(),
+            '/mis_ganancias_tarjeta': (_) => const BilleteraTaxistaScreen(),
             '/bloqueado_por_pagos': (_) => const BloqueadoPorPagos(),
             '/verificar_pagos': (_) => const AdminGate(child: VerificarPagos()),
             '/terminos_politica': (_) => const TermsPolicyScreen(),

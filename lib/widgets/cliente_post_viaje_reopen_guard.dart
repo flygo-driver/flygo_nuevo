@@ -42,6 +42,12 @@ class ClientePostViajeReopenGuard {
     if (id.isNotEmpty) _idsSesion.add(id);
   }
 
+  /// Si falló abrir factura (p. ej. volver de Waze), permite reintentar.
+  static void clearOpened(String viajeId) {
+    final String id = viajeId.trim();
+    if (id.isNotEmpty) _idsSesion.remove(id);
+  }
+
   /// Al terminar el flow (inicio, back, cierre): no volver a ofrecer.
   static Future<void> markCompleted({
     required String viajeId,

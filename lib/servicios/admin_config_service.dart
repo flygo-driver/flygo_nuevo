@@ -48,6 +48,17 @@ class AdminConfigService {
     });
   }
 
+  static Future<void> updateTarifasDinamicasConfig({
+    required Map<String, dynamic> tarifasDinamicas,
+    required String motivo,
+  }) async {
+    final c = _fx.httpsCallable('updateTarifasDinamicasConfig');
+    await c.call(<String, dynamic>{
+      'tarifasDinamicas': tarifasDinamicas,
+      'motivo': motivo,
+    });
+  }
+
   static Future<void> setCorporativoTarifaConfig({
     required CorporativoTarifaConfig config,
     required String motivo,

@@ -23,6 +23,7 @@ class BolaPuebloCrearPublicacionResult {
     this.destinoLat,
     this.destinoLon,
     this.montoPropuestoRd,
+    this.tipoVehiculoPreferido,
   });
 
   final String origen;
@@ -36,6 +37,26 @@ class BolaPuebloCrearPublicacionResult {
   final double? destinoLat;
   final double? destinoLon;
   final double? montoPropuestoRd;
+
+  /// `null` o vacío = cualquier conductor; si no, Carro / Jeepeta / Minivan / Motor.
+  final String? tipoVehiculoPreferido;
+}
+
+/// Valores del selector de vehículo (pedido cliente).
+abstract final class BolaPedidoTipoVehiculoOpciones {
+  static const String cualquiera = 'Cualquiera';
+  static const String carro = 'Carro';
+  static const String jeepeta = 'Jeepeta';
+  static const String minivan = 'Minivan';
+  static const String motor = 'Motor';
+
+  static const List<String> valores = <String>[
+    cualquiera,
+    carro,
+    jeepeta,
+    minivan,
+    motor,
+  ];
 }
 
 /// Pantalla completa: Paso 1 ruta → Paso 2 personas/km → Paso 3 precio y salida.
@@ -58,6 +79,7 @@ class _BolaPuebloCrearPublicacionFlowState
   final TextEditingController _notaCtrl = TextEditingController();
   DateTime _fecha = DateTime.now().add(const Duration(hours: 2));
   int _pasajeros = 1;
+  String _tipoVehiculoPreferido = BolaPedidoTipoVehiculoOpciones.cualquiera;
   bool _montoUserTouched = false;
 
   String _origenStr = '';
@@ -193,6 +215,12 @@ class _BolaPuebloCrearPublicacionFlowState
     final o = _origenStr.trim();
     final d = _destinoStr.trim();
     final bool coordsCompletas = _origenDet != null && _destinoDet != null;
+    final bool esPedido = widget.tipo.trim().toLowerCase() == 'pedido';
+    final String? preferidoVehiculo = esPedido &&
+            _tipoVehiculoPreferido !=
+                BolaPedidoTipoVehiculoOpciones.cualquiera
+        ? _tipoVehiculoPreferido
+        : null;
     Navigator.of(context).pop(
       BolaPuebloCrearPublicacionResult(
         origen: o,
@@ -206,6 +234,7 @@ class _BolaPuebloCrearPublicacionFlowState
         destinoLat: coordsCompletas ? _destinoDet!.lat : null,
         destinoLon: coordsCompletas ? _destinoDet!.lon : null,
         montoPropuestoRd: montoPropuesto,
+        tipoVehiculoPreferido: preferidoVehiculo,
       ),
     );
   }
@@ -404,6 +433,41 @@ class _BolaPuebloCrearPublicacionFlowState
                                 selectedForegroundColor: Colors.white,
                               ),
                             ),
+                            if (widget.tipo == 'pedido') ...<Widget>[
+                              const SizedBox(height: 18),
+                              BolaPuebloUi.sectionLabel(
+                                context,
+                                'Tipo de vehículo (Opcional)',
+                              ),
+                              DropdownButtonFormField<String>(
+                                value: _tipoVehiculoPreferido,
+                                decoration: const InputDecoration(
+                                  labelText: 'Tipo de vehículo (Opcional)',
+                                ),
+                                dropdownColor: c.surfaceRaised,
+                                style: TextStyle(color: c.onSurface),
+                                items: BolaPedidoTipoVehiculoOpciones.valores
+                                    .map(
+                                      (v) => DropdownMenuItem<String>(
+                                        value: v,
+                                        child: Text(v),
+                                      ),
+                                    )
+                                    .toList(),
+                                onChanged: (v) {
+                                  if (v == null) return;
+                                  setState(() => _tipoVehiculoPreferido = v);
+                                },
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                'Si no eliges, cualquier conductor habilitado podrá ofertar.',
+                                style: BolaPuebloUi.panelBody(context).copyWith(
+                                  fontSize: 12,
+                                  color: c.onMuted,
+                                ),
+                              ),
+                            ],
                             const SizedBox(height: 18),
                             BolaPuebloUi.sectionLabel(
                                 context, 'Distancia (km)'),

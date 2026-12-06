@@ -1,0 +1,13 @@
+---
+description: Refuerzo candado al abrir archivos de viaje en curso producción (cliente/taxista cámara, pago, hero).
+globs: lib/pantallas/cliente/viaje_en_curso_cliente.dart,lib/pantallas/cliente/viaje_en_curso_cliente_pin_sync.dart,lib/pantallas/cliente/evidencia_seguridad_grabar_screen.dart,lib/pantallas/taxista/viaje_en_curso_taxista.dart,lib/widgets/taxista_viaje_hero_operativo.dart,lib/widgets/cliente_viaje_sheet_*.dart,lib/widgets/cliente_abordo_pin_hero_bar.dart,lib/widgets/tarjeta_pago_estado_viaje.dart,lib/**/*evidencia_seguridad*
+alwaysApply: false
+---
+
+# Archivo bajo candado producción
+
+Este path está en la zona **congelada** de viaje en curso (ver regla `viaje-en-curso-produccion-congelado`).
+
+- No refactorizar, no “limpiar”, no renombrar, no mover lógica a otros archivos.
+- Cambio solo si el usuario pidió explícitamente tocar **esta** feature en el mismo mensaje.
+- Diff mínimo; sin tocar comportamiento de cámara, AZUL, sheet cliente, o hero taxista (PIN / navegar / finalizar secuencial).

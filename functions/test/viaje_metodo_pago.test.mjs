@@ -5,6 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  cobroPermiteCambioMetodoPostCierre,
   estadoPermiteCambioMetodoPago,
   normalizeEstadoViajeDoc,
 } from "../lib/viaje_metodo_pago.js";
@@ -43,4 +44,66 @@ test("viaje cerrado o cancelado no cambia de método", () => {
     );
   }
   assert.equal(estadoPermiteCambioMetodoPago("en_curso", true, true), false);
+});
+
+test("comprobante post-cierre: viaje cerrado por estado aunque completado sea false", () => {
+  assert.equal(
+    cobroPermiteCambioMetodoPostCierre({
+      completado: false,
+      estado: "completado",
+      metodoPago: "Tarjeta",
+      estadoPago: "pendiente",
+    }),
+    true,
+  );
+});
+
+test("comprobante post-cierre: efectivo sin confirmar conductor", () => {
+  assert.equal(
+    cobroPermiteCambioMetodoPostCierre({
+      completado: true,
+      metodoPago: "Efectivo",
+      estadoPago: "pendiente",
+      pagoRegistrado: true,
+    }),
+    true,
+  );
+  assert.equal(
+    cobroPermiteCambioMetodoPostCierre({
+      completado: true,
+      metodoPago: "Efectivo",
+      estadoPago: "pagado",
+    }),
+    false,
+  );
+});
+
+test("comprobante post-cierre: tarjeta sin cobrar o transfer sin validar", () => {
+  assert.equal(
+    cobroPermiteCambioMetodoPostCierre({
+      completado: true,
+      estado: "completado",
+      metodoPago: "Tarjeta",
+      estadoPago: "pendiente",
+    }),
+    true,
+  );
+  assert.equal(
+    cobroPermiteCambioMetodoPostCierre({
+      completado: true,
+      metodoPago: "Tarjeta",
+      estadoPago: "verificado",
+      payment: { status: "captured" },
+    }),
+    false,
+  );
+  assert.equal(
+    cobroPermiteCambioMetodoPostCierre({
+      completado: true,
+      metodoPago: "Transferencia",
+      transferenciaConfirmada: false,
+      estadoPago: "pendiente",
+    }),
+    true,
+  );
 });

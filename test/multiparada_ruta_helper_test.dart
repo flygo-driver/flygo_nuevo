@@ -2,6 +2,27 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flygo_nuevo/utils/multiparada_ruta_helper.dart';
 
 void main() {
+  test('maxParadasIntermediasPool = 6 (7 legs con destino final)', () {
+    expect(MultiparadaRutaHelper.maxParadasIntermediasPool, 6);
+    final List<Map<String, dynamic>> seis = List<Map<String, dynamic>>.generate(
+      6,
+      (int i) => <String, dynamic>{
+        'lat': 18.48 + i * 0.001,
+        'lon': -69.93 - i * 0.001,
+        'label': 'Parada ${i + 1}',
+        'orden': i + 1,
+      },
+    );
+    final waypoints = MultiparadaRutaHelper.sanitizarWaypoints(seis);
+    expect(waypoints.length, 6);
+    expect(MultiparadaRutaHelper.multiparadaLegsTotalDesdeDoc(<String, dynamic>{
+      'categoria': 'multi',
+      'waypoints': waypoints,
+      'latDestino': 18.5,
+      'lonDestino': -69.95,
+    }), 7);
+  });
+
   group('MultiparadaRutaHelper — guardar ruta', () {
     test('construirRutaPuntos orden origen → paradas → destino', () {
       final waypoints = MultiparadaRutaHelper.sanitizarWaypoints(
@@ -200,6 +221,60 @@ void main() {
       expect(legs.length, 2);
       expect(legs.last.esFinal, isTrue);
       expect(legs.last.lat, 18.49);
+    });
+  });
+
+  group('progreso multiparada — orden libre', () {
+    test('ruta completa por paradas visitadas, no solo contador secuencial', () {
+      const doc = <String, dynamic>{
+        'categoria': 'multi',
+        'multiparadaLegsTotal': 3,
+        'multiparadaLegCompletadas': 1,
+        'multiparadaParadasVisitadas': <Map<String, dynamic>>[
+          <String, dynamic>{'legIndex': 2},
+        ],
+      };
+      expect(
+        MultiparadaRutaHelper.multiparadaRutaCompletaDesdeDoc(doc),
+        isFalse,
+      );
+      final completo = Map<String, dynamic>.from(doc)
+        ..['multiparadaParadasVisitadas'] = <Map<String, dynamic>>[
+          <String, dynamic>{'legIndex': 0},
+          <String, dynamic>{'legIndex': 1},
+          <String, dynamic>{'legIndex': 2},
+        ]
+        ..['multiparadaCompleta'] = true;
+      expect(
+        MultiparadaRutaHelper.multiparadaRutaCompletaDesdeDoc(completo),
+        isTrue,
+      );
+    });
+
+    test('proximo leg pendiente respeta visitas fuera de orden', () {
+      const doc = <String, dynamic>{
+        'categoria': 'multi',
+        'multiparadaLegsTotal': 3,
+        'waypoints': <Map<String, dynamic>>[
+          <String, dynamic>{'lat': 18.48, 'lon': -69.93, 'label': 'P1'},
+          <String, dynamic>{'lat': 18.485, 'lon': -69.935, 'label': 'P2'},
+        ],
+        'latDestino': 18.49,
+        'lonDestino': -69.94,
+        'multiparadaParadasVisitadas': <Map<String, dynamic>>[
+          <String, dynamic>{'legIndex': 2},
+        ],
+      };
+      expect(
+        MultiparadaRutaHelper.proximoLegIndexPendienteDesdeDoc(
+          doc,
+          totalLegs: 3,
+        ),
+        0,
+      );
+      final coords =
+          MultiparadaRutaHelper.coordProximoMultiparadaDesdeDoc(doc);
+      expect(coords?.$1, closeTo(18.48, 0.001));
     });
   });
 }

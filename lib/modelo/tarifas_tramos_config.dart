@@ -1,3 +1,5 @@
+import 'tarifa_modelo_nacional_rd.dart';
+
 /// Configuración admin de tarifas por tramos de distancia (`config/tarifas_tramos`).
 class TarifasTramosConfig {
   const TarifasTramosConfig({
@@ -19,8 +21,55 @@ class TarifasTramosConfig {
   /// Clave vehículo → lista RD$/km por tramo (longitud = tramosKm.length + 1).
   final Map<String, List<double>> porVehiculo;
 
-  static const List<double> tramosKmDefault = <double>[40, 80, 140];
+  /// Nacional RD: 0–20, 20–50, 50–100, 100–250, 250+ km.
+  static const List<double> tramosKmDefault = <double>[20, 50, 100, 250];
   static const double distanciaMaximaDefaultKm = 800;
+
+  /// A partir de este km deja de ser tarifa solo urbana (bandas / interurbano).
+  static double umbralInterurbanoKm(List<double> tramosKm) {
+    if (tramosKm.length >= 2) return tramosKm[1];
+    if (tramosKm.isNotEmpty) return tramosKm.first;
+    return 50;
+  }
+
+  static bool esLargaDistanciaKm(double km, List<double> tramosKm) {
+    if (!km.isFinite || km <= 0) return false;
+    return km > umbralInterurbanoKm(tramosKm);
+  }
+
+  /// Si `activo` está apagado en Firebase pero hay bandas, interurbano sigue por tramos.
+  bool debeCalcularConTramos({
+    required double distanciaKm,
+    required String claveVehiculo,
+    required double porKmLocal,
+  }) {
+    final km = distanciaKm.isFinite && distanciaKm > 0 ? distanciaKm : 0.0;
+    if (km <= 0) return false;
+    if (activo) return true;
+    if (km <= umbralInterurbanoKm(tramosKm)) return false;
+    if (porVehiculo.isEmpty) return false;
+    final rates = ratesFor(claveVehiculo, porKmLocal: porKmLocal);
+    return rates != null && rates.isNotEmpty;
+  }
+
+  /// Completa vehículos faltantes con defaults nacionales (Minibús, Guagua, etc.).
+  TarifasTramosConfig fusionadoConDefaultsNacional({bool forzarActivo = false}) {
+    final defs = TarifasTramosConfig.defaultsPrueba();
+    final merged = Map<String, List<double>>.from(defs.porVehiculo);
+    for (final e in porVehiculo.entries) {
+      if (e.value.isNotEmpty) {
+        merged[e.key] = List<double>.from(e.value);
+      }
+    }
+    return TarifasTramosConfig(
+      activo: forzarActivo ? true : (activo || defs.activo),
+      tramosKm: tramosKm.isNotEmpty ? tramosKm : defs.tramosKm,
+      minimoLargaDistanciaRd: minimoLargaDistanciaRd,
+      promoAplicaSoloTramoLocal: promoAplicaSoloTramoLocal,
+      distanciaMaximaCotizableKm: distanciaMaximaCotizableKm,
+      porVehiculo: merged,
+    );
+  }
 
   static TarifasTramosConfig inactiva() => const TarifasTramosConfig(
         activo: false,
@@ -31,24 +80,24 @@ class TarifasTramosConfig {
         distanciaMaximaCotizableKm: distanciaMaximaDefaultKm,
       );
 
-  /// Defaults listos para pruebas reales (activar tramos en ADM).
+  /// Defaults locales si Firestore falla: tramos nacionales activos (evita lineal 27×km).
   static TarifasTramosConfig defaultsPrueba() => const TarifasTramosConfig(
-        activo: false,
+        activo: true,
         tramosKm: tramosKmDefault,
         minimoLargaDistanciaRd: 1200,
         promoAplicaSoloTramoLocal: true,
         distanciaMaximaCotizableKm: distanciaMaximaDefaultKm,
         porVehiculo: <String, List<double>>{
-          'Carro': <double>[22, 40, 53, 63],
-          'Jeepeta': <double>[30, 50, 65, 80],
-          'Minivan': <double>[32, 52, 68, 82],
-          'Minibús': <double>[35, 55, 70, 85],
-          'AutobusGuagua': <double>[45, 65, 80, 95],
-          'motor': <double>[12, 22, 35, 42],
-          'carro': <double>[22, 40, 53, 63],
-          'jeepeta': <double>[30, 50, 65, 80],
-          'minivan': <double>[35, 55, 70, 85],
-          'bus': <double>[45, 65, 80, 95],
+          'Carro': TarifaModeloNacionalRd.porKmCarro,
+          'Jeepeta': <double>[29, 27, 25, 29, 35],
+          'Minivan': <double>[31, 29, 27, 32, 38],
+          'Minibús': <double>[34, 48, 56, 66, 78],
+          'AutobusGuagua': <double>[42, 55, 65, 78, 92],
+          'motor': TarifaModeloNacionalRd.porKmMotor,
+          'carro': TarifaModeloNacionalRd.porKmCarro,
+          'jeepeta': <double>[29, 27, 25, 29, 35],
+          'minivan': <double>[31, 29, 27, 32, 38],
+          'bus': <double>[42, 55, 65, 78, 92],
         },
       );
 
@@ -65,21 +114,16 @@ class TarifasTramosConfig {
     }
     if (tramos.isEmpty) tramos.addAll(tramosKmDefault);
 
-    final porVehiculo = <String, List<double>>{};
-    final pv = data['porVehiculo'];
-    if (pv is Map) {
-      for (final entry in pv.entries) {
-        final key = entry.key.toString().trim();
-        if (key.isEmpty) continue;
-        final rates = _parseRates(entry.value, tramos.length + 1);
-        if (rates != null) porVehiculo[key] = rates;
-      }
-    }
+    final porVehiculo = _fusionarPorVehiculoDesdeFirestore(
+      data['porVehiculo'],
+      tramos.length + 1,
+    );
 
     final minLarga = (data['minimoLargaDistanciaRd'] as num?)?.toDouble();
     final maxKm = (data['distanciaMaximaCotizableKm'] as num?)?.toDouble();
+    final activo = _resolverActivoDesdeFirestore(data, porVehiculo);
     return TarifasTramosConfig(
-      activo: data['activo'] == true,
+      activo: activo,
       tramosKm: tramos,
       minimoLargaDistanciaRd:
           (minLarga != null && minLarga > 0) ? minLarga : 1200,
@@ -155,27 +199,126 @@ class TarifasTramosConfig {
   bool distanciaCotizable(double km) =>
       km.isFinite && km > 0 && km <= distanciaMaximaCotizableKm + 1e-6;
 
+  /// Fusiona claves duplicadas (`Carro` vs `carro` admin legacy).
+  /// Admin legacy dejó `activo: false` con bandas nacionales — interurbano debe usar tramos.
+  static bool _resolverActivoDesdeFirestore(
+    Map<String, dynamic> data,
+    Map<String, List<double>> porVehiculo,
+  ) {
+    if (data['activo'] != false) return true;
+    final carro = porVehiculo['Carro'];
+    if (carro != null &&
+        carro.length >= tramosKmDefault.length + 1 &&
+        carro.isNotEmpty &&
+        carro.first >= 26 &&
+        carro.first <= 28) {
+      return true;
+    }
+    return false;
+  }
+
+  static Map<String, List<double>> _fusionarPorVehiculoDesdeFirestore(
+    Object? pv,
+    int expectedBands,
+  ) {
+    final porVehiculo = <String, List<double>>{};
+    if (pv is! Map) return porVehiculo;
+    for (final entry in pv.entries) {
+      final key = entry.key.toString().trim();
+      if (key.isEmpty) continue;
+      final rates = _parseRates(entry.value, expectedBands);
+      if (rates == null || rates.isEmpty) continue;
+      final canon = normalizarClaveVehiculo(key);
+      if (canon.isEmpty) continue;
+      final prev = porVehiculo[canon];
+      if (prev == null || _prefiereRatesParaBandas(canon, rates, prev)) {
+        porVehiculo[canon] = rates;
+      }
+    }
+    return porVehiculo;
+  }
+
+  static bool _prefiereRatesParaBandas(
+    String canon,
+    List<double> candidate,
+    List<double> incumbent,
+  ) {
+    if (canon == 'Carro') {
+      final candNacional = candidate.isNotEmpty && candidate.first == 27;
+      final incNacional = incumbent.isNotEmpty && incumbent.first == 27;
+      if (candNacional && !incNacional) return true;
+      if (!candNacional && incNacional) return false;
+    }
+    final sumC = candidate.fold<double>(0, (a, b) => a + b);
+    final sumI = incumbent.fold<double>(0, (a, b) => a + b);
+    return sumC <= sumI;
+  }
+
   static List<double>? _parseRates(Object? raw, int expectedLen) {
+    List<double>? leerLista(List list) {
+      final out = <double>[];
+      for (final v in list) {
+        if (v is num && v.isFinite && v >= 0) out.add(v.toDouble());
+      }
+      return out.isEmpty ? null : out;
+    }
+
+    if (raw is List) {
+      final out = leerLista(raw);
+      if (out == null) return null;
+      return extenderRatesABandas(out, expectedLen);
+    }
+
     if (raw is! Map) return null;
     final listRaw = raw['porKmPorTramo'];
     if (listRaw is! List) return null;
-    final out = <double>[];
-    for (final v in listRaw) {
-      if (v is num && v.isFinite && v >= 0) out.add(v.toDouble());
+    final out = leerLista(listRaw);
+    if (out == null) return null;
+    return extenderRatesABandas(out, expectedLen);
+  }
+
+  /// Rellena con el último $/km o recorta para coincidir con `tramosKm.length + 1`.
+  static List<double> extenderRatesABandas(
+    List<double> rates,
+    int expectedLen,
+  ) {
+    if (expectedLen <= 0 || rates.isEmpty) return List<double>.from(rates);
+    if (rates.length == expectedLen) return List<double>.from(rates);
+    if (rates.length > expectedLen) {
+      return rates.sublist(0, expectedLen);
     }
-    if (out.length != expectedLen) return null;
+    final last = rates.last;
+    final out = List<double>.from(rates);
+    while (out.length < expectedLen) {
+      out.add(last);
+    }
     return out;
+  }
+
+  /// Alinea tarifas por banda (admin, defaults o Firestore incompleto).
+  static List<double> normalizarRatesParaBandas({
+    required List<double> rates,
+    required int expectedBands,
+    required double porKmLocal,
+    required List<double> tramosKm,
+  }) {
+    if (rates.isEmpty) {
+      return defaultRatesFor(porKmLocal: porKmLocal, tramos: tramosKm);
+    }
+    return extenderRatesABandas(rates, expectedBands);
   }
 
   static List<double> defaultRatesFor({
     required double porKmLocal,
     List<double> tramos = tramosKmDefault,
   }) {
-    return <double>[
-      porKmLocal,
-      porKmLocal * 1.8,
-      porKmLocal * 2.4,
-      porKmLocal * 2.88,
-    ].take(tramos.length + 1).toList(growable: false);
+    final n = tramos.length + 1;
+    const factors = <double>[1.0, 1.8, 2.4, 2.88, 3.15, 3.4];
+    final out = <double>[];
+    for (var i = 0; i < n; i++) {
+      final factor = i < factors.length ? factors[i] : factors.last;
+      out.add(double.parse((porKmLocal * factor).toStringAsFixed(4)));
+    }
+    return out;
   }
 }

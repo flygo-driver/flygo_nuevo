@@ -3,6 +3,8 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'dart:async';
 
+import 'package:flygo_nuevo/auth/conductor_tipo_servicio_state.dart';
+import 'package:flygo_nuevo/auth/onboarding_tipo_servicio_conductor.dart';
 import 'package:flygo_nuevo/utils/firebase_auth_resolve.dart';
 import 'package:flygo_nuevo/pantallas/taxista/completar_registro_organizador_giras.dart';
 import 'package:flygo_nuevo/servicios/organizador_giras_perfil_data.dart';
@@ -32,7 +34,8 @@ class _CompletarRegistroTaxistaState extends State<CompletarRegistroTaxista> {
   final _color = TextEditingController();
   final _anio = TextEditingController();
 
-  String _tipoServicio = 'bola_ahorro';
+  String _tipoServicio = 'normal';
+  bool _tipoServicioYaElegido = false;
   String _tipoVehiculo = 'Carro';
   String? _subtipoTurismo = 'carro';
   bool _cargando = true;
@@ -117,9 +120,14 @@ class _CompletarRegistroTaxistaState extends State<CompletarRegistroTaxista> {
       final anio = d['anio'] ?? d['vehiculoAnio'];
       if (anio != null) _anio.text = anio.toString();
       final tipo = (d['tipoServicio'] ?? '').toString().trim().toLowerCase();
-      if (TaxistaRegistroPerfilData.tiposServicioValidos.contains(tipo)) {
+      if (tipo == 'bola_ahorro' || tipo == 'normal') {
+        _tipoServicio = 'normal';
+      } else if (TaxistaRegistroPerfilData.tiposServicioValidos.contains(tipo)) {
         _tipoServicio = tipo;
       }
+      _tipoServicioYaElegido =
+          d[ConductorTipoServicioState.flagPendiente] == false &&
+              _tipoServicio.isNotEmpty;
       final tv = (d['tipoVehiculo'] ?? d['vehiculoTipo'] ?? '').toString();
       if (tv.isNotEmpty) {
         if (_tipoServicio == 'turismo') {
@@ -145,6 +153,30 @@ class _CompletarRegistroTaxistaState extends State<CompletarRegistroTaxista> {
 
   Future<void> _volverAlInicio() async {
     await cerrarSesion(context);
+  }
+
+  Future<void> _cambiarTipoServicio() async {
+    final u = FirebaseAuth.instance.currentUser;
+    if (u == null) return;
+    try {
+      await FirebaseFirestore.instance.collection('usuarios').doc(u.uid).set(
+        {
+          ...ConductorTipoServicioState.patchReabrirEleccion(),
+          'actualizadoEn': FieldValue.serverTimestamp(),
+          'updatedAt': FieldValue.serverTimestamp(),
+        },
+        SetOptions(merge: true),
+      );
+      if (!mounted) return;
+      Navigator.of(context).pushAndRemoveUntil(
+        MaterialPageRoute<void>(
+          builder: (_) => const OnboardingTipoServicioConductor(),
+        ),
+        (route) => false,
+      );
+    } catch (_) {
+      _snack('No se pudo abrir el cambio de tipo. Reintenta.');
+    }
   }
 
   Future<void> _guardar() async {
@@ -258,53 +290,26 @@ class _CompletarRegistroTaxistaState extends State<CompletarRegistroTaxista> {
               ),
               keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
               children: [
-                Card(
-                  color: cs.primaryContainer.withValues(alpha: 0.35),
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Row(
-                          children: [
-                            Icon(Icons.tour, color: cs.primary),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Text(
-                                '¿Solo publicas giras y excursiones?',
-                                style: Theme.of(context)
-                                    .textTheme
-                                    .titleSmall
-                                    ?.copyWith(fontWeight: FontWeight.w700),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          'Si contratas guagua con chofer y no manejas, '
-                          'usa el registro corto (sin licencia ni matrícula).',
-                          style: TextStyle(
-                            color: cs.onSurface.withValues(alpha: 0.75),
-                            height: 1.3,
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        FilledButton.tonalIcon(
-                          onPressed: () => Navigator.of(context).pushReplacement(
-                            MaterialPageRoute<void>(
-                              builder: (_) =>
-                                  const CompletarRegistroOrganizadorGiras(),
-                            ),
-                          ),
-                          icon: const Icon(Icons.storefront_outlined),
-                          label: const Text('Registro organizador de giras'),
-                        ),
-                      ],
+                if (_tipoServicioYaElegido) ...[
+                  Card(
+                    color: cs.primaryContainer.withValues(alpha: 0.35),
+                    child: ListTile(
+                      leading: const Icon(Icons.check_circle_outline),
+                      title: Text(
+                        ConductorTipoServicioState.etiquetaTipoConfirmado({
+                          'tipoServicio': _tipoServicio,
+                        }),
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      subtitle: const Text('Tipo de servicio elegido al registrarte'),
+                      trailing: TextButton(
+                        onPressed: _cambiarTipoServicio,
+                        child: const Text('Cambiar'),
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(height: 16),
+                  const SizedBox(height: 16),
+                ],
                 Text(
                   'RAI necesita tus datos y tu vehículo. Al guardar, '
                   'continuás con licencia, matrícula, seguro, foto del vehículo '
@@ -345,34 +350,31 @@ class _CompletarRegistroTaxistaState extends State<CompletarRegistroTaxista> {
                   },
                 ),
                 const SizedBox(height: 24),
-                Text(
-                  'Tipo de servicio',
-                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                ),
-                const SizedBox(height: 4),
-                _tipoServicioTile(
-                  value: 'bola_ahorro',
-                  icon: Icons.savings_outlined,
-                  label: 'Bola de ahorro',
-                ),
-                _tipoServicioTile(
-                  value: 'normal',
-                  icon: Icons.local_taxi,
-                  label: 'Taxi normal',
-                ),
-                _tipoServicioTile(
-                  value: 'motor',
-                  icon: Icons.two_wheeler,
-                  label: 'Motor',
-                ),
-                _tipoServicioTile(
-                  value: 'turismo',
-                  icon: Icons.tour,
-                  label: 'Turismo',
-                ),
-                if (_tipoServicio == 'normal' || _tipoServicio == 'bola_ahorro') ...[
+                if (!_tipoServicioYaElegido) ...[
+                  Text(
+                    'Tipo de servicio',
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                  ),
+                  const SizedBox(height: 4),
+                  _tipoServicioTile(
+                    value: 'normal',
+                    icon: Icons.local_taxi,
+                    label: 'Taxi / viajes compartidos',
+                  ),
+                  _tipoServicioTile(
+                    value: 'motor',
+                    icon: Icons.two_wheeler,
+                    label: 'Motor',
+                  ),
+                  _tipoServicioTile(
+                    value: 'turismo',
+                    icon: Icons.tour,
+                    label: 'Turismo',
+                  ),
+                ],
+                if (_tipoServicio == 'normal') ...[
                   const SizedBox(height: 8),
                   DropdownButtonFormField<String>(
                     initialValue: _tipoVehiculo,

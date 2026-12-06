@@ -161,6 +161,45 @@ service firebase.storage {
       allow read, write: if false;
     }
 
+    /* ========= Gastos fiscales 606 (solo admin, retención 10 años en GCS) ========= */
+    match /fiscal_606/{year}/{fileName} {
+      allow read: if isAdminStorage();
+      allow write: if isAdminStorage()
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size < 15 * 1024 * 1024
+        && (
+          request.resource.contentType.matches('image/.*') ||
+          request.resource.contentType == 'application/pdf' ||
+          request.resource.contentType == 'application/xml' ||
+          request.resource.contentType == 'text/xml'
+        );
+    }
+
+    function esClienteDelViajeStorage(viajeId) {
+      return signedIn() &&
+        firestore.exists(/databases/(default)/documents/viajes/$(viajeId)) &&
+        (
+          firestore.get(/databases/(default)/documents/viajes/$(viajeId)).data.uidCliente == request.auth.uid ||
+          firestore.get(/databases/(default)/documents/viajes/$(viajeId)).data.clienteId == request.auth.uid
+        );
+    }
+
+    /* ========= Evidencia seguridad (cliente, max 25MB, 30d lifecycle en GCS) =========
+       Ruta: evidencias_viajes/{viajeId}/{uid}.mp4
+    */
+    match /evidencias_viajes/{viajeId}/{fileName} {
+      allow read: if isAdminStorage()
+        || (signedIn() && fileName == request.auth.uid + '.mp4' && esClienteDelViajeStorage(viajeId));
+      allow write: if signedIn()
+        && fileName == request.auth.uid + '.mp4'
+        && esClienteDelViajeStorage(viajeId)
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size < 25 * 1024 * 1024
+        && request.resource.contentType.matches('video/.*');
+    }
+
     /* ========= Bloqueo por defecto ========= */
     match /{path=**} {
       allow read, write: if false;

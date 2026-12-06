@@ -21,16 +21,27 @@ class TaxistaPromocionesScreen extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
         children: [
-          StreamBuilder<double>(
-            stream: ComisionViajePctService.streamPorcentajeVigente(),
-            initialData: PlataformaEconomia.comisionViajePorcentaje,
-            builder: (context, pctSnap) {
-              final double globalPct = pctSnap.data ?? 20.0;
+          StreamBuilder<ComisionConfigMetodos>(
+            stream: ComisionViajePctService.streamComisionesPorMetodo(),
+            builder: (context, comSnap) {
+              final ComisionConfigMetodos cfg = comSnap.data ??
+                  ComisionConfigMetodos(
+                    efectivo: PlataformaEconomia.comisionViajePorcentaje,
+                    transferencia:
+                        PlataformaEconomia.comisionTransferenciaPorcentaje,
+                    tarjeta: PlataformaEconomia.comisionTarjetaPorcentaje,
+                  );
+              final double globalPct = cfg.efectivo;
               return StreamBuilder<Map<String, dynamic>?>(
                 stream: TaxistaPromocionesUi.streamIncentivoConfig(),
                 builder: (context, cfgSnap) {
                   if (uid == null) {
-                    return _comisionCard(cs, globalPct: globalPct, efectivaPct: globalPct);
+                    return _comisionCard(
+                      cs,
+                      metodos: cfg,
+                      globalPct: globalPct,
+                      efectivaPctEfectivo: globalPct,
+                    );
                   }
                   return StreamBuilder<Map<String, dynamic>?>(
                     stream: TaxistaPromocionesUi.streamTaxistaStats(uid),
@@ -40,14 +51,16 @@ class TaxistaPromocionesScreen extends StatelessWidget {
                         stats: statsSnap.data,
                         globalPct: globalPct,
                       );
-                      final double efectiva = incentivo.comisionEfectivaPct;
+                      final double efectivaEfectivo =
+                          incentivo.comisionEfectivaPct;
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           _comisionCard(
                             cs,
+                            metodos: cfg,
                             globalPct: globalPct,
-                            efectivaPct: efectiva,
+                            efectivaPctEfectivo: efectivaEfectivo,
                             incentivo: incentivo,
                           ),
                           if (incentivo.programaActivo) ...[
@@ -166,37 +179,127 @@ class TaxistaPromocionesScreen extends StatelessWidget {
     );
   }
 
-  Widget _comisionCard(
-    ColorScheme cs, {
-    required double globalPct,
-    required double efectivaPct,
-    TaxistaIncentivoComisionUi? incentivo,
+  Widget _filaComisionMetodo({
+    required ColorScheme cs,
+    required String titulo,
+    required double pctRai,
+    required String detalle,
+    bool destacar = false,
   }) {
-    final double gan = (100.0 - efectivaPct).clamp(0.0, 100.0);
-    final String pctTxt = TaxistaPromocionesUi.pctLabel(efectivaPct);
-    final String ganTxt = TaxistaPromocionesUi.pctLabel(gan);
-    final bool tieneIncentivo = incentivo?.incentivoActivo == true;
-    return _card(
-      cs,
-      accent: Colors.deepOrangeAccent,
-      icon: Icons.percent_rounded,
-      title: tieneIncentivo ? 'Comisión RAI aplicada a ti' : 'Comisión RAI vigente',
+    final gan = (100.0 - pctRai).clamp(0.0, 100.0);
+    final pctTxt = TaxistaPromocionesUi.pctLabel(pctRai);
+    final ganTxt = TaxistaPromocionesUi.pctLabel(gan);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
+            titulo,
+            style: TextStyle(
+              color: destacar ? const Color(0xFF16A34A) : cs.onSurfaceVariant,
+              fontWeight: FontWeight.w700,
+              fontSize: 13,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
             '$pctTxt% RAI · $ganTxt% para ti',
             style: TextStyle(
               color: cs.onSurface,
-              fontSize: 22,
+              fontSize: destacar ? 22 : 18,
               fontWeight: FontWeight.w800,
             ),
           ),
+          const SizedBox(height: 6),
+          Text(
+            detalle,
+            style: TextStyle(
+              color: cs.onSurfaceVariant,
+              height: 1.35,
+              fontSize: 12.5,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _comisionCard(
+    ColorScheme cs, {
+    required ComisionConfigMetodos metodos,
+    required double globalPct,
+    required double efectivaPctEfectivo,
+    TaxistaIncentivoComisionUi? incentivo,
+  }) {
+    final bool tieneIncentivo = incentivo?.incentivoActivo == true;
+    final tarjetaPct = metodos.tarjeta;
+    final transfPct = metodos.transferencia;
+    final baseUnificada = (tarjetaPct - transfPct).abs() < 0.01 &&
+        (tarjetaPct - metodos.efectivo).abs() < 0.01;
+    final pctEjemplo = tarjetaPct;
+    final ganEjemplo = (100.0 - pctEjemplo).clamp(0.0, 100.0);
+    return _card(
+      cs,
+      accent: Colors.deepOrangeAccent,
+      icon: Icons.percent_rounded,
+      title: tieneIncentivo
+          ? 'Comisión RAI (con incentivo en efectivo)'
+          : 'Comisión RAI vigente',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (baseUnificada && !tieneIncentivo) ...[
+            Text(
+              '${TaxistaPromocionesUi.pctLabel(pctEjemplo)}% RAI · '
+              '${TaxistaPromocionesUi.pctLabel(ganEjemplo)}% para ti',
+              style: TextStyle(
+                color: cs.onSurface,
+                fontSize: 22,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'En todos los viajes: efectivo (prepago), tarjeta y transferencia. '
+              'RAI lo define en admin; al cerrar cada viaje se aplica sobre lo '
+              'cobrado al cliente.',
+              style: TextStyle(
+                color: cs.onSurfaceVariant,
+                height: 1.4,
+                fontSize: 13.5,
+              ),
+            ),
+          ] else ...[
+            _filaComisionMetodo(
+              cs: cs,
+              titulo: 'Tarjeta (Mis ganancias en app)',
+              pctRai: tarjetaPct,
+              detalle:
+                  'Viajes con tarjeta: lo neto va a tu billetera verde.',
+              destacar: true,
+            ),
+            _filaComisionMetodo(
+              cs: cs,
+              titulo: 'Transferencia al cliente',
+              pctRai: transfPct,
+              detalle: 'Mismo reparto que tarjeta.',
+            ),
+            _filaComisionMetodo(
+              cs: cs,
+              titulo: 'Efectivo (prepago en Mis pagos)',
+              pctRai: efectivaPctEfectivo,
+              detalle: tieneIncentivo
+                  ? 'Incentivo activo sobre base '
+                      '${TaxistaPromocionesUi.pctLabel(globalPct)}%.'
+                  : 'Comisión descontada del prepago al cerrar el viaje.',
+            ),
+          ],
           if (tieneIncentivo) ...[
             const SizedBox(height: 6),
             Text(
-              'Incentivo activo · base global '
-              '${TaxistaPromocionesUi.pctLabel(globalPct)}%',
+              'Efectivo con incentivo: '
+              '${TaxistaPromocionesUi.pctLabel(efectivaPctEfectivo)}% RAI',
               style: TextStyle(
                 color: Colors.green.shade700,
                 fontWeight: FontWeight.w600,
@@ -204,28 +307,21 @@ class TaxistaPromocionesScreen extends StatelessWidget {
               ),
             ),
           ],
-          const SizedBox(height: 10),
-          Text(
-            'Este porcentaje lo define RAI en admin y se aplica al cerrar '
-            'cada viaje en efectivo: la comisión sale de tu prepago (Mis pagos) '
-            'según el total cobrado al cliente.',
-            style: TextStyle(
-              color: cs.onSurfaceVariant,
-              height: 1.4,
-              fontSize: 13.5,
-            ),
-          ),
           const SizedBox(height: 12),
           Container(
             width: double.infinity,
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
-              color: cs.primaryContainer.withValues(alpha: 0.35),
+              color: const Color(0xFF16A34A).withValues(alpha: 0.12),
               borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: const Color(0xFF16A34A).withValues(alpha: 0.35),
+              ),
             ),
             child: Text(
-              'Ejemplo: viaje RD\$1,000 → comisión RAI RD\$${(1000 * efectivaPct / 100).toStringAsFixed(0)} · '
-              'tu ganancia RD\$${(1000 * gan / 100).toStringAsFixed(0)}',
+              'Ejemplo viaje RD\$1,000 → comisión RAI '
+              'RD\$${(1000 * pctEjemplo / 100).toStringAsFixed(0)} · '
+              'tu parte RD\$${(1000 * ganEjemplo / 100).toStringAsFixed(0)}',
               style: TextStyle(
                 color: cs.onSurface,
                 fontSize: 12.5,

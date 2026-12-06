@@ -1,0 +1,28 @@
+---
+description: ZONA CONGELADA — facturación DGII/Pronesoft, comisiones, ITBIS, billetera V2 (desbloqueo explícito).
+alwaysApply: true
+---
+
+# Zona congelada — fiscal y finanzas
+
+**Estado:** Congelado para producción. No modificar sin **`Desbloqueo autorizado`** (finanzas/backend) y plan aprobado.
+
+## Archivos protegidos (referencia)
+
+| Área | Rutas |
+|------|--------|
+| Facturación DGII | `functions/src/facturacion/**`, trigger `functions/src/billetera/triggers.ts` (`onViajeCompletadoBilleteraV2`) |
+| Pronesoft | `functions/src/facturacion/pronesoft_client.ts`, `facturacion_service.ts` |
+| Comisión / ITBIS / fee | `functions/src/facturacion/calculadora_costos.ts`, `comision_viaje_pct.ts`, `config/comision` |
+| Billetera taxista V2 | `functions/src/billetera/**`, retiros |
+| Finanzas legacy/prepago | `functions/src/finance.ts`, `taxista_prepago_ledger.ts`, `pool_finance.ts` (cambios de dinero) |
+| UI fiscal cliente | `lib/widgets/factura_fiscal_dgii_section.dart`, `lib/utils/fiscal_viaje_doc.dart` |
+| Factura viaje | `lib/pantallas/comun/factura_viaje.dart` (bloque DGII) |
+
+## Relación con otras zonas
+
+- **Navegación, cámara, AZUL en curso:** siguen en reglas de viaje en curso / creación de viaje — **no mezclar** refactors fiscales con esos flujos.
+
+## Desbloqueo
+
+`Desbloqueo autorizado` + cambio concreto aprobado, o pedido explícito de fiscal/comisiones/billetera con plan.

@@ -20,6 +20,14 @@ class ShellTabController {
   /// Sub-pestaña en Viajes: 0 COMPARTIDOS · 1 AHORA · 2 PROGRAMADOS.
   static final ValueNotifier<int?> taxistaPoolSubTab = ValueNotifier<int?>(null);
 
+  /// Tras finalizar viaje: marcar ofertas ya visibles en pool sin timbre.
+  static final ValueNotifier<int> taxistaPoolSembrarSinTimbreTick =
+      ValueNotifier<int>(0);
+
+  static void taxistaSembrarPoolSinTimbre() {
+    taxistaPoolSembrarSinTimbreTick.value++;
+  }
+
   /// Vuelve al pool principal (tab Viajes).
   static void taxistaIrARecibir() => taxistaIrAViajesAhora();
 

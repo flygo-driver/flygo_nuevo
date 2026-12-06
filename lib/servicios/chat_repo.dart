@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/foundation.dart';
@@ -21,7 +23,9 @@ class ChatRepo {
     try {
       final callable = FirebaseFunctions.instanceFor(region: 'us-central1')
           .httpsCallable('ensureChatViajeDoc');
-      await callable.call(<String, dynamic>{'viajeId': v});
+      await callable
+          .call(<String, dynamic>{'viajeId': v})
+          .timeout(const Duration(seconds: 10));
       _log('CF ensureChatViajeDoc ok viajeId=$v');
       return true;
     } on FirebaseFunctionsException catch (e) {

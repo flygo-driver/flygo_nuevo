@@ -1,5 +1,6 @@
 import '../modelo/franjas_horarias_tarifa.dart';
 import '../modelo/tarifas_dinamicas_config.dart';
+import 'tarifas_dinamicas_config_service.dart';
 import '../modelo/tarifas_tramos_config.dart';
 import '../modelo/zonas_premium_rd.dart';
 
@@ -38,12 +39,13 @@ abstract final class TarifaInteligenteService {
 
   static double factorDistanciaKm(double km) {
     if (!km.isFinite || km <= 0) return 1.0;
-    if (km < 5) return 1.0;
-    if (km < 12) return 1.06;
-    if (km < 22) return 1.14;
-    if (km < 35) return 1.35;
-    if (km < 55) return 1.28;
-    return 1.18;
+    // Sin urbano_tiempo: ajuste suave; tramos cubren el núcleo en interurbano.
+    if (km < 15) return 1.0;
+    if (km < 20) return 1.03;
+    // 20–40 km: el núcleo ya escala por tramos; no duplicar aquí.
+    if (km < 40) return 1.0;
+    if (km < 80) return 1.06;
+    return 1.04;
   }
 
   /// Ratio lineal base vehículo / carro (sin tráfico ni recargos).
@@ -96,16 +98,19 @@ abstract final class TarifaInteligenteService {
       );
     }
 
-    // Interurbano largo: tramos ya escalan; solo clase de vehículo.
+    // Interurbano largo: el núcleo ya viene de tramos por vehículo (Firestore).
+    // No remapear con ratio lineal tarifas/general → evita motor > carro.
     if (esLargaDistancia) {
-      return _soloClaseVehiculo(
-        precioRd: precioRd,
-        distanciaKm: distanciaKm,
-        claveVehiculo: claveVehiculo,
-        baseCarro: baseCarro,
-        porKmCarro: porKmCarro,
-        baseVehiculo: baseVehiculo,
-        porKmVehiculo: porKmVehiculo,
+      return TarifaInteligenteResult(
+        precioRd: double.parse(precioRd.toStringAsFixed(2)),
+        precioAntesRd: double.parse(precioRd.toStringAsFixed(2)),
+        factorTotal: 1.0,
+        desglose: <String, dynamic>{
+          'activo': true,
+          'nucleoVehiculoSinRemapeo': true,
+          'claveVehiculo':
+              TarifasTramosConfig.normalizarClaveVehiculo(claveVehiculo),
+        },
       );
     }
 
@@ -123,9 +128,15 @@ abstract final class TarifaInteligenteService {
       lonDestino: lonDestino,
       subtipoTurismo: subtipoTurismo,
     );
-    final factorZona = zonaPremium?.factor ?? 1.0;
+    final factorZona = zonaPremium == null
+        ? 1.0
+        : TarifasDinamicasConfigService.factorPremiumZona(
+            zonaPremium.id,
+            zonaPremium.factor,
+          );
 
-    var factorMercado = factorHora * factorKm * factorZona;
+    // Hora pico/lluvia van por demanda unificada; aquí solo zona premium + km suave.
+    var factorMercado = factorKm * factorZona;
     final double tope = zonaPremium != null
         ? TarifasDinamicasConfig.factorMaximoMercadoConPremium
         : TarifasDinamicasConfig.factorMaximoMercadoUrbano;
@@ -145,9 +156,15 @@ abstract final class TarifaInteligenteService {
     final factorClase = factorClasePara(claveVehiculo);
     var precioFinal = precioCarroMercado * factorClase;
 
-    if (zonaPremium?.pisoCarroRd != null && factorClase > 0) {
-      final pisoVehiculo = zonaPremium!.pisoCarroRd! * factorClase;
-      if (precioFinal < pisoVehiculo) precioFinal = pisoVehiculo;
+    if (zonaPremium != null && factorClase > 0) {
+      final pisoCarro = TarifasDinamicasConfigService.pisoPremiumCarro(
+        zonaPremium.id,
+        zonaPremium.pisoCarroRd,
+      );
+      if (pisoCarro > 0) {
+        final pisoVehiculo = pisoCarro * factorClase;
+        if (precioFinal < pisoVehiculo) precioFinal = pisoVehiculo;
+      }
     }
 
     final factorTotal = precioFinal / precioRd;

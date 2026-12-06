@@ -112,6 +112,106 @@ const List<Color> kMultiparadaNavegacionAcentos = <Color>[
 const String kMultiparadaNavegacionHintPasos =
     '① Tocá la parada  →  ② Waze o Maps  →  ③ Confirmá con ✓';
 
+/// Panel multiparada plegable para no saturar el scroll del viaje.
+class MultiparadaNavegacionTarjetasPanelColapsable extends StatefulWidget {
+  const MultiparadaNavegacionTarjetasPanelColapsable({
+    super.key,
+    required this.tituloProgreso,
+    required this.tarjetas,
+    this.subtituloHint,
+    this.accionesInferiores = const <Widget>[],
+    this.mostrarPasos = true,
+    this.inicialExpandido = false,
+  });
+
+  final String tituloProgreso;
+  final String? subtituloHint;
+  final List<MultiparadaNavegacionTarjetaModel> tarjetas;
+  final List<Widget> accionesInferiores;
+  final bool mostrarPasos;
+  final bool inicialExpandido;
+
+  @override
+  State<MultiparadaNavegacionTarjetasPanelColapsable> createState() =>
+      _MultiparadaNavegacionTarjetasPanelColapsableState();
+}
+
+class _MultiparadaNavegacionTarjetasPanelColapsableState
+    extends State<MultiparadaNavegacionTarjetasPanelColapsable> {
+  late bool _abierto;
+
+  @override
+  void initState() {
+    super.initState();
+    _abierto = widget.inicialExpandido;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: () => setState(() => _abierto = !_abierto),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: BoxDecoration(
+                color: Colors.orangeAccent.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: Colors.orangeAccent.withValues(alpha: 0.45),
+                ),
+              ),
+              child: Row(
+                children: <Widget>[
+                  const Icon(Icons.alt_route_rounded,
+                      color: Colors.orangeAccent, size: 22),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      widget.tituloProgreso,
+                      style: const TextStyle(
+                        color: Colors.orangeAccent,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 14,
+                        height: 1.25,
+                      ),
+                    ),
+                  ),
+                  Icon(
+                    _abierto ? Icons.expand_less : Icons.expand_more,
+                    color: Colors.white70,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        AnimatedCrossFade(
+          firstChild: const SizedBox.shrink(),
+          secondChild: Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: MultiparadaNavegacionTarjetasPanel(
+              tituloProgreso: widget.tituloProgreso,
+              subtituloHint: widget.subtituloHint,
+              tarjetas: widget.tarjetas,
+              accionesInferiores: widget.accionesInferiores,
+              mostrarPasos: widget.mostrarPasos,
+              ocultarEncabezado: true,
+            ),
+          ),
+          crossFadeState:
+              _abierto ? CrossFadeState.showSecond : CrossFadeState.showFirst,
+          duration: const Duration(milliseconds: 220),
+        ),
+      ],
+    );
+  }
+}
+
 /// Lista de tarjetas tocables (Waze/Maps) con rayita al navegar — mismo lenguaje que corp.
 class MultiparadaNavegacionTarjetasPanel extends StatelessWidget {
   const MultiparadaNavegacionTarjetasPanel({
@@ -121,6 +221,7 @@ class MultiparadaNavegacionTarjetasPanel extends StatelessWidget {
     this.subtituloHint,
     this.accionesInferiores = const <Widget>[],
     this.mostrarPasos = true,
+    this.ocultarEncabezado = false,
   });
 
   final String tituloProgreso;
@@ -128,97 +229,102 @@ class MultiparadaNavegacionTarjetasPanel extends StatelessWidget {
   final List<MultiparadaNavegacionTarjetaModel> tarjetas;
   final List<Widget> accionesInferiores;
   final bool mostrarPasos;
+  final bool ocultarEncabezado;
 
   @override
   Widget build(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              colors: <Color>[
-                Colors.orange.withValues(alpha: 0.18),
-                Colors.orange.withValues(alpha: 0.08),
-              ],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
+        if (!ocultarEncabezado) ...<Widget>[
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: <Color>[
+                  Colors.orange.withValues(alpha: 0.18),
+                  Colors.orange.withValues(alpha: 0.08),
+                ],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+              borderRadius: BorderRadius.circular(14),
+              border:
+                  Border.all(color: Colors.orangeAccent.withValues(alpha: 0.5)),
             ),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: Colors.orangeAccent.withValues(alpha: 0.5)),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: Colors.orangeAccent.withValues(alpha: 0.18),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: const Icon(
-                      Icons.alt_route_rounded,
-                      color: Colors.orangeAccent,
-                      size: 22,
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      tituloProgreso,
-                      style: const TextStyle(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: Colors.orangeAccent.withValues(alpha: 0.18),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: const Icon(
+                        Icons.alt_route_rounded,
                         color: Colors.orangeAccent,
-                        fontWeight: FontWeight.w800,
-                        fontSize: 15,
-                        height: 1.25,
+                        size: 22,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        tituloProgreso,
+                        style: const TextStyle(
+                          color: Colors.orangeAccent,
+                          fontWeight: FontWeight.w800,
+                          fontSize: 15,
+                          height: 1.25,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (mostrarPasos) ...<Widget>[
+                  const SizedBox(height: 10),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.28),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.08),
+                      ),
+                    ),
+                    child: Text(
+                      kMultiparadaNavegacionHintPasos,
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.82),
+                        fontSize: 12,
+                        height: 1.35,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                   ),
                 ],
-              ),
-              if (mostrarPasos) ...<Widget>[
-                const SizedBox(height: 10),
-                Container(
-                  width: double.infinity,
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.28),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: Colors.white.withValues(alpha: 0.08),
-                    ),
-                  ),
-                  child: Text(
-                    kMultiparadaNavegacionHintPasos,
+                if (subtituloHint != null &&
+                    subtituloHint!.trim().isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 8),
+                  Text(
+                    subtituloHint!,
                     style: TextStyle(
-                      color: Colors.white.withValues(alpha: 0.82),
-                      fontSize: 12,
+                      color: Colors.white.withValues(alpha: 0.55),
+                      fontSize: 11.5,
                       height: 1.35,
-                      fontWeight: FontWeight.w600,
                     ),
                   ),
-                ),
+                ],
               ],
-              if (subtituloHint != null && subtituloHint!.trim().isNotEmpty) ...<Widget>[
-                const SizedBox(height: 8),
-                Text(
-                  subtituloHint!,
-                  style: TextStyle(
-                    color: Colors.white.withValues(alpha: 0.55),
-                    fontSize: 11.5,
-                    height: 1.35,
-                  ),
-                ),
-              ],
-            ],
+            ),
           ),
-        ),
-        const SizedBox(height: 12),
+          const SizedBox(height: 12),
+        ],
         for (final t in tarjetas) ...<Widget>[
           MultiparadaNavegacionTarjeta(model: t),
           const SizedBox(height: 10),

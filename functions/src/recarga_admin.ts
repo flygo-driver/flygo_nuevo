@@ -2,9 +2,11 @@ import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 
 import { logAdminAudit } from "./audit.js";
+import { pronesoftRuntimeSecrets } from "./facturacion/pronesoft_secrets.js";
 import { syncTaxistaBloqueoOperativo } from "./finance.js";
 import { acreditarRecargaPrepagoEnTx } from "./recarga_prepago_credit.js";
 import { enviarPushUid } from "./corporativo_notificaciones.js";
+import { emitirFiscalRecargaPrepagoSiAplica } from "./taxista_prepago_ledger.js";
 
 type AnyMap = Record<string, unknown>;
 
@@ -71,7 +73,9 @@ async function reconciliarBloqueoTaxista(uidTaxista: string): Promise<boolean> {
   return false;
 }
 
-export const approveRecargaComision = onCall(async (request) => {
+export const approveRecargaComision = onCall(
+  { secrets: pronesoftRuntimeSecrets },
+  async (request) => {
   if (!request.auth?.uid) throw new HttpsError("unauthenticated", "No autenticado");
   const actorUid = request.auth.uid;
   await assertAdmin(actorUid);
@@ -127,7 +131,15 @@ export const approveRecargaComision = onCall(async (request) => {
     },
   });
 
-  if (!yaEstabaPagada) {
+  let fiscalRecargaEmitido = false;
+  if (!yaEstabaPagada && montoAcreditado > 0) {
+    const fiscalRes = await emitirFiscalRecargaPrepagoSiAplica({
+      recargaId,
+      uidTaxista,
+      montoRd: montoAcreditado,
+      metodoPago: "efectivo",
+    });
+    fiscalRecargaEmitido = fiscalRes.emitido;
     await notificarTaxistaRecarga({
       uidTaxista,
       recargaId,
@@ -145,8 +157,10 @@ export const approveRecargaComision = onCall(async (request) => {
     saldoPrepagoIncrementoRd: Number(saldoPrepagoIncrementoRd.toFixed(2)),
     alreadyApproved: yaEstabaPagada,
     bloqueoReconciliado,
+    fiscalRecargaEmitido,
   };
-});
+  },
+);
 
 export const rejectRecargaComision = onCall(async (request) => {
   if (!request.auth?.uid) throw new HttpsError("unauthenticated", "No autenticado");

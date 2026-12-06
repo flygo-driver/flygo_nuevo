@@ -239,6 +239,7 @@ class BolaPuebloDisponibleTab extends StatelessWidget {
                 user.uid,
                 bolaId: d.id,
                 rol: rol,
+                usuarioData: ud,
               );
             }).toList();
 

@@ -23,6 +23,7 @@ import 'package:flygo_nuevo/utils/metodo_pago_viaje.dart';
 import 'package:flygo_nuevo/utils/pago_tarjeta_cliente_gate.dart';
 import 'package:flygo_nuevo/widgets/rai_pago_tarjeta_panel.dart';
 import 'package:flygo_nuevo/widgets/tarjeta_pago_estado_viaje.dart';
+import 'package:flygo_nuevo/widgets/bola_cliente_pin_escudo_bar.dart';
 
 /// Modo viaje Bola: navegación y pasos a pantalla completa (cliente o taxista asignado).
 class BolaPuebloViajeActivoPage extends StatelessWidget {
@@ -213,7 +214,8 @@ class BolaPuebloViajeActivoPage extends StatelessWidget {
         final uidTaxista = (data['uidTaxista'] ?? '').toString();
         final uidCliente = (data['uidCliente'] ?? '').toString();
         final bool partActivo =
-            uidTaxista == user.uid || uidCliente == user.uid;
+            uidTaxista == user.uid ||
+            BolaPuebloRepo.clienteTieneBolaActivaEnDoc(data, user.uid);
 
         if (!partActivo || (estado != 'acordada' && estado != 'en_curso')) {
           if (partActivo && estado == 'finalizada') {
@@ -292,7 +294,8 @@ class BolaPuebloViajeActivoPage extends StatelessWidget {
             final rol = (ud['rol'] ?? 'cliente').toString();
             final esTaxistaRol = rol == 'taxista' || rol == 'driver';
             final soyTaxistaAsignado = uidTaxista == user.uid;
-            final soyClienteAsignado = uidCliente == user.uid;
+            final soyClienteAsignado =
+                BolaPuebloRepo.clienteTieneBolaActivaEnDoc(data, user.uid);
 
             final origen = (data['origen'] ?? '').toString();
             final destino = (data['destino'] ?? '').toString();
@@ -415,7 +418,7 @@ class BolaPuebloViajeActivoPage extends StatelessWidget {
                 child: Column(
                   children: [
                   Expanded(
-                    flex: 38,
+                    flex: 44,
                     child: !mostrarTaxistaEnMapa
                         ? MapaTiempoReal(
                             esCliente: !esTaxistaRol,
@@ -467,7 +470,7 @@ class BolaPuebloViajeActivoPage extends StatelessWidget {
                           ),
                   ),
                   Expanded(
-                    flex: 62,
+                    flex: 56,
                     child: Container(
                       width: double.infinity,
                       decoration: BoxDecoration(
@@ -503,7 +506,7 @@ class BolaPuebloViajeActivoPage extends StatelessWidget {
                             Expanded(
                               child: ListView(
                                 padding:
-                                    EdgeInsets.fromLTRB(18, 16, 18, bottomPad),
+                                    const EdgeInsets.fromLTRB(18, 12, 18, 8),
                                 children: [
                                   _BolaEnVivoHeroBanner(
                                     estado: estado,
@@ -514,9 +517,13 @@ class BolaPuebloViajeActivoPage extends StatelessWidget {
                                     fg: fg,
                                     fgMuted: fgMuted,
                                   ),
-                                  const SizedBox(height: 12),
-                                  BolaPuebloUi.routeBlock(context,
-                                      origen: origen, destino: destino),
+                                  const SizedBox(height: 8),
+                                  _BolaViajeRutaResumen(
+                                    origen: origen,
+                                    destino: destino,
+                                    fg: fg,
+                                    fgMuted: fgMuted,
+                                  ),
                                   if (soyClienteAsignado &&
                                       uidTaxista.isNotEmpty &&
                                       (estado == 'acordada' ||
@@ -619,49 +626,60 @@ class BolaPuebloViajeActivoPage extends StatelessWidget {
                                       },
                                     ),
                                   ],
-                                  const SizedBox(height: 14),
+                                  const SizedBox(height: 10),
+                                  if (soyClienteAsignado &&
+                                      (estado == 'acordada' ||
+                                          estado == 'en_curso'))
+                                    BolaClientePinEscudoBar(
+                                      codigoBola: codigoBola,
+                                      codigoVerificado: codigoVerificado,
+                                      viajeEspejoId: viajeEspejoId,
+                                      compact: estado == 'en_curso',
+                                    ),
+                                  if (soyClienteAsignado &&
+                                      (estado == 'acordada' ||
+                                          estado == 'en_curso'))
+                                    const SizedBox(height: 10),
                                   if (estado == 'acordada' ||
-                                      estado == 'en_curso') ...[
-                                    Container(
-                                      width: double.infinity,
-                                      padding: const EdgeInsets.all(12),
-                                      decoration: BoxDecoration(
-                                        color: fgMuted.withValues(alpha: 0.07),
-                                        borderRadius: BorderRadius.circular(
-                                            BolaPuebloUi.radiusSmall),
-                                        border: Border.all(
-                                            color: c.outlineSoft
-                                                .withValues(alpha: 0.4)),
-                                      ),
-                                      child: Column(
+                                      estado == 'en_curso')
+                                    Theme(
+                                      data: Theme.of(context).copyWith(
+                                          dividerColor: Colors.transparent),
+                                      child: ExpansionTile(
+                                        tilePadding: EdgeInsets.zero,
+                                        initiallyExpanded: estado == 'en_curso',
+                                        title: Text(
+                                          'Pago · RD\$${(montoAcordadoRd > 0 ? montoAcordadoRd : monto).toStringAsFixed(0)}',
+                                          style: TextStyle(
+                                            color: fg,
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.w800,
+                                          ),
+                                        ),
+                                        subtitle: Text(
+                                          MetodoPagoViaje.etiquetaDocumento(
+                                              metodoPago),
+                                          style: TextStyle(
+                                            color: fgMuted,
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                        children: [
+                                          Column(
                                         crossAxisAlignment:
                                             CrossAxisAlignment.start,
                                         children: [
                                           Text(
-                                            'Forma de pago del viaje',
+                                            'Podés cambiar el método hasta que termine el viaje.',
                                             style: TextStyle(
                                               color: fgMuted,
-                                              fontSize: 10,
-                                              fontWeight: FontWeight.w800,
-                                              letterSpacing: 0.85,
-                                            ),
-                                          ),
-                                          const SizedBox(height: 6),
-                                          Text(
-                                            FinanceConfigService
-                                                    .pagosConTarjetaAzulHabilitados
-                                                ? 'Elegí efectivo, transferencia o tarjeta desde el inicio; '
-                                                    'ambos lo ven igual. Podés cambiarlo hasta que el viaje termine.'
-                                                : 'Elegí efectivo o transferencia desde el inicio; '
-                                                    'ambos lo ven igual. Podés cambiarlo hasta que el viaje termine.',
-                                            style: TextStyle(
-                                              color: fgMuted,
-                                              fontSize: 12.5,
+                                              fontSize: 12,
                                               fontWeight: FontWeight.w600,
-                                              height: 1.35,
+                                              height: 1.3,
                                             ),
                                           ),
-                                          const SizedBox(height: 10),
+                                          const SizedBox(height: 8),
                                           if (soyTaxistaAsignado)
                                             Text(
                                               'Total RD\$${(montoAcordadoRd > 0 ? montoAcordadoRd : monto).toStringAsFixed(2)} · '
@@ -1123,84 +1141,43 @@ class BolaPuebloViajeActivoPage extends StatelessWidget {
                                             ),
                                           ],
                                         ],
+                                          ),
+                                        ],
                                       ),
                                     ),
-                                    const SizedBox(height: 16),
-                                  ],
-                                  if (soyTaxistaAsignado &&
-                                      estado == 'acordada') ...[
-                                    BolaTaxistaAcordadaFlow(
-                                      docId: bolaId,
-                                      user: user,
-                                      origen: origen,
-                                      destino: destino,
-                                      pickupConfirmadoServidor:
-                                          pickupConfirmadoTaxista,
-                                      uidPasajero: uidCliente,
-                                      tipoPublicacion: tipo,
-                                      origenLat: oLa,
-                                      origenLon: oLo,
-                                      destinoLat: dLa,
-                                      destinoLon: dLo,
+                                  if (soyClienteAsignado && estado == 'acordada')
+                                    Theme(
+                                      data: Theme.of(context).copyWith(
+                                          dividerColor: Colors.transparent),
+                                      child: ExpansionTile(
+                                        tilePadding: EdgeInsets.zero,
+                                        initiallyExpanded: false,
+                                        title: Text(
+                                          'Conductor y cancelación',
+                                          style: TextStyle(
+                                            color: fg,
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.w800,
+                                          ),
+                                        ),
+                                        children: [
+                                          BolaClienteAcordadaCapas(
+                                            bolaId: bolaId,
+                                            uidConductor: uidTaxista,
+                                            codigoBola: codigoBola,
+                                            codigoGeneradoEn: codigoGeneradoEn,
+                                            codigoVerificado: codigoVerificado,
+                                            pickupConfirmadoTaxista:
+                                                pickupConfirmadoTaxista,
+                                            user: user,
+                                            fg: fg,
+                                            fgMuted: fgMuted,
+                                            esClienteVaHaciaConductor:
+                                                tipo == 'oferta',
+                                          ),
+                                        ],
+                                      ),
                                     ),
-                                    const SizedBox(height: 16),
-                                  ],
-                                  if (soyClienteAsignado &&
-                                      estado == 'acordada') ...[
-                                    BolaPuebloClienteMapsAcordada(
-                                      origen: origen,
-                                      tipo: tipo,
-                                      origenLat: oLa,
-                                      origenLon: oLo,
-                                    ),
-                                    const SizedBox(height: 16),
-                                    BolaClienteAcordadaCapas(
-                                      bolaId: bolaId,
-                                      uidConductor: uidTaxista,
-                                      codigoBola: codigoBola,
-                                      codigoGeneradoEn: codigoGeneradoEn,
-                                      codigoVerificado: codigoVerificado,
-                                      pickupConfirmadoTaxista:
-                                          pickupConfirmadoTaxista,
-                                      user: user,
-                                      fg: fg,
-                                      fgMuted: fgMuted,
-                                      esClienteVaHaciaConductor:
-                                          tipo == 'oferta',
-                                    ),
-                                    const SizedBox(height: 16),
-                                  ],
-                                  if (estado == 'en_curso' && partActivo) ...[
-                                    BolaPuebloDialogs
-                                        .bannerSinCancelacionEnCurso(context),
-                                    const SizedBox(height: 12),
-                                    BolaEnCursoDestinoAcciones(
-                                      bolaId: bolaId,
-                                      viajeEspejoId: viajeEspejoId,
-                                      soyTaxistaAsignado: soyTaxistaAsignado,
-                                      soyClienteAsignado: soyClienteAsignado,
-                                      user: user,
-                                      uidTaxista: uidTaxista,
-                                      uidCliente: uidCliente,
-                                      destino: destino,
-                                      origen: origen,
-                                      destinoLat: dLa,
-                                      destinoLon: dLo,
-                                      origenLat: oLa,
-                                      origenLon: oLo,
-                                      confTax: confTax,
-                                      confCli: confCli,
-                                      codigoVerificado: codigoVerificado,
-                                    ),
-                                    const SizedBox(height: 16),
-                                  ],
-                                  BolaBoardVolverInicioButton(
-                                    esTaxista: esTaxistaRol,
-                                    compact: true,
-                                    faseViaje: estado,
-                                    bolaId: bolaId,
-                                  ),
-                                  const SizedBox(height: 12),
                                   Theme(
                                     data: Theme.of(context).copyWith(
                                         dividerColor: Colors.transparent),
@@ -1254,6 +1231,31 @@ class BolaPuebloViajeActivoPage extends StatelessWidget {
                                   ),
                                 ],
                               ),
+                            ),
+                            _BolaViajeOperativoDock(
+                              colors: c,
+                              estado: estado,
+                              partActivo: partActivo,
+                              esTaxistaRol: esTaxistaRol,
+                              soyTaxistaAsignado: soyTaxistaAsignado,
+                              soyClienteAsignado: soyClienteAsignado,
+                              bolaId: bolaId,
+                              user: user,
+                              origen: origen,
+                              destino: destino,
+                              tipo: tipo,
+                              uidTaxista: uidTaxista,
+                              uidCliente: uidCliente,
+                              viajeEspejoId: viajeEspejoId,
+                              pickupConfirmadoTaxista: pickupConfirmadoTaxista,
+                              codigoVerificado: codigoVerificado,
+                              oLa: oLa,
+                              oLo: oLo,
+                              dLa: dLa,
+                              dLo: dLo,
+                              confTax: confTax,
+                              confCli: confCli,
+                              bottomPad: bottomPad,
                             ),
                           ],
                         ),
@@ -1554,6 +1556,195 @@ class _BolaViajeTerminalPageState extends State<BolaViajeTerminalPage> {
                         : 'Volver al inicio',
                   ),
                 ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _BolaViajeRutaResumen extends StatelessWidget {
+  const _BolaViajeRutaResumen({
+    required this.origen,
+    required this.destino,
+    required this.fg,
+    required this.fgMuted,
+  });
+
+  final String origen;
+  final String destino;
+  final Color fg;
+  final Color fgMuted;
+
+  @override
+  Widget build(BuildContext context) {
+    final String o = origen.trim();
+    final String d = destino.trim();
+    if (o.isEmpty && d.isEmpty) return const SizedBox.shrink();
+    return Text(
+      o.isEmpty ? d : (d.isEmpty ? o : '$o → $d'),
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        color: fg,
+        fontSize: 13.5,
+        fontWeight: FontWeight.w700,
+        height: 1.3,
+      ),
+    );
+  }
+}
+
+/// Botones de navegación / pasos: siempre visibles abajo del panel.
+class _BolaViajeOperativoDock extends StatelessWidget {
+  const _BolaViajeOperativoDock({
+    required this.colors,
+    required this.estado,
+    required this.partActivo,
+    required this.esTaxistaRol,
+    required this.soyTaxistaAsignado,
+    required this.soyClienteAsignado,
+    required this.bolaId,
+    required this.user,
+    required this.origen,
+    required this.destino,
+    required this.tipo,
+    required this.uidTaxista,
+    required this.uidCliente,
+    required this.viajeEspejoId,
+    required this.pickupConfirmadoTaxista,
+    required this.codigoVerificado,
+    required this.oLa,
+    required this.oLo,
+    required this.dLa,
+    required this.dLo,
+    required this.confTax,
+    required this.confCli,
+    required this.bottomPad,
+  });
+
+  final BolaPuebloColors colors;
+  final String estado;
+  final bool partActivo;
+  final bool esTaxistaRol;
+  final bool soyTaxistaAsignado;
+  final bool soyClienteAsignado;
+  final String bolaId;
+  final User user;
+  final String origen;
+  final String destino;
+  final String tipo;
+  final String uidTaxista;
+  final String uidCliente;
+  final String viajeEspejoId;
+  final bool pickupConfirmadoTaxista;
+  final bool codigoVerificado;
+  final double? oLa;
+  final double? oLo;
+  final double? dLa;
+  final double? dLo;
+  final bool confTax;
+  final bool confCli;
+  final double bottomPad;
+
+  @override
+  Widget build(BuildContext context) {
+    final bool mostrarOperativo = estado == 'acordada' || estado == 'en_curso';
+    if (!mostrarOperativo) {
+      return Padding(
+        padding: EdgeInsets.fromLTRB(16, 8, 16, bottomPad),
+        child: BolaBoardVolverInicioButton(
+          esTaxista: esTaxistaRol,
+          compact: true,
+          faseViaje: estado,
+          bolaId: bolaId,
+        ),
+      );
+    }
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: colors.surface.withValues(alpha: 0.99),
+        border: Border(
+          top: BorderSide(
+            color: colors.outlineSoft.withValues(alpha: 0.55),
+          ),
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: colors.isDark ? 0.35 : 0.1),
+            blurRadius: 12,
+            offset: const Offset(0, -4),
+          ),
+        ],
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(16, 10, 16, bottomPad.clamp(8, 24)),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (estado == 'en_curso' && partActivo)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: BolaPuebloDialogs.bannerSinCancelacionEnCurso(context),
+                ),
+              if (soyTaxistaAsignado && estado == 'acordada')
+                BolaTaxistaAcordadaFlow(
+                  docId: bolaId,
+                  user: user,
+                  origen: origen,
+                  destino: destino,
+                  pickupConfirmadoServidor: pickupConfirmadoTaxista,
+                  uidPasajero: uidCliente,
+                  tipoPublicacion: tipo,
+                  origenLat: oLa,
+                  origenLon: oLo,
+                  destinoLat: dLa,
+                  destinoLon: dLo,
+                  embedEnDock: true,
+                ),
+              if (soyClienteAsignado && estado == 'acordada') ...[
+                BolaPuebloClienteMapsAcordada(
+                  origen: origen,
+                  tipo: tipo,
+                  origenLat: oLa,
+                  origenLon: oLo,
+                ),
+                const SizedBox(height: 8),
+              ],
+              if (estado == 'en_curso' && partActivo)
+                BolaEnCursoDestinoAcciones(
+                  bolaId: bolaId,
+                  viajeEspejoId: viajeEspejoId,
+                  soyTaxistaAsignado: soyTaxistaAsignado,
+                  soyClienteAsignado: soyClienteAsignado,
+                  user: user,
+                  uidTaxista: uidTaxista,
+                  uidCliente: uidCliente,
+                  destino: destino,
+                  origen: origen,
+                  destinoLat: dLa,
+                  destinoLon: dLo,
+                  origenLat: oLa,
+                  origenLon: oLo,
+                  confTax: confTax,
+                  confCli: confCli,
+                  codigoVerificado: codigoVerificado,
+                ),
+              if ((soyTaxistaAsignado && estado == 'acordada') ||
+                  (soyClienteAsignado && estado == 'acordada') ||
+                  estado == 'en_curso')
+                const SizedBox(height: 8),
+              BolaBoardVolverInicioButton(
+                esTaxista: esTaxistaRol,
+                compact: true,
+                faseViaje: estado,
+                bolaId: bolaId,
               ),
             ],
           ),

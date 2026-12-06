@@ -197,17 +197,12 @@ class _BilleteraTaxistaState extends State<BilleteraTaxista> {
                               "Ganancia total (viajes completados)",
                               FormatosMoneda.rd(r.gananciaTotal), Colors.green),
                           const SizedBox(height: 16),
-                          _infoBox(
-                              _tituloComisionRaiHistorico(),
-                              FormatosMoneda.rd(r.comisionTotal),
-                              Colors.deepOrangeAccent),
-                          const SizedBox(height: 16),
                           _infoBox("Viajes Completados",
                               "${r.viajesCompletados}", Colors.blueAccent),
                           const SizedBox(height: 20),
                           SizedBox(
                             width: double.infinity,
-                            child: ElevatedButton.icon(
+                            child: FilledButton.icon(
                               onPressed:
                                   _enviando ? null : _solicitarRetiroDialog,
                               icon: _enviando
@@ -215,19 +210,27 @@ class _BilleteraTaxistaState extends State<BilleteraTaxista> {
                                       width: 18,
                                       height: 18,
                                       child: CircularProgressIndicator(
-                                          strokeWidth: 2))
-                                  : const Icon(Icons.account_balance_wallet,
-                                      color: EstilosRai.textoVerde),
+                                        strokeWidth: 2,
+                                        color: Colors.white,
+                                      ))
+                                  : const Icon(Icons.account_balance_wallet),
                               label: Text(
-                                  _enviando
-                                      ? 'Enviando...'
-                                      : 'Solicitar retiro',
-                                  style: const TextStyle(
-                                      color: EstilosRai.textoVerde,
-                                      fontWeight: FontWeight.bold)),
-                              style: ElevatedButton.styleFrom(
-                                  backgroundColor: Colors.white,
-                                  minimumSize: const Size(double.infinity, 50)),
+                                _enviando
+                                    ? 'Enviando...'
+                                    : 'Solicitar retiro',
+                              ),
+                              style: FilledButton.styleFrom(
+                                backgroundColor: const Color(0xFF16A34A),
+                                foregroundColor: Colors.white,
+                                disabledBackgroundColor:
+                                    Colors.white24,
+                                disabledForegroundColor: Colors.white54,
+                                textStyle: const TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 16,
+                                ),
+                                minimumSize: const Size(double.infinity, 52),
+                              ),
                             ),
                           ),
                         ],
@@ -367,17 +370,10 @@ class _BilleteraTaxistaState extends State<BilleteraTaxista> {
     return p.toStringAsFixed(1);
   }
 
-  /// Título tarjeta naranja: montos = suma real en viajes; % global es referencia actual.
-  String _tituloComisionRaiHistorico() {
-    final rai = PlataformaEconomia.comisionViajePorcentaje;
-    return 'Comisión RAI en tus viajes (histórico; estándar hoy ${_pctMostrar(rai)}%)';
-  }
-
   String _textoComoFuncionaBilletera() {
     final rai = PlataformaEconomia.comisionViajePorcentaje;
     final drv = (100.0 - rai).clamp(0.0, 100.0);
     return '• En viajes estándar, la app usa hoy ${_pctMostrar(drv)}% para ti y ${_pctMostrar(rai)}% comisión RAI (sale de configuración; cambios futuros no reescriben viajes ya guardados).\n'
-        '• La tarjeta naranja suma lo que consta en tus viajes completados; turismo u otros servicios pueden tener otro reparto.\n'
         '• Eso no es prepago en efectivo: recarga y bloqueos van en el recuadro verde y en Mis pagos.\n'
         '• Las solicitudes de retiro descuentan tu saldo para retiro.\n'
         '• Cuando una liquidación se aprueba, queda reflejada en el historial.\n'

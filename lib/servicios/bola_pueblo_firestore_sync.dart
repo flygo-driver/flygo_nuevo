@@ -127,6 +127,17 @@ class BolaPuebloFirestoreSync {
           (m['bolaPuebloId'] ?? m['bolaId'] ?? '').toString().trim();
       if (bolaId.isEmpty) return;
 
+      final DocumentSnapshot<Map<String, dynamic>> bolaSnap =
+          await _bolas.doc(bolaId).get();
+      if (bolaSnap.exists) {
+        final Map<String, dynamic> bd = bolaSnap.data() ?? <String, dynamic>{};
+        final String est =
+            (bd['estado'] ?? '').toString().trim().toLowerCase();
+        if (est == 'finalizada' && bd['comisionAplicada'] == true) {
+          return;
+        }
+      }
+
       final String metodo =
           (m['metodoPago'] ?? 'Efectivo').toString().trim().toLowerCase();
       final bool esEfectivo =

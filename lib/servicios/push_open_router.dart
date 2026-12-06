@@ -8,6 +8,7 @@ import 'package:flygo_nuevo/pantallas/corporativo/corporativo_hub_page.dart';
 import 'package:flygo_nuevo/pantallas/taxista/mis_rutas_corporativas_page.dart';
 import 'package:flygo_nuevo/navegacion/post_viaje_cliente_nav.dart';
 import 'package:flygo_nuevo/servicios/active_trip_service.dart';
+import 'package:flygo_nuevo/servicios/bola_push_deep_link.dart';
 import 'package:flygo_nuevo/servicios/corporativo_encargado_deep_link.dart';
 import 'package:flygo_nuevo/servicios/fcm_service.dart';
 import 'package:flygo_nuevo/servicios/navigation_service.dart';
@@ -22,6 +23,20 @@ abstract final class PushOpenRouter {
 
   static bool _esTipoCorporativo(String type) =>
       type.startsWith('corporativo_');
+
+  static bool _esTipoBolaPush(String type) =>
+      type == 'bola_oferta_nueva' ||
+      type == 'bola_contraoferta_conductor' ||
+      type == 'bola_contraoferta_cliente';
+
+  static Future<void> _abrirBolaDesdePush(Map<String, dynamic> data) async {
+    final String bolaId = (data['bolaId'] ?? '').toString().trim();
+    if (bolaId.isNotEmpty) {
+      BolaPushDeepLink.enqueueBola(bolaId);
+    }
+    final NavigatorState? preNav = NavigationService.navigatorKey.currentState;
+    await NavigationService.clearAndGoBolaTablero(preNav: preNav);
+  }
 
   static bool _esEncargadoPush(Map<String, dynamic> data) =>
       (data['rol'] ?? '').toString().trim().toLowerCase() == 'encargado';
@@ -74,6 +89,11 @@ abstract final class PushOpenRouter {
       if (_esEncargadoPush(data)) {
         await _abrirCorporativoEncargado(data);
       }
+      return;
+    }
+
+    if (_esTipoBolaPush(type)) {
+      await _abrirBolaDesdePush(data);
       return;
     }
 

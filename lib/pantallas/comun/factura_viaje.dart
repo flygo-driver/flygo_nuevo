@@ -20,6 +20,27 @@ import 'package:flygo_nuevo/widgets/rai_pago_tarjeta_panel.dart';
 import 'package:flygo_nuevo/widgets/rai_recibo_tarjeta_panel.dart';
 import 'package:flygo_nuevo/widgets/tarjeta_pago_estado_viaje.dart';
 import 'package:flygo_nuevo/utils/recibo_tarjeta_azul.dart';
+import 'package:flygo_nuevo/legal/empresa_emisor_legal.dart';
+import 'package:flygo_nuevo/servicios/active_trip_service.dart';
+import 'package:flygo_nuevo/servicios/cliente_metodo_pago_viaje_ui.dart';
+import 'package:flygo_nuevo/widgets/factura_fiscal_en_comprobante.dart';
+import 'package:flygo_nuevo/widgets/taxista_confirmar_cobro_viaje_panel.dart';
+import 'package:flygo_nuevo/widgets/viaje_metodo_pago_selector.dart';
+
+/// Doc del viaje con [metodoPago] alineado a la elección del cliente en factura
+/// (misma fuente que [ViajeMetodoPagoSelector]) hasta que Firestore confirme.
+Map<String, dynamic> facturaDataConMetodoPagoUi({
+  required Map<String, dynamic> data,
+  required String viajeId,
+}) {
+  final String remoto = (data['metodoPago'] ?? 'Efectivo').toString();
+  final String mp = ClienteMetodoPagoViajeUi.resolver(
+    viajeId: viajeId,
+    metodoRemoto: remoto,
+  );
+  if (mp == remoto) return data;
+  return Map<String, dynamic>.from(data)..['metodoPago'] = mp;
+}
 
 /// Pantalla de factura visual del viaje.
 ///
@@ -146,9 +167,38 @@ class FacturaViaje extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final Color bg = isDark ? RaiDriverColors.bg : cs.surface;
-    return Scaffold(
+    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+      stream: FirebaseFirestore.instance
+          .collection('viajes')
+          .doc(viajeId)
+          .snapshots(),
+      builder: (context, snapViaje) {
+        final Map<String, dynamic>? dataVivo = _dataDesdeSnapOSemilla(
+          snap: snapViaje,
+          semilla: viajeDataSemilla,
+        );
+        final bool bloquearTaxistaCobro = role == 'taxista' &&
+            dataVivo != null &&
+            MetodoPagoViaje.taxistaDebeResolverCobroEnFactura(dataVivo);
+
+        return PopScope(
+          canPop: !bloquearTaxistaCobro,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop && bloquearTaxistaCobro && context.mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text(
+                    'Confirmá el cobro o tocá «El cliente no pagó» antes de salir.',
+                  ),
+                  duration: Duration(seconds: 3),
+                ),
+              );
+            }
+          },
+          child: Scaffold(
       backgroundColor: bg,
       appBar: AppBar(
+        automaticallyImplyLeading: !bloquearTaxistaCobro,
         backgroundColor: isDark ? RaiDriverColors.surface : cs.surface,
         surfaceTintColor: Colors.transparent,
         centerTitle: true,
@@ -167,7 +217,9 @@ class FacturaViaje extends StatelessWidget {
             ),
           ],
         ),
-        leading: IconButton(
+        leading: bloquearTaxistaCobro
+            ? null
+            : IconButton(
           icon: const Icon(Icons.close_rounded),
           tooltip: 'Cerrar',
           onPressed: () async {
@@ -178,7 +230,22 @@ class FacturaViaje extends StatelessWidget {
                   .get();
               final data = snap.data() ?? const <String, dynamic>{};
               if (!context.mounted) return;
-              if (facturaTarjetaPendienteCliente(data: data, role: role)) {
+              if (role == 'taxista' &&
+                  MetodoPagoViaje.taxistaDebeResolverCobroEnFactura(data)) {
+                if (!context.mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text(
+                      'Confirmá el cobro o «El cliente no pagó» antes de cerrar.',
+                    ),
+                  ),
+                );
+                return;
+              }
+              if (facturaTarjetaPendienteCliente(
+                data: facturaDataConMetodoPagoUi(data: data, viajeId: viajeId),
+                role: role,
+              )) {
                 if (!context.mounted) return;
                 ScaffoldMessenger.of(context).showSnackBar(
                   const SnackBar(
@@ -200,19 +267,12 @@ class FacturaViaje extends StatelessWidget {
         ),
       ),
       body: SafeArea(
-        child: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-          stream: FirebaseFirestore.instance
-              .collection('viajes')
-              .doc(viajeId)
-              .snapshots(),
-          builder: (context, snap) {
-            final Map<String, dynamic>? data = _dataDesdeSnapOSemilla(
-              snap: snap,
-              semilla: viajeDataSemilla,
-            );
+        child: Builder(
+          builder: (context) {
+            final Map<String, dynamic>? data = dataVivo;
             if (data == null) {
-              if (snap.connectionState == ConnectionState.waiting &&
-                  !snap.hasData &&
+              if (snapViaje.connectionState == ConnectionState.waiting &&
+                  !snapViaje.hasData &&
                   (viajeDataSemilla == null || viajeDataSemilla!.isEmpty)) {
                 return _FacturaEsperaRegistroPanel(
                   viajeId: viajeId,
@@ -242,7 +302,7 @@ class FacturaViaje extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        snap.hasError
+                        snapViaje.hasError
                             ? 'No pudimos sincronizar el comprobante en vivo. '
                                 'Revisá tu conexión o intentá de nuevo desde Mis viajes.'
                             : 'No encontramos el registro de este viaje en la plataforma RAI.',
@@ -281,6 +341,9 @@ class FacturaViaje extends StatelessWidget {
           },
         ),
       ),
+    ),
+        );
+      },
     );
   }
 }
@@ -289,19 +352,30 @@ class FacturaViaje extends StatelessWidget {
 bool facturaViajeListaParaContinuarFlujo({
   required Map<String, dynamic> data,
   required String role,
+  String? viajeId,
 }) {
-  // Conductor: puede seguir al recibo/cola aunque Firestore tarde en marcar completado.
-  if (role == 'taxista') return true;
+  if (role == 'taxista') {
+    if (MetodoPagoViaje.taxistaDebeResolverCobroEnFactura(data)) {
+      return false;
+    }
+    return true;
+  }
 
   if (!viajeDocCompletado(data)) return false;
 
-  final String metodo = (data['metodoPago'] ?? 'Efectivo').toString().trim();
+  final Map<String, dynamic> dataEval =
+      viajeId != null && viajeId.trim().isNotEmpty
+          ? facturaDataConMetodoPagoUi(data: data, viajeId: viajeId.trim())
+          : data;
+
+  final String metodo =
+      (dataEval['metodoPago'] ?? 'Efectivo').toString().trim();
 
   if (MetodoPagoViaje.esEfectivo(metodo)) return true;
 
   if (MetodoPagoViaje.impagoRegistrado(data)) return true;
 
-  if (MetodoPagoViaje.cobroClienteBloqueaApp(data)) {
+  if (MetodoPagoViaje.cobroClienteBloqueaApp(dataEval)) {
     return false;
   }
 
@@ -345,6 +419,10 @@ bool facturaBotonContinuarActivo({
   required bool cerrandoFactura,
 }) {
   if (cerrandoFactura) return false;
+  if (role == 'taxista' &&
+      MetodoPagoViaje.taxistaDebeResolverCobroEnFactura(data)) {
+    return false;
+  }
   return role != 'cliente' || facturaClientePuedeCerrar(data: data, role: role);
 }
 
@@ -430,8 +508,25 @@ class _FacturaContentState extends State<_FacturaContent> {
     // `_facturaCerrada` no bloquea reintentos: si seguimos en pantalla, el cierre
     // anterior no llegó a sacarnos y el usuario debe poder insistir.
     if (_cerrandoFactura) return;
+    if (widget.role == 'taxista' &&
+        MetodoPagoViaje.taxistaDebeResolverCobroEnFactura(widget.data)) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Confirmá el cobro o «El cliente no pagó» antes de continuar.',
+          ),
+          backgroundColor: Colors.orange,
+          duration: Duration(seconds: 4),
+        ),
+      );
+      return;
+    }
     if (!facturaClientePuedeCerrar(
-      data: widget.data,
+      data: facturaDataConMetodoPagoUi(
+        data: widget.data,
+        viajeId: widget.viajeId,
+      ),
       role: widget.role,
     )) {
       if (!mounted) return;
@@ -452,6 +547,10 @@ class _FacturaContentState extends State<_FacturaContent> {
     final bool ok = await _popFacturaRoot();
     if (!mounted) return;
     if (ok) {
+      if (widget.role == 'taxista' &&
+          !MetodoPagoViaje.taxistaDebeResolverCobroEnFactura(widget.data)) {
+        ActiveTripService.liberarBloqueoCobroEfectivoTaxista();
+      }
       if (snack != null && snack.isNotEmpty) {
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(
           SnackBar(content: Text(snack), duration: const Duration(seconds: 2)),
@@ -480,6 +579,11 @@ class _FacturaContentState extends State<_FacturaContent> {
     if (!widget.autoCerrarAlContinuar ||
         _autoCierreProgramado ||
         _facturaCerrada) {
+      return;
+    }
+
+    // Post-viaje cliente: sin timer; cierra solo con «Entendido / Continuar».
+    if (widget.role == 'cliente') {
       return;
     }
 
@@ -650,9 +754,15 @@ class _FacturaContentState extends State<_FacturaContent> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
 
+    final Map<String, dynamic> dataCobro = facturaDataConMetodoPagoUi(
+      data: data,
+      viajeId: viajeId,
+    );
+
     final String origen = (data['origen'] ?? '').toString();
     final String destino = (data['destino'] ?? '').toString();
-    final String metodoPago = (data['metodoPago'] ?? 'Efectivo').toString();
+    final String metodoPago =
+        (dataCobro['metodoPago'] ?? 'Efectivo').toString();
     final bool esTransferencia = MetodoPagoViaje.esTransferencia(metodoPago);
     final bool esEfectivo = MetodoPagoViaje.esEfectivo(metodoPago);
     final bool esTarjeta = MetodoPagoViaje.esTarjeta(metodoPago);
@@ -678,11 +788,15 @@ class _FacturaContentState extends State<_FacturaContent> {
     final _DatosBancarios? snapBancario = _bancariosDesdeViaje();
     final String uidTaxista = _uidTaxista();
 
+    final bool efectivoConfirmado =
+        MetodoPagoViaje.efectivoCobroConfirmadoPorConductor(data);
+
     // Estado lógico del pago para el sello superior.
     final _EstadoPagoUI estadoUI = _calcularEstadoPagoUI(
       esEfectivo: esEfectivo,
       esTransferencia: esTransferencia,
       esTarjeta: esTarjeta,
+      efectivoConfirmado: efectivoConfirmado,
       transferenciaConfirmada: transferenciaConfirmada,
       estadoPago: estadoPago,
       paymentStatus: paymentStatus,
@@ -734,16 +848,18 @@ class _FacturaContentState extends State<_FacturaContent> {
         : mq.padding.bottom;
     final double bottomScrollPad = sysBottom + 16;
     final bool tarjetaPendienteCliente = facturaTarjetaPendienteCliente(
-      data: data,
+      data: dataCobro,
       role: role,
     );
+    final bool regularizarMetodoEnFactura = role == 'cliente' &&
+        MetodoPagoViaje.cobroPermiteCambiarMetodoEnFactura(data);
     final bool impagoCliente =
         role == 'cliente' && MetodoPagoViaje.impagoRegistrado(data);
-    final bool puedeCerrarFactura =
-        role != 'cliente' || facturaClientePuedeCerrar(data: data, role: role);
+    final bool puedeCerrarFactura = role != 'cliente' ||
+        facturaClientePuedeCerrar(data: dataCobro, role: role);
     final bool bloqueaCierreCliente = role == 'cliente' && !puedeCerrarFactura;
     final bool botonContinuarActivo = facturaBotonContinuarActivo(
-      data: data,
+      data: dataCobro,
       role: role,
       cerrandoFactura: _cerrandoFactura,
     );
@@ -751,8 +867,13 @@ class _FacturaContentState extends State<_FacturaContent> {
         tarjetaPendienteCliente &&
         !impagoCliente &&
         !MetodoPagoViaje.esEfectivo(metodoPago);
+    final bool taxistaCobroPendiente =
+        role == 'taxista' &&
+            MetodoPagoViaje.taxistaDebeResolverCobroEnFactura(data);
     final String etiquetaBotonCierre = widget.autoCerrarAlContinuar
-        ? 'Continuar'
+        ? (taxistaCobroPendiente
+            ? 'Confirmá cobro o incidencia'
+            : 'Continuar')
         : impagoCliente
             ? 'Entendido, tengo deuda pendiente'
             : tarjetaPendienteCliente
@@ -773,6 +894,8 @@ class _FacturaContentState extends State<_FacturaContent> {
               padding: EdgeInsets.fromLTRB(20, 12, 20, bottomScrollPad),
               children: [
                 _FacturaViajeDocBanner(cs: cs, tt: Theme.of(context).textTheme),
+                const SizedBox(height: 12),
+                const FacturaEmisorLegalEncabezado(),
                 const SizedBox(height: 16),
                 Container(
                   padding: const EdgeInsets.fromLTRB(18, 20, 18, 22),
@@ -927,6 +1050,76 @@ class _FacturaContentState extends State<_FacturaContent> {
                   ),
                 ),
                 const SizedBox(height: 18),
+                if (role == 'cliente') ...<Widget>[
+                  FacturaFiscalEnComprobante(
+                    viajeId: viajeId,
+                    data: data,
+                    role: role,
+                  ),
+                  const SizedBox(height: 12),
+                ],
+                if (role == 'taxista') ...<Widget>[
+                  FacturaFiscalEnComprobante(
+                    viajeId: viajeId,
+                    data: data,
+                    role: role,
+                  ),
+                  const SizedBox(height: 12),
+                ],
+                if (role == 'taxista' &&
+                    (esEfectivo || MetodoPagoViaje.esTransferencia(metodoPago)))
+                  _SectionCard(
+                    title: 'Cobro del viaje',
+                    children: [
+                      Text(
+                        esEfectivo
+                            ? 'Si el cliente pagó en mano (o cambió de tarjeta a efectivo), '
+                                'registrá el cobro para que RAI no marque pago pendiente.'
+                            : 'Si el cliente transfirió a tu cuenta, validá cuando veas el monto.',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: cs.onSurfaceVariant,
+                              height: 1.35,
+                            ),
+                      ),
+                      const SizedBox(height: 12),
+                      TaxistaConfirmarCobroViajePanel(
+                        viajeId: viajeId,
+                        metodoPagoFallback: metodoPago,
+                      ),
+                    ],
+                  ),
+                if (role == 'taxista' &&
+                    (esEfectivo ||
+                        MetodoPagoViaje.esTransferencia(metodoPago)))
+                  const SizedBox(height: 12),
+                if (regularizarMetodoEnFactura) ...<Widget>[
+                  _SectionCard(
+                    title: 'Método de pago',
+                    children: [
+                      Text(
+                        'El viaje ya finalizó. Podés cambiar cómo pagás si el cobro '
+                        'aún no está confirmado (efectivo, transferencia o tarjeta).',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: cs.onSurfaceVariant,
+                              height: 1.35,
+                            ),
+                      ),
+                      const SizedBox(height: 12),
+                      ViajeMetodoPagoSelector(
+                        viajeId: viajeId,
+                        metodoPagoActual:
+                            (data['metodoPago'] ?? 'Efectivo').toString(),
+                        tarifaBaseRd: total,
+                        fondoOscuro: isDark,
+                        viajeData: data,
+                        onMetodoSeleccionado: (_) {
+                          if (mounted) setState(() {});
+                        },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 _SectionCard(
                   title: _esViajeMulti
                       ? 'Itinerario (múltiples paradas)'
@@ -996,7 +1189,7 @@ class _FacturaContentState extends State<_FacturaContent> {
                   children: [
                     MetodoPagoVisualCard(
                       metodoPago: metodoPago,
-                      viajeData: data,
+                      viajeData: dataCobro,
                       corporativo: esCorporativo,
                       usaRecaudoRai: usaRecaudoRai,
                       estadoSello: estadoUI.label,
@@ -1126,9 +1319,7 @@ class _FacturaContentState extends State<_FacturaContent> {
                       motivoRechazo: motivoRechazo,
                     ),
                 ],
-                if (esEfectivo &&
-                    role == 'cliente' &&
-                    MetodoPagoViaje.cambioDesdeTarjetaAEfectivo(data)) ...[
+                if (esEfectivo && role == 'cliente') ...[
                   const SizedBox(height: 12),
                   Padding(
                     padding: const EdgeInsets.only(bottom: 10),
@@ -1136,17 +1327,44 @@ class _FacturaContentState extends State<_FacturaContent> {
                       width: double.infinity,
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: Colors.green.withValues(alpha: 0.12),
+                        color: efectivoConfirmado
+                            ? Colors.green.withValues(alpha: 0.18)
+                            : Colors.orange.withValues(alpha: 0.12),
                         borderRadius: BorderRadius.circular(12),
                         border: Border.all(
-                          color: Colors.greenAccent.withValues(alpha: 0.45),
+                          color: efectivoConfirmado
+                              ? Colors.greenAccent.withValues(alpha: 0.45)
+                              : Colors.orangeAccent.withValues(alpha: 0.45),
                         ),
                       ),
-                      child: Text(
-                        'Pagás en efectivo al conductor: ${FormatosMoneda.rd(total)}. '
-                        'Entregá el monto y tocá «Continuar» para calificar el servicio.',
-                        style: const TextStyle(fontSize: 13, height: 1.35),
-                      ),
+                      child: efectivoConfirmado
+                          ? Row(
+                              children: [
+                                Icon(
+                                  Icons.check_circle_rounded,
+                                  color: Colors.green.shade700,
+                                  size: 22,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'El conductor confirmó el pago en efectivo.',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      height: 1.35,
+                                      fontWeight: FontWeight.w700,
+                                      color: Colors.green.shade800,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            )
+                          : Text(
+                              'Pagá en efectivo al conductor: ${FormatosMoneda.rd(total)}. '
+                              'Cuando el conductor registre el cobro en su app, verás la confirmación aquí.',
+                              style:
+                                  const TextStyle(fontSize: 13, height: 1.35),
+                            ),
                     ),
                   ),
                 ],
@@ -1201,7 +1419,8 @@ class _FacturaContentState extends State<_FacturaContent> {
                         viajeData: data,
                         montoRd: total,
                         role: role,
-                        modoViajeEnCurso: tarjetaPendienteCliente,
+                        modoViajeEnCurso:
+                            tarjetaPendienteCliente || regularizarMetodoEnFactura,
                       ),
                     ],
                   ),
@@ -1232,19 +1451,11 @@ class _FacturaContentState extends State<_FacturaContent> {
                   ),
                 ],
                 const SizedBox(height: 14),
-                _SectionCard(
-                  title: 'Aviso legal breve',
+                const _SectionCard(
+                  title: 'Aviso legal',
                   muted: true,
                   children: [
-                    Text(
-                      'Documento informativo generado electrónicamente a partir de los datos registrados '
-                      'en la plataforma RAI. Conservalo como respaldo ante consultas o conciliaciones. '
-                      'El estado del pago por transferencia puede actualizarse cuando se valide el comprobante.',
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            color: cs.onSurfaceVariant,
-                            height: 1.4,
-                          ),
-                    ),
+                    FacturaEmisorLegalPie(),
                   ],
                 ),
               ],
@@ -1316,16 +1527,24 @@ class _FacturaContentState extends State<_FacturaContent> {
     required bool esEfectivo,
     required bool esTransferencia,
     required bool esTarjeta,
+    required bool efectivoConfirmado,
     required bool transferenciaConfirmada,
     required String estadoPago,
     required String paymentStatus,
     required bool hayComprobante,
   }) {
     if (esEfectivo) {
+      if (efectivoConfirmado) {
+        return const _EstadoPagoUI(
+          label: 'EFECTIVO CONFIRMADO',
+          color: Colors.green,
+          icon: Icons.verified_rounded,
+        );
+      }
       return const _EstadoPagoUI(
-        label: 'PAGO EN EFECTIVO',
-        color: Colors.green,
-        icon: Icons.attach_money_rounded,
+        label: 'EFECTIVO PENDIENTE',
+        color: Colors.orange,
+        icon: Icons.hourglass_top_rounded,
       );
     }
     if (esTarjeta) {
@@ -1649,8 +1868,9 @@ class _FacturaViajeDocBanner extends StatelessWidget {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    'Este comprobante refleja el estado del viaje registrado por RAI. '
-                    'Solo lectura; el cliente puede adjuntar comprobante de transferencia cuando aplique.',
+                    'Resumen del viaje registrado en RAI. En el apartado superior puede '
+                    'solicitar su comprobante fiscal electrónico (DGII) y, si aplicó, '
+                    'adjuntar el comprobante de transferencia bancaria.',
                     style: tt.bodySmall?.copyWith(
                       color: cs.onSurfaceVariant,
                       height: 1.3,

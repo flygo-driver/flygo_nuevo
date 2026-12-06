@@ -118,6 +118,19 @@ class FcmService {
           Map<String, dynamic>.from(m.data),
         ));
       }
+      if (type == 'bola_oferta_nueva' ||
+          type == 'bola_contraoferta_conductor' ||
+          type == 'bola_contraoferta_cliente') {
+        final title =
+            m.notification?.title ?? 'Bola Ahorro';
+        final body = m.notification?.body ??
+            'Tenés una novedad en tu negociación.';
+        await NotificationService.I.showTripCommsLocal(
+          title: title,
+          body: body,
+          payload: jsonEncode(m.data),
+        );
+      }
     });
   }
 

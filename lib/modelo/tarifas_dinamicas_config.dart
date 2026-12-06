@@ -1,71 +1,94 @@
+import '../servicios/tarifas_dinamicas_config_service.dart';
+
 /// Parámetros de tarifa dinámica (lluvia, tapón, hora pico, zona periférica).
-/// Valores por defecto en código; futuro: `config/tarifas_dinamicas` en Firestore.
+/// Valores en vivo: `config/tarifas_dinamicas` (admin) con fallback en código.
 abstract final class TarifasDinamicasConfig {
-  /// Hora pico RD: mañana 7:30–9:00 y tarde 16:30–19:30.
-  static const int picoMananaInicioMin = 7 * 60 + 30;
-  static const int picoMananaFinMin = 9 * 60;
-  static const int picoTardeInicioMin = 16 * 60 + 30;
-  static const int picoTardeFinMin = 19 * 60 + 30;
+  static int get picoMananaInicioMin =>
+      TarifasDinamicasConfigService.picoMananaInicioMin;
+  static int get picoMananaFinMin =>
+      TarifasDinamicasConfigService.picoMananaFinMin;
+  static int get picoTardeInicioMin =>
+      TarifasDinamicasConfigService.picoTardeInicioMin;
+  static int get picoTardeFinMin =>
+      TarifasDinamicasConfigService.picoTardeFinMin;
 
-  // —— RD$/min urbano por severidad de tráfico (carro) ——
-  static const double porMinutoFluidoCarro = 2.4;
-  static const double porMinutoLeveCarro = 3.2;
-  static const double porMinutoModeradoCarro = 4.2;
-  static const double porMinutoFuerteCarro = 5.2;
+  static double get porMinutoFluidoCarro =>
+      TarifasDinamicasConfigService.porMinutoFluidoCarro;
+  static double get porMinutoLeveCarro =>
+      TarifasDinamicasConfigService.porMinutoLeveCarro;
+  static double get porMinutoModeradoCarro =>
+      TarifasDinamicasConfigService.porMinutoModeradoCarro;
+  static double get porMinutoFuerteCarro =>
+      TarifasDinamicasConfigService.porMinutoFuerteCarro;
+  static double get porMinutoFluidoMotor =>
+      TarifasDinamicasConfigService.porMinutoFluidoMotor;
+  static double get porMinutoLeveMotor =>
+      TarifasDinamicasConfigService.porMinutoLeveMotor;
+  static double get porMinutoModeradoMotor =>
+      TarifasDinamicasConfigService.porMinutoModeradoMotor;
+  static double get porMinutoFuerteMotor =>
+      TarifasDinamicasConfigService.porMinutoFuerteMotor;
 
-  static const double porMinutoFluidoMotor = 1.3;
-  static const double porMinutoLeveMotor = 1.7;
-  static const double porMinutoModeradoMotor = 2.2;
-  static const double porMinutoFuerteMotor = 2.8;
+  static double get ratioTraficoFluidoMax =>
+      TarifasDinamicasConfigService.ratioTraficoFluidoMax;
+  static double get ratioPorMinutoLeve =>
+      TarifasDinamicasConfigService.ratioPorMinutoLeve;
+  static double get ratioTaponModerado =>
+      TarifasDinamicasConfigService.ratioTaponModerado;
+  static double get ratioTaponFuerte =>
+      TarifasDinamicasConfigService.ratioTaponFuerte;
+  static double get ratioTaponMinimoUrbano =>
+      TarifasDinamicasConfigService.ratioTaponMinimoUrbano;
+  static double get ratioTaponMinimo =>
+      TarifasDinamicasConfigService.ratioTaponMinimo;
 
-  /// Por debajo de esto: tráfico fluido (−5% suave, no −7%).
-  static const double ratioTraficoFluidoMax = 1.10;
-  /// A partir de aquí sube RD$/min (tapón leve real, no ruido de Google).
-  static const double ratioPorMinutoLeve = 1.12;
-  static const double ratioTaponModerado = 1.22;
-  static const double ratioTaponFuerte = 1.35;
-  /// Para piso mínimo y recargos fuertes.
-  static const double ratioTaponMinimo = 1.10;
+  static double get descuentoTraficoFluidoPct =>
+      TarifasDinamicasConfigService.descuentoTraficoFluidoPct;
+  static double get factorSinDirectionsUrbano =>
+      TarifasDinamicasConfigService.factorSinDirectionsUrbano;
 
-  static const double descuentoTraficoFluidoPct = 5.0;
+  static double get factorLluvia => TarifasDinamicasConfigService.factorLluvia;
+  static double get factorHoraPico =>
+      TarifasDinamicasConfigService.factorHoraPico;
+  static double get factorTaponMultiplicativo =>
+      TarifasDinamicasConfigService.factorTaponMultiplicativo;
+  static double get factorPeriferiaTrafico =>
+      TarifasDinamicasConfigService.factorPeriferiaTrafico;
+  static double get factorMaximoUrbano =>
+      TarifasDinamicasConfigService.factorMaximoUrbano;
+  static double get factorMaximoUrbanoConZona =>
+      TarifasDinamicasConfigService.factorMaximoUrbanoConZona;
+  static double get factorMaximoMercadoUrbano =>
+      TarifasDinamicasConfigService.factorMaximoMercadoUrbano;
+  static double get factorMaximoMercadoConPremium =>
+      TarifasDinamicasConfigService.factorMaximoMercadoConPremium;
+  static double get factorSinergiaLluviaTapon =>
+      TarifasDinamicasConfigService.factorSinergiaLluviaTapon;
+  static double get factorMaximoDemandaUrbano =>
+      TarifasDinamicasConfigService.factorMaximoDemandaUrbano;
+  static double get factorMaximoDemandaPremium =>
+      TarifasDinamicasConfigService.factorMaximoDemandaPremium;
+  static double get factorMaximoDemandaConZona =>
+      TarifasDinamicasConfigService.factorMaximoDemandaConZona;
+  static double get factorMaximoDemandaExtremo =>
+      TarifasDinamicasConfigService.factorMaximoDemandaExtremo;
+  static double get factorMaximoDemandaLargaDistancia =>
+      TarifasDinamicasConfigService.factorMaximoDemandaLargaDistancia;
+  static double get factorZonaDificilMalTiempo =>
+      TarifasDinamicasConfigService.factorZonaDificilMalTiempo;
+  static double get kmMinimoZonaPeriferica =>
+      TarifasDinamicasConfigService.kmMinimoZonaPeriferica;
 
-  /// Sin Google Directions en trayecto urbano: no subestimar (línea recta).
-  static const double factorSinDirectionsUrbano = 1.28;
-
-  // —— Recargo multiplicativo (urbano con minutos de tráfico) ——
-  static const double factorLluvia = 1.12;
-  static const double factorHoraPico = 1.08;
-  /// Ligero: el tapón fuerte ya entra en RD$/min.
-  static const double factorTaponMultiplicativo = 1.06;
-  static const double factorPeriferiaTrafico = 1.12;
-  static const double factorMaximoUrbano = 1.45;
-  static const double factorMaximoUrbanoConZona = 1.58;
-
-  /// Tope del factor mercado (hora × distancia × premium) antes de clase vehículo.
-  static const double factorMaximoMercadoUrbano = 1.72;
-  static const double factorMaximoMercadoConPremium = 1.85;
-
-  /// Sinergia cuando varias condiciones adversas coinciden.
-  static const double factorSinergiaDoble = 1.04;
-  static const double factorSinergiaTriple = 1.06;
-  static const double factorSinergiaLluviaTapon = 1.05;
-
-  /// Topes del motor de demanda unificado.
-  static const double factorMaximoDemandaUrbano = 1.92;
-  static const double factorMaximoDemandaPremium = 2.05;
-  static const double factorMaximoDemandaConZona = 2.12;
-  static const double factorMaximoDemandaExtremo = 2.28;
-
-  /// Zona periférica barrial en mal tiempo o tráfico real.
-  static const double factorZonaDificilMalTiempo = 1.18;
-
-  /// Trayecto ≥ este km en zona difícil con tráfico → recargo zona aunque no llueva.
-  static const double kmMinimoZonaPeriferica = 10.0;
-
-  // —— Recargo aditivo (sin modo urbano_tiempo: solo km) ——
-  static const double pctLluviaAditivo = 18.0;
-  static const double pctHoraPicoAditivo = 14.0;
-  static const double pctMaximoAditivo = 55.0;
+  static double get pctLluviaAditivo =>
+      TarifasDinamicasConfigService.pctLluviaAditivo;
+  static double get pctHoraPicoAditivo =>
+      TarifasDinamicasConfigService.pctHoraPicoAditivo;
+  static double get pctMaximoAditivo =>
+      TarifasDinamicasConfigService.pctMaximoAditivo;
+  static double get precipitacionLluviaMm =>
+      TarifasDinamicasConfigService.precipitacionLluviaMm;
+  static bool get demandaAutomaticaActiva =>
+      TarifasDinamicasConfigService.demandaAutomaticaActiva;
 
   static double porMinutoDesdeRatio({
     required double ratio,
@@ -85,7 +108,6 @@ abstract final class TarifasDinamicasConfig {
     return motor ? porMinutoFuerteMotor : porMinutoFuerteCarro;
   }
 
-  /// Piso urbano cuando llueve, hay tapón o zona periférica con mal tiempo.
   static double pisoUrbanoCondicionesAdversas({
     required double km,
     required double minimoLocalRd,
@@ -99,9 +121,9 @@ abstract final class TarifasDinamicasConfig {
     }
     if (km >= 8 && km <= 22) {
       if (enZonaDificil) {
-        return minimoLocalRd > 620 ? minimoLocalRd : 620;
+        return minimoLocalRd > 520 ? minimoLocalRd : 520;
       }
-      return minimoLocalRd > 400 ? minimoLocalRd : 400;
+      return minimoLocalRd > 320 ? minimoLocalRd : 320;
     }
     if (km > 22 && km < 40) {
       if (enZonaDificil) {

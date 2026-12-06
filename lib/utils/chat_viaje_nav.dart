@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'package:flygo_nuevo/pantallas/chat/chat_screen.dart';
@@ -28,24 +30,16 @@ class ChatViajeNav {
       return;
     }
 
-    try {
-      if (v.isNotEmpty) {
-        await ChatRepo.prepareViajeChat(
+    // No bloquear la navegación: [ChatScreen] prepara en paralelo (con atajo por viajeId).
+    if (v.isNotEmpty) {
+      unawaited(
+        ChatRepo.prepareViajeChat(
           viajeId: v,
           uidA: mi,
           uidB: otro,
           participantesExtra: participantesExtra,
-        );
-      } else {
-        await ChatRepo.resolveOrCreateChatId(
-          uidA: mi,
-          uidB: otro,
-        );
-      }
-    } catch (e) {
-      if (!context.mounted) return;
-      _snack(context, 'No se pudo preparar el chat: $e');
-      return;
+        ).timeout(const Duration(seconds: 12)),
+      );
     }
 
     if (!context.mounted) return;

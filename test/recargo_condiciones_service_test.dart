@@ -56,8 +56,8 @@ void main() {
   });
 
   test('tapón progresivo según ratio Google', () {
-    expect(RecargoCondicionesService.pctTaponDesdeRatio(1.05), 0);
-    expect(RecargoCondicionesService.pctTaponDesdeRatio(1.15), 10);
+    expect(RecargoCondicionesService.pctTaponDesdeRatio(1.10), 0);
+    expect(RecargoCondicionesService.pctTaponDesdeRatio(1.21), 10);
     expect(RecargoCondicionesService.pctTaponDesdeRatio(1.30), 16);
     expect(RecargoCondicionesService.pctTaponDesdeRatio(1.50), 22);
     expect(RecargoCondicionesService.pctTaponDesdeRatio(1.65), 28);

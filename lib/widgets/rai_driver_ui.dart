@@ -29,10 +29,14 @@ class RaiDriverTabHeader extends StatelessWidget implements PreferredSizeWidget 
     super.key,
     required this.title,
     this.subtitle,
+    this.trailing,
   });
 
   final String title;
   final String? subtitle;
+
+  /// Acciones en la esquina superior derecha (p. ej. chip de ganancias tarjeta).
+  final List<Widget>? trailing;
 
   /// Altura dinámica: respeta letra grande del sistema (sin overflow).
   static double preferredHeight(BuildContext context, {String? subtitle}) {
@@ -78,7 +82,10 @@ class RaiDriverTabHeader extends StatelessWidget implements PreferredSizeWidget 
           bottom: false,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(20, 6, 20, 12),
-            child: Column(
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
@@ -113,6 +120,17 @@ class RaiDriverTabHeader extends StatelessWidget implements PreferredSizeWidget 
                 ],
               ],
             ),
+                if (trailing != null && trailing!.isNotEmpty)
+                  Positioned(
+                    top: 0,
+                    right: 0,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: trailing!,
+                    ),
+                  ),
+              ],
+            ),
           ),
         ),
       ),
@@ -126,11 +144,13 @@ class RaiDriverTabScaffold extends StatelessWidget {
     required this.title,
     required this.body,
     this.subtitle,
+    this.headerTrailing,
   });
 
   final String title;
   final String? subtitle;
   final Widget body;
+  final List<Widget>? headerTrailing;
 
   @override
   Widget build(BuildContext context) {
@@ -143,7 +163,11 @@ class RaiDriverTabScaffold extends StatelessWidget {
           : RaiDsColors.scaffoldBg(context),
       appBar: PreferredSize(
         preferredSize: Size.fromHeight(headerHeight),
-        child: RaiDriverTabHeader(title: title, subtitle: subtitle),
+        child: RaiDriverTabHeader(
+          title: title,
+          subtitle: subtitle,
+          trailing: headerTrailing,
+        ),
       ),
       body: body,
     );

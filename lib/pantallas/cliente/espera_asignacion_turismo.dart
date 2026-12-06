@@ -24,6 +24,10 @@ import 'package:flygo_nuevo/widgets/turismo_mensaje_operaciones_panel.dart';
 import 'package:flygo_nuevo/widgets/cliente_volver_rai_dialog.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'package:flygo_nuevo/widgets/cliente_viaje_sheet_policy.dart';
+import 'package:flygo_nuevo/widgets/cliente/cliente_sheet_map_pointer_gate.dart';
+import 'package:flygo_nuevo/widgets/cliente/cliente_viaje_sheet_handle.dart';
+
 /// Contacto para asignación turismo (sin chofer disponible / urgencia ADM).
 const String _kTurismoSoporteEmail = kTermsContactEmail;
 const String _kTurismoSoporteTelDigitos = '18094201481';
@@ -47,8 +51,9 @@ class EsperaAsignacionTurismo extends StatefulWidget {
 
 class _EsperaAsignacionTurismoState extends State<EsperaAsignacionTurismo>
     with SingleTickerProviderStateMixin {
-  static const double _kEsperaSheetMin = 0.24;
-  static const double _kEsperaSheetInitial = 0.42;
+  static const double _kEsperaSheetMin = ClienteViajeSheetPolicy.kMinNormal;
+  static const double _kEsperaSheetInitial =
+      ClienteViajeSheetPolicy.kInicialFase;
 
   late AnimationController _controller;
   late Animation<double> _pulseAnimation;
@@ -68,6 +73,8 @@ class _EsperaAsignacionTurismoState extends State<EsperaAsignacionTurismo>
   bool _navegacionViajeActivoProgramada = false;
   bool _postCompletadoEnCurso = false;
   String _ultimoTaxistaAsignadoNotificado = '';
+
+  final ClienteSheetMapPointerGate _sheetMapGate = ClienteSheetMapPointerGate();
 
   List<ChoferTurismo> get _choferesDisponiblesEnMapa => _choferesRed
       .where((ChoferTurismo c) => c.disponible && c.ultimaUbicacion != null)
@@ -95,6 +102,7 @@ class _EsperaAsignacionTurismoState extends State<EsperaAsignacionTurismo>
     _stopChoferesStream(notificarUi: false);
     _controller.dispose();
     _map?.dispose();
+    _sheetMapGate.dispose();
     super.dispose();
   }
 
@@ -1440,21 +1448,23 @@ class _EsperaAsignacionTurismoState extends State<EsperaAsignacionTurismo>
     return Stack(
       children: [
         Positioned.fill(
-          child: GoogleMap(
-            initialCameraPosition: camaraInicial,
-            myLocationEnabled: true,
-            myLocationButtonEnabled: false,
-            zoomControlsEnabled: false,
-            compassEnabled: true,
-            mapToolbarEnabled: false,
-            markers: _markersFor(data),
-            polylines: _polylines,
-            onMapCreated: (GoogleMapController c) {
-              _map = c;
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (mounted) unawaited(_ajustarCamara(data));
-              });
-            },
+          child: _sheetMapGate.wrapMap(
+            GoogleMap(
+              initialCameraPosition: camaraInicial,
+              myLocationEnabled: true,
+              myLocationButtonEnabled: false,
+              zoomControlsEnabled: false,
+              compassEnabled: true,
+              mapToolbarEnabled: false,
+              markers: _markersFor(data),
+              polylines: _polylines,
+              onMapCreated: (GoogleMapController c) {
+                _map = c;
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted) unawaited(_ajustarCamara(data));
+                });
+              },
+            ),
           ),
         ),
         Positioned(
@@ -1507,30 +1517,18 @@ class _EsperaAsignacionTurismoState extends State<EsperaAsignacionTurismo>
                   ),
                 ],
               ),
-              child: ListView(
-                controller: scrollController,
-                padding: EdgeInsets.fromLTRB(20, 8, 20, 16 + bottomInset),
-                children: [
-                  Center(
-                    child: Container(
-                      width: 44,
-                      height: 5,
-                      margin: const EdgeInsets.only(bottom: 6),
-                      decoration: BoxDecoration(
-                        color: Colors.white24,
-                        borderRadius: BorderRadius.circular(3),
-                      ),
+              child: ClienteSheetScrollPointerListener(
+                gate: _sheetMapGate,
+                child: ListView(
+                  controller: scrollController,
+                  physics: ClienteViajeSheetPolicy.scrollPhysics,
+                  padding: EdgeInsets.fromLTRB(20, 8, 20, 16 + bottomInset),
+                  children: [
+                    const ClienteViajeSheetHandle(
+                      dark: true,
+                      hint: 'Deslizá hacia arriba para ver detalles del viaje',
                     ),
-                  ),
-                  Text(
-                    'Desliza hacia arriba para ver detalles',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: Colors.white.withValues(alpha: 0.45),
-                      fontSize: 11,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
+                    const SizedBox(height: 10),
                   SizedBox(
                     height: 72,
                     child: Stack(
@@ -1839,7 +1837,8 @@ class _EsperaAsignacionTurismoState extends State<EsperaAsignacionTurismo>
                       ),
                     ),
                   ),
-                ],
+                  ],
+                ),
               ),
             );
           },

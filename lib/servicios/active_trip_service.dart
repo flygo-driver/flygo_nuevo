@@ -11,7 +11,9 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 
+import 'package:flygo_nuevo/servicios/cliente_shell_nav_bridge.dart';
 import 'package:flygo_nuevo/servicios/corporativo_taxista_service.dart';
+import 'package:flygo_nuevo/servicios/navigation_service.dart';
 import 'package:flygo_nuevo/servicios/rai_local_read_cache.dart';
 import 'package:flygo_nuevo/servicios/viajes_repo.dart';
 import 'package:flygo_nuevo/utils/calculos/estados.dart';
@@ -31,6 +33,8 @@ class ActiveTripService {
   static int _mantenerOverlayViajeHastaMs = 0;
   static int _bloquearShellSinViajeHastaMs = 0;
   static int _forzarInicioClienteHastaMs = 0;
+  static String _taxistaBloqueoCobroEfectivoViajeId = '';
+  static int _taxistaBloqueoCobroEfectivoHastaMs = 0;
 
   /// Fuerza rebuild de [TaxistaShell] / [ClienteShell] tras aceptar viaje u overlay.
   static final ValueNotifier<int> shellRebuildTick = ValueNotifier<int>(0);
@@ -70,23 +74,112 @@ class ActiveTripService {
     _bloquearShellSinViajeHastaMs = 0;
   }
 
+  /// Tras finalizar en efectivo: no pool ni otro viaje hasta «Ya cobré».
+  static void bloquearShellTaxistaHastaCobroEfectivo(String viajeId) {
+    final String id = viajeId.trim();
+    if (id.isEmpty) return;
+    _taxistaBloqueoCobroEfectivoViajeId = id;
+    final int hasta = DateTime.now()
+        .add(const Duration(hours: 8))
+        .millisecondsSinceEpoch;
+    _taxistaBloqueoCobroEfectivoHastaMs = hasta;
+    if (hasta > _bloquearShellSinViajeHastaMs) {
+      _bloquearShellSinViajeHastaMs = hasta;
+    }
+    print(
+      '[VIAJE_ACTIVO] bloqueo cobro efectivo viaje=$id hasta confirmar chofer',
+    );
+    notificarRebuildShell();
+  }
+
+  static void liberarBloqueoCobroEfectivoTaxista() {
+    if (_taxistaBloqueoCobroEfectivoViajeId.isEmpty) return;
+    _taxistaBloqueoCobroEfectivoViajeId = '';
+    _taxistaBloqueoCobroEfectivoHastaMs = 0;
+    cancelarBloqueoShellTaxista();
+    print('[VIAJE_ACTIVO] bloqueo cobro efectivo liberado');
+    notificarRebuildShell();
+  }
+
+  static bool get taxistaBloqueadoPorConfirmarCobroEfectivo =>
+      _taxistaBloqueoCobroEfectivoViajeId.isNotEmpty &&
+      DateTime.now().millisecondsSinceEpoch <
+          _taxistaBloqueoCobroEfectivoHastaMs;
+
   /// Mantiene el overlay de “viaje en curso” en el shell aunque el stream diga
   /// `false` (p. ej. transición a factura).
   static void mantenerOverlayViajeEnShell(Duration duracion) {
     final int hasta =
         DateTime.now().add(duracion).millisecondsSinceEpoch;
+    final bool overlayTtlYaActivo = debeMantenerOverlayViajeEnShell;
     if (hasta > _mantenerOverlayViajeHastaMs) {
       _mantenerOverlayViajeHastaMs = hasta;
       print(
           '[VIAJE_ACTIVO] ActiveTripService.mantenerOverlayViajeEnShell ${duracion.inSeconds}s');
     }
-    notificarRebuildShell();
+    if (!(retomarClienteEnCurso && overlayTtlYaActivo)) {
+      notificarRebuildShell();
+    }
   }
 
   static bool get debeMantenerOverlayViajeEnShell =>
       DateTime.now().millisecondsSinceEpoch < _mantenerOverlayViajeHastaMs;
 
   static int _clienteFlujoSolicitudViajeDepth = 0;
+  static int _clienteCreandoViajeDepth = 0;
+
+  /// Entre «Confirmar viaje» y navegación a [ViajeEnCursoCliente]: el shell no
+  /// debe interpretar stream vacío como «volver al home».
+  static bool get clienteCreandoViaje => _clienteCreandoViajeDepth > 0;
+
+  static void marcarClienteCreandoViaje() {
+    _clienteCreandoViajeDepth++;
+    notificarRebuildShell();
+    print('[VIAJE_ACTIVO] marcarClienteCreandoViaje depth=$_clienteCreandoViajeDepth');
+  }
+
+  static void desmarcarClienteCreandoViaje() {
+    if (_clienteCreandoViajeDepth <= 0) return;
+    _clienteCreandoViajeDepth--;
+    notificarRebuildShell();
+    print('[VIAJE_ACTIVO] desmarcarClienteCreandoViaje depth=$_clienteCreandoViajeDepth');
+  }
+
+  static void restablecerClienteCreandoViaje() {
+    if (_clienteCreandoViajeDepth == 0) return;
+    _clienteCreandoViajeDepth = 0;
+    notificarRebuildShell();
+  }
+
+  /// Regla única para [ClienteShell]: no quitar overlay por stream intermedio.
+  static bool clienteShellMantenerEntradaViajePeseAStreamInactivo() {
+    return clienteCreandoViaje ||
+        clienteBlindajeEntradaViajeEnCurso ||
+        retomarClienteEnCurso ||
+        (debeMantenerOverlayViajeEnShell &&
+            viajeOperativoClienteConocido.isNotEmpty);
+  }
+
+  /// Tras confirmar: evita que stream/bootstrap/`irAlInicio` manden al home ~minutos.
+  static int _clienteBlindajeEntradaCursoHastaMs = 0;
+  static const Duration kClienteBlindajeEntradaCurso = Duration(minutes: 5);
+
+  static bool get clienteBlindajeEntradaViajeEnCurso =>
+      DateTime.now().millisecondsSinceEpoch <
+      _clienteBlindajeEntradaCursoHastaMs;
+
+  static void _armarBlindajeEntradaViajeEnCurso() {
+    _clienteBlindajeEntradaCursoHastaMs = DateTime.now()
+        .add(kClienteBlindajeEntradaCurso)
+        .millisecondsSinceEpoch;
+    print('[VIAJE_ACTIVO] blindaje entrada viaje en curso ON');
+  }
+
+  static void cerrarBlindajeEntradaViajeEnCurso() {
+    if (_clienteBlindajeEntradaCursoHastaMs == 0) return;
+    _clienteBlindajeEntradaCursoHastaMs = 0;
+    print('[VIAJE_ACTIVO] blindaje entrada viaje en curso OFF');
+  }
 
   /// Cliente en [ProgramarViaje] / cotización: no robar pantalla con overlay de viaje activo.
   static bool get clienteSuprimirOverlayViajeActivo =>
@@ -114,9 +207,35 @@ class ActiveTripService {
     );
   }
 
+  /// Justo tras crear el viaje: permite overlay **antes** del primer `await` de
+  /// navegación (mientras [ProgramarViaje] sigue contando como «cotización»).
+  static void clientePrepararEntradaViajeEnCursoTrasConfirmar(String viajeId) {
+    final String id = viajeId.trim();
+    if (id.isEmpty) return;
+    if (flujoPostViajeClienteActivo &&
+        _flujoPostViajeClienteViajeId.isNotEmpty &&
+        _flujoPostViajeClienteViajeId != id) {
+      cerrarFlujoPostViajeCliente();
+    }
+    _retomarClienteEnCurso = true;
+    _armarBlindajeEntradaViajeEnCurso();
+    restablecerClienteFlujoSolicitudViaje();
+    prepararOverlayViajeOperativoCliente(id);
+    ClienteShellNavBridge.mostrarViajeEnCursoEnShell();
+    print(
+      '[VIAJE_ACTIVO] clientePrepararEntradaViajeEnCursoTrasConfirmar id=$id',
+    );
+  }
+
   /// Libera el modo “pantalla completa viaje” (p. ej. al abrir post-viaje o volver al home).
   /// Sin esto, [ClienteShell] puede seguir mostrando [ViajeEnCursoCliente] ~90s aunque el viaje ya cerró.
-  static void cancelarMantenimientoOverlayViaje() {
+  static void cancelarMantenimientoOverlayViaje({bool forzar = false}) {
+    if (!forzar && clienteBlindajeEntradaViajeEnCurso) {
+      print(
+        '[VIAJE_ACTIVO] cancelarMantenimientoOverlay omitido (blindaje entrada)',
+      );
+      return;
+    }
     _mantenerOverlayViajeHastaMs = 0;
     _bloquearShellSinViajeHastaMs = 0;
     notificarRebuildShell();
@@ -144,7 +263,13 @@ class ActiveTripService {
     String? viajeId,
     bool forzarLimpieza = false,
   }) async {
-    cancelarMantenimientoOverlayViaje();
+    if (!forzarLimpieza && clienteBlindajeEntradaViajeEnCurso) {
+      print(
+        '[VIAJE_ACTIVO] prepararSalidaClienteAlInicio omitido (blindaje entrada)',
+      );
+      return;
+    }
+    cancelarMantenimientoOverlayViaje(forzar: forzarLimpieza);
     final String u = uid.trim();
     if (u.isEmpty) {
       notificarRebuildShell();
@@ -409,6 +534,8 @@ class ActiveTripService {
             (userSnap.data()?['viajeActivoId'] ?? '').toString().trim();
 
         return Stream<bool>.multi((MultiStreamController<bool> controller) {
+          Timer? debounceEmit;
+
           Future<void> emit() async {
             if (controller.isClosed) return;
             final bool ok = await _evalTieneViajeActivoStream(u);
@@ -417,21 +544,38 @@ class ActiveTripService {
             }
           }
 
-          void onShellTick() => unawaited(emit());
+          void scheduleEmit({bool immediate = false}) {
+            if (immediate) {
+              debounceEmit?.cancel();
+              unawaited(emit());
+              return;
+            }
+            debounceEmit?.cancel();
+            debounceEmit = Timer(const Duration(milliseconds: 750), () {
+              unawaited(emit());
+            });
+          }
+
+          void onShellTick() => scheduleEmit();
 
           shellRebuildTick.addListener(onShellTick);
           StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? subViaje;
-          if (vid.isNotEmpty) {
+          // Cada snapshot del viaje (p. ej. latTaxista) no debe revalidar pool en bucle
+          // mientras el cliente ya está en [ViajeEnCursoCliente] (atasca el sheet).
+          final bool omitirSnapViaje =
+              retomarClienteEnCurso && !flujoPostViajeClienteActivo;
+          if (vid.isNotEmpty && !omitirSnapViaje) {
             subViaje = _db
                 .collection('viajes')
                 .doc(vid)
                 .snapshots()
-                .listen((_) => unawaited(emit()));
+                .listen((_) => scheduleEmit());
           }
 
-          unawaited(emit());
+          scheduleEmit(immediate: true);
 
           controller.onCancel = () async {
+            debounceEmit?.cancel();
             shellRebuildTick.removeListener(onShellTick);
             await subViaje?.cancel();
           };
@@ -441,12 +585,21 @@ class ActiveTripService {
   }
 
   static Future<bool> _evalTieneViajeActivoStream(String u) async {
+    if (clienteShellMantenerEntradaViajePeseAStreamInactivo() &&
+        viajeOperativoClienteConocido.trim().isNotEmpty) {
+      return true;
+    }
     if (clienteSuprimirOverlayViajeActivo) {
       print(
         '[VIAJE_ACTIVO] ActiveTripService.streamTieneViajeActivo($u) '
         '→ false (flujo solicitud / cotización)',
       );
       return false;
+    }
+    if (retomarClienteEnCurso &&
+        !flujoPostViajeClienteActivo &&
+        _viajeOperativoClienteConocido.trim().isNotEmpty) {
+      return true;
     }
     if (debeForzarInicioClienteShell && flujoPostViajeClienteActivo) {
       print(
@@ -854,6 +1007,11 @@ class ActiveTripService {
     cancelarForzarInicioClienteShell();
     _viajeIdPausaVoluntariaCliente = '';
     mantenerOverlayViajeEnShell(const Duration(minutes: 30));
+    final String uidAuth =
+        (FirebaseAuth.instance.currentUser?.uid ?? '').trim();
+    if (uidAuth.isNotEmpty) {
+      unawaited(RaiLocalReadCache.rememberActiveTripId(uidAuth, id));
+    }
     if (d != null && d.isNotEmpty) {
       sembrarBootstrapViajeCliente(id, d);
     }
@@ -920,6 +1078,7 @@ class ActiveTripService {
   static void markClienteTripScreenMounted() {
     _retomarClienteEnCurso = true;
     _retomarClienteGeneracion++;
+    cerrarBlindajeEntradaViajeEnCurso();
     unawaited(limpiarPausaVoluntariaClientePersistida());
     if (!flujoPostViajeClienteActivo) {
       cancelarForzarInicioClienteShell();
@@ -929,6 +1088,12 @@ class ActiveTripService {
   }
 
   static void markClienteTripScreenUnmounted() {
+    if (clienteBlindajeEntradaViajeEnCurso) {
+      print(
+        '[VIAJE_ACTIVO] markClienteTripScreenUnmounted ignorado (blindaje entrada)',
+      );
+      return;
+    }
     _retomarClienteEnCurso = false;
   }
 
@@ -1113,49 +1278,123 @@ class ActiveTripService {
     }
   }
 
+  /// No mostrar «Ya tienes un viaje activo» si el overlay del viaje recién
+  /// confirmado ya está armado (doble tap / carrera create+retomar).
+  static bool clienteDebeOmitirSnackViajeActivoDuplicado() {
+    return clienteCreandoViaje ||
+        clienteBlindajeEntradaViajeEnCurso ||
+        retomarClienteEnCurso ||
+        debeMantenerOverlayViajeEnShell ||
+        viajeOperativoClienteConocido.isNotEmpty;
+  }
+
+  static DateTime? _clienteChequeoDuplicadoPedidoOkAt;
+
+  /// Tras [clienteViajeActivoImpideNuevoPedido] OK: evita re-query masiva al persistir.
+  static void registrarChequeoDuplicadoPedidoReciente() {
+    _clienteChequeoDuplicadoPedidoOkAt = DateTime.now();
+  }
+
+  static bool get puedeOmitirQueryDuplicadoAlCrearViaje {
+    final DateTime? t = _clienteChequeoDuplicadoPedidoOkAt;
+    if (t == null) return false;
+    return DateTime.now().difference(t) < const Duration(minutes: 3);
+  }
+
   static Future<bool> clienteViajeActivoImpideNuevoPedido(
+    String uid, {
+    bool nuevoEsAhora = true,
+    /// En confirmar: enlace `viajeActivoId` + sesión; la transacción de crear
+    /// ya hace query completa si hace falta (evita 1–3s antes del spinner).
+    bool soloEnlaceRapido = false,
+  }) async {
+    final String u = uid.trim();
+    if (u.isEmpty) return false;
+
+    final String conocido = viajeOperativoClienteConocido.trim();
+    if (conocido.isNotEmpty &&
+        !viajeClienteDescartadoEnSesion(conocido) &&
+        !flujoPostViajeClienteBloquea(conocido)) {
+      final Map<String, dynamic>? peek = peekResumenViajeCliente(conocido);
+      if (peek == null) {
+        return true;
+      }
+      if (ViajePoolTaxistaGate.clienteViajeExistenteBloqueaNuevoPedido(
+        peek,
+        u,
+        nuevoEsAhora: nuevoEsAhora,
+      )) {
+        return true;
+      }
+    }
+
+    try {
+      final DocumentSnapshot<Map<String, dynamic>>? doc =
+          await ViajesRepo.viajeOperativoClienteBloqueoRapidoPorEnlace(
+        uidCliente: u,
+        nuevoEsAhora: nuevoEsAhora,
+      );
+      if (doc != null) return true;
+      if (soloEnlaceRapido) {
+        registrarChequeoDuplicadoPedidoReciente();
+        return false;
+      }
+
+      final DocumentSnapshot<Map<String, dynamic>>? porQuery =
+          await ViajesRepo.viajeOperativoClienteQueBloqueaNuevoPedido(
+        uidCliente: u,
+        nuevoEsAhora: nuevoEsAhora,
+      );
+      if (porQuery == null) {
+        registrarChequeoDuplicadoPedidoReciente();
+        return false;
+      }
+      return true;
+    } catch (e) {
+      print('[VIAJE_ACTIVO] clienteViajeActivoImpideNuevoPedido error: $e');
+      return false;
+    }
+  }
+
+  /// Tras cambiar de cuenta / cold start: muestra viaje en curso con caché local
+  /// mientras Firestore termina de cargar (un solo teléfono cliente ↔ taxista).
+  static Future<bool> intentarOverlayClienteDesdeCacheLocal(String uid) async {
+    final String u = uid.trim();
+    if (u.isEmpty) return false;
+    if (flujoPostViajeClienteActivo) return false;
+    if (debeMantenerOverlayViajeEnShell &&
+        viajeOperativoClienteConocido.isNotEmpty) {
+      return true;
+    }
+    final String cached =
+        (await RaiLocalReadCache.lastKnownActiveTripId(u) ?? '').trim();
+    if (cached.isEmpty || viajeClienteDescartadoEnSesion(cached)) return false;
+    if (flujoPostViajeClienteBloquea(cached)) return false;
+    registrarViajeOperativoCliente(cached);
+    mantenerOverlayViajeEnShell(const Duration(minutes: 5));
+    notificarRebuildShell();
+    print('[VIAJE_ACTIVO] overlay optimista desde caché local id=$cached');
+    return true;
+  }
+
+  /// Si ya hay viaje operativo: repara `viajeActivoId` y abre viaje en curso (Uber-style).
+  static Future<void> retomarViajeOperativoClienteTrasBloqueoCreacion(
     String uid, {
     bool nuevoEsAhora = true,
   }) async {
     final String u = uid.trim();
-    if (u.isEmpty) return false;
+    if (u.isEmpty) return;
     try {
-      final DocumentSnapshot<Map<String, dynamic>> userSnap =
-          await _db.collection('usuarios').doc(u).get();
-      final String vid =
-          (userSnap.data()?['viajeActivoId'] ?? '').toString().trim();
-      if (vid.isEmpty) return false;
-
-      final DocumentSnapshot<Map<String, dynamic>> vSnap =
-          await _db.collection('viajes').doc(vid).get();
-      if (!vSnap.exists) {
-        if (await ViajesRepo.viajeDocAusenteOInaccesibleParaCliente(vid)) {
-          unawaited(liberarClienteTrasViajeEliminado(vid, uid: u));
-        }
-        return false;
-      }
-
-      final Map<String, dynamic> d = vSnap.data() ?? <String, dynamic>{};
-      return ViajePoolTaxistaGate.clienteViajeExistenteBloqueaNuevoPedido(
-        d,
-        u,
+      final DocumentSnapshot<Map<String, dynamic>>? doc =
+          await ViajesRepo.viajeOperativoClienteQueBloqueaNuevoPedido(
+        uidCliente: u,
         nuevoEsAhora: nuevoEsAhora,
       );
+      if (doc == null || !doc.exists) return;
+      await repararViajeActivoClienteSiHuerfano(u, viajeIdHint: doc.id);
+      NavigationService.retomarViajeActivoCliente();
     } catch (e) {
-      print('[VIAJE_ACTIVO] clienteViajeActivoImpideNuevoPedido error: $e');
-      if (_esFirestorePermisoDenegado(e)) {
-        try {
-          final DocumentSnapshot<Map<String, dynamic>> userSnap =
-              await _db.collection('usuarios').doc(u).get();
-          final String vid =
-              (userSnap.data()?['viajeActivoId'] ?? '').toString().trim();
-          if (vid.isNotEmpty &&
-              await ViajesRepo.viajeDocAusenteOInaccesibleParaCliente(vid)) {
-            unawaited(liberarClienteTrasViajeEliminado(vid, uid: u));
-          }
-        } catch (_) {}
-      }
-      return false;
+      print('[VIAJE_ACTIVO] retomarViajeOperativoClienteTrasBloqueoCreacion: $e');
     }
   }
 
@@ -1340,6 +1579,30 @@ class ActiveTripService {
     final String id = viajeId.trim();
     if (id.isEmpty) return null;
     return _bootstrapViajeCliente.remove(id);
+  }
+
+  /// Solo pruebas: reinicia banderas de creación / entrada a viaje en curso.
+  @visibleForTesting
+  static void reiniciarEstadoCreacionViajePruebas() {
+    _clienteChequeoDuplicadoPedidoOkAt = null;
+    _clienteCreandoViajeDepth = 0;
+    _clienteFlujoSolicitudViajeDepth = 0;
+    _clienteBlindajeEntradaCursoHastaMs = 0;
+    _mantenerOverlayViajeHastaMs = 0;
+    _viajeOperativoClienteConocido = '';
+    _retomarClienteEnCurso = false;
+  }
+
+  /// Simula `crearViajePendiente` + sembrado sin Firebase (solo unit tests).
+  @visibleForTesting
+  static void sembrarEntradaViajeCursoTrasConfirmarPruebas(String viajeId) {
+    final String id = viajeId.trim();
+    if (id.isEmpty) return;
+    _viajeOperativoClienteConocido = id;
+    _retomarClienteEnCurso = true;
+    _armarBlindajeEntradaViajeEnCurso();
+    restablecerClienteFlujoSolicitudViaje();
+    mantenerOverlayViajeEnShell(const Duration(minutes: 30));
   }
 
   static Map<String, dynamic>? peekResumenViajeCliente(String viajeId) {

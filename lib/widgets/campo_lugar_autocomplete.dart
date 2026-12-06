@@ -413,7 +413,7 @@ class CampoLugarAutocompleteState extends State<CampoLugarAutocomplete>
     widget.onTextChanged?.call(text);
 
     _debounce?.cancel();
-    _debounce = Timer(const Duration(milliseconds: 120), () async {
+    _debounce = Timer(const Duration(milliseconds: 300), () async {
       final q = text.trim();
       if (!_focus.hasFocus && _sugs.isEmpty) return;
 

@@ -1,0 +1,59 @@
+---
+description: CANDADO producción — cámara, AZUL/tarjeta, sheet cliente, hero taxista (PIN/navegar/finalizar). No tocar sin desbloqueo explícito del usuario.
+alwaysApply: true
+---
+
+# Viaje en curso — zonas congeladas para producción
+
+**Estado:** Aprobado por el usuario (diseño y flujo “perfecto”). Tratar como **read-only** en refactors, features ajenas y “mejoras” oportunistas.
+
+## Desbloqueo
+
+Solo modificar estos archivos o comportamientos si el usuario escribe explícitamente algo como:
+- **`Desbloqueo autorizado`**
+- `desbloquea viaje en curso producción`, o
+- `puedes tocar cámara / AZUL / hero taxista`, o
+- pide un cambio **concreto** en una de las zonas listadas (no arrastres refactors colaterales).
+
+Navegación cliente (mapa+sheet+evidencia modal): ver también `navegacion-diseno-cliente-congelado.mdc` — **mismas frases de desbloqueo**, sin contradicción.
+
+Si la tarea no menciona estas zonas, **no las edites**.
+
+---
+
+## Cliente (pásajero) — intocable
+
+| Área | Archivos principales |
+|------|-------------------|
+| Cámara evidencia de seguridad | `lib/pantallas/cliente/evidencia_seguridad_grabar_screen.dart`, `lib/widgets/cliente/evidencia_seguridad_pin_button.dart`, `lib/servicios/cliente_evidencia_seguridad_host.dart` |
+| Sheet / scroll a bordo + mapa | `lib/pantallas/cliente/viaje_en_curso_cliente.dart`, `lib/widgets/cliente_viaje_sheet_policy.dart`, `lib/widgets/cliente_viaje_sheet_scroll_host.dart`, `lib/pantallas/cliente/viaje_en_curso_cliente_pin_sync.dart` |
+| Pago tarjeta AZUL en viaje | `lib/widgets/tarjeta_pago_estado_viaje.dart`, selectores/pago en sheet cliente (no simplificar ni mover sin pedido) |
+
+**No romper:** lifecycle cámara (`inactive` vs `paused`), modal evidencia + pausa sync, pulso abordo sin `setState` redundante, handle del sheet, hero PIN arriba del mapa en cliente.
+
+---
+
+## Taxista (conductor) — intocable
+
+| Área | Archivos principales |
+|------|-------------------|
+| Hero operativo (PIN → ruta → navegar → finalizar) | `lib/widgets/taxista_viaje_hero_operativo.dart`, helpers en `lib/pantallas/taxista/viaje_en_curso_taxista.dart` (`_faseHeroOperativoTaxista`, `_taxistaHeroSoloPinONavegar`, `_buildTaxistaViajeHeroOperativo`, sheet mínimo en fases PIN/ruta) |
+| Sheet compacto / pago | `lib/widgets/taxista_viaje_flujo_compact_panel.dart`, `lib/widgets/viaje_flujo_profesional_taxista_header.dart` (`modoOperativoCompacto`), pickup `lib/widgets/taxista_pickup_cliente_panel.dart` |
+
+**Flujo fijo (tipo Uber):**
+1. PIN centrado — sin chip premium completo en el hero (evitar overflow).
+2. Un CTA principal: primero **Navegar al destino**, después **Finalizar** (no dos botones grandes juntos).
+3. Cobro AZUL/efectivo en sheet al **subir** la tarjeta, no duplicar en el centro.
+4. **Corporativo** no usa este hero; no mezclar flujos corp en estos widgets.
+
+---
+
+## Qué sí está permitido sin desbloqueo
+
+- Leer estos archivos para contexto.
+- Cambios en **otros** módulos que no importen ni renombren símbolos de esta lista.
+- Fixes de **build roto** causados por otro archivo **fuera** de la zona, tocando solo el mínimo en el archivo externo.
+
+## Si dudás
+
+Asumir **no tocar**. Preguntar al usuario antes de editar cualquier archivo de la tabla.

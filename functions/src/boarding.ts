@@ -10,6 +10,7 @@ import {
   notificarEncargadosEmpresaPinBloqueado,
 } from "./corporativo_codigo_viaje.js";
 import { CANAL_CORPORATIVO_FIJO } from "./corporativo_assign.js";
+import { ensurePinAbordajeClienteEnUsuario } from "./cliente_pin_seguridad.js";
 
 const db = () => getFirestore();
 
@@ -151,7 +152,16 @@ export const ensureViajeCodigoVerificacion = onCall(async (request) => {
     return respuestaEnsurePinViaje(data, pin, true);
   }
 
-  pin = generarPinVerificacionSeisDigitos();
+  const uidCliente = String(data.uidCliente ?? data.clienteId ?? "").trim();
+  if (uidCliente) {
+    const uSnap = await db().collection("usuarios").doc(uidCliente).get();
+    pin = await ensurePinAbordajeClienteEnUsuario(
+      uidCliente,
+      (uSnap.data() ?? {}) as AnyMap,
+    );
+  } else {
+    pin = generarPinVerificacionSeisDigitos();
+  }
   await viajeRef.update({
     codigoVerificacion: pin,
     codigoVerificado: false,

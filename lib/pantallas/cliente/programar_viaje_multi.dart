@@ -12,9 +12,9 @@ import 'package:geolocator/geolocator.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:flygo_nuevo/servicios/cliente_verificacion_identidad_service.dart';
 import 'package:flygo_nuevo/servicios/active_trip_service.dart';
+import 'package:flygo_nuevo/servicios/cliente_entrada_viaje_curso_coordinator.dart';
 import 'package:flygo_nuevo/utils/crear_viaje_errores.dart';
-import 'package:flygo_nuevo/servicios/cliente_cobro_tarjeta_pendiente_service.dart';
-import 'package:flygo_nuevo/widgets/cliente_tarjeta_pendiente_sheet.dart';
+import 'package:flygo_nuevo/servicios/cliente_bloqueo_tarjeta_antes_crear.dart';
 import 'package:flygo_nuevo/servicios/viajes_repo.dart';
 import 'package:flygo_nuevo/servicios/directions_service.dart';
 import 'package:flygo_nuevo/servicios/tarifa_service_unificado.dart';
@@ -34,6 +34,11 @@ import 'package:flygo_nuevo/widgets/rai_ubicacion_cliente_banner.dart';
 import 'package:flygo_nuevo/widgets/rai_ubicacion_cliente_map_alert.dart';
 import 'package:flygo_nuevo/widgets/boton_volver_inicio_sin_confirmar.dart';
 import 'package:flygo_nuevo/widgets/cliente_viaje_orientacion_banner.dart';
+import 'package:flygo_nuevo/widgets/cliente/cliente_sheet_map_pointer_gate.dart';
+import 'package:flygo_nuevo/widgets/cliente/cliente_viaje_cta_primary.dart';
+import 'package:flygo_nuevo/widgets/cliente/cliente_viaje_sheet_handle.dart';
+import 'package:flygo_nuevo/widgets/cliente/cliente_rnc_credito_fiscal_field.dart';
+import 'package:flygo_nuevo/widgets/cliente_viaje_sheet_policy.dart';
 import 'package:flygo_nuevo/widgets/cotizacion_precio_loading.dart';
 import 'package:flygo_nuevo/widgets/promo_mxk_cliente_panel.dart';
 import 'package:flygo_nuevo/widgets/overflow_safe_labeled_dropdown.dart';
@@ -42,6 +47,7 @@ import 'package:flygo_nuevo/servicios/cliente_metodo_pago_preferido_service.dart
 import 'package:flygo_nuevo/widgets/cliente_metodo_pago_solicitud_tiles.dart';
 import 'package:flygo_nuevo/widgets/campo_lugar_autocomplete.dart';
 import 'package:flygo_nuevo/widgets/programar_viaje_hoja_moderna.dart';
+import 'package:flygo_nuevo/widgets/programar_viaje_resumen_ruta_compacto.dart';
 import 'package:flygo_nuevo/servicios/lugares_service.dart';
 import 'package:flygo_nuevo/servicios/negocio_aliado_promo_service.dart';
 import 'package:flygo_nuevo/widgets/cliente_negocio_aliado_cotizacion_banner.dart';
@@ -88,7 +94,8 @@ class ProgramarViajeMulti extends StatefulWidget {
 }
 
 class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
-  static const int _kMaxParadasIntermedias = 5;
+  static const int _kMaxParadasIntermedias =
+      MultiparadaRutaHelper.maxParadasIntermediasPool;
   /// Etiqueta interna del origen GPS; no se muestra en el campo de texto (evita confusión al escribir).
   static const String _kLabelOrigenGpsActual = 'Mi ubicación actual';
 
@@ -127,6 +134,8 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
   final DraggableScrollableController _sheetCtrl =
       DraggableScrollableController();
 
+  final ClienteSheetMapPointerGate _sheetMapGate = ClienteSheetMapPointerGate();
+
   static const double _sheetMinFracMulti = 0.28;
 
   int _mapProgrammaticCameraDepth = 0;
@@ -143,6 +152,7 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
   bool _vistaResumenCotizada = false;
   String _metodoPagoCategoria = 'efectivo';
   bool _metodoPagoElegidoPorCliente = false;
+  final TextEditingController _rncCreditoFiscalCtrl = TextEditingController();
 
   Color get _colorServicio => Colors.greenAccent;
 
@@ -160,6 +170,26 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
         .addListener(_onModoUbicacionCliente);
     unawaited(_precargarOrigenGpsSiListo());
     unawaited(_cargarMetodoPagoPreferido());
+    unawaited(_precargarRncCreditoFiscalPerfil());
+  }
+
+  Future<void> _precargarRncCreditoFiscalPerfil() async {
+    final String? uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null || uid.isEmpty) return;
+    try {
+      final fs.DocumentSnapshot<Map<String, dynamic>> snap = await fs
+          .FirebaseFirestore.instance
+          .collection('usuarios')
+          .doc(uid)
+          .get();
+      final String? rnc = ClienteRncCreditoFiscalField.paraCrearViajeSinBloquear(
+        (snap.data()?['rnc'] ?? '').toString(),
+      );
+      if (rnc == null || !mounted) return;
+      if (_rncCreditoFiscalCtrl.text.trim().isEmpty) {
+        _rncCreditoFiscalCtrl.text = rnc;
+      }
+    } catch (_) {}
   }
 
   EdgeInsets _multiMapPadding(BuildContext context) {
@@ -599,10 +629,12 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
   @override
   void dispose() {
     _sheetCtrl.dispose();
+    _sheetMapGate.dispose();
     RaiUbicacionClienteService.instance.modo
         .removeListener(_onModoUbicacionCliente);
     _calculoDebounce?.cancel();
     _multiMapGestureEndDebounce?.cancel();
+    _rncCreditoFiscalCtrl.dispose();
     super.dispose();
   }
 
@@ -1605,7 +1637,7 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
       }
 
       final TarifaServiceUnificado servicio = TarifaServiceUnificado();
-      await servicio.recargar();
+      await servicio.recargarConfiguracionTarifas();
 
       final double maxKm = servicio.distanciaMaximaCotizableKm;
       if (totalKm <= 0 || DistanciaService.tramoEsImposible(totalKm, maxKm: maxKm)) {
@@ -1678,7 +1710,7 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
                 true;
         _cargando = false;
         _mensajeCarga = '';
-        _vistaResumenCotizada = true;
+        _vistaResumenCotizada = _esAhora;
         _actualizarMapaMultiparada();
       });
       _scrollAlResumenCotizado();
@@ -1723,23 +1755,6 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
       return;
     }
 
-    if (await ActiveTripService.clienteViajeActivoImpideNuevoPedido(
-      u.uid,
-      nuevoEsAhora: _esAhora,
-    )) {
-      _snack(kMsgClienteYaTieneViajeActivo);
-      return;
-    }
-
-    if (await ClienteCobroTarjetaPendienteService.usuarioTieneBloqueoTarjeta(
-      uid: u.uid,
-    )) {
-      if (mounted) {
-        await ClienteTarjetaPendienteSheet.mostrar(context);
-      }
-      return;
-    }
-
     if (_origen == null || _destino == null) {
       if (_origen == null &&
           RaiUbicacionClienteService.instance.bannerActivo) {
@@ -1762,7 +1777,50 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
       }
     }
 
-    setState(() => _cargando = true);
+    setState(() {
+      _cargando = true;
+      _mensajeCarga = 'Verificando…';
+    });
+
+    if (await ActiveTripService.clienteViajeActivoImpideNuevoPedido(
+      u.uid,
+      nuevoEsAhora: _esAhora,
+      soloEnlaceRapido: true,
+    )) {
+      if (mounted) {
+        setState(() {
+          _cargando = false;
+          _mensajeCarga = '';
+        });
+      }
+      if (!ActiveTripService.clienteDebeOmitirSnackViajeActivoDuplicado()) {
+        _snack(kMsgClienteYaTieneViajeActivo);
+      }
+      await ActiveTripService.retomarViajeOperativoClienteTrasBloqueoCreacion(
+        u.uid,
+        nuevoEsAhora: _esAhora,
+      );
+      return;
+    }
+
+    if (!await ClienteBloqueoTarjetaAntesCrear.puedeContinuarCreandoViaje(
+      context: context,
+      uid: u.uid,
+      metodoPagoCategoria: _metodoPagoCategoria,
+    )) {
+      if (mounted) {
+        setState(() {
+          _cargando = false;
+          _mensajeCarga = '';
+        });
+      }
+      return;
+    }
+
+    ActiveTripService.marcarClienteCreandoViaje();
+    if (mounted) {
+      setState(() => _mensajeCarga = 'Preparando tu viaje…');
+    }
 
     bool navegoFuera = false;
     final ({NavigatorState? tab, NavigatorState? raiz}) nav =
@@ -1770,11 +1828,16 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
 
     try {
       if (_esAhora && _origenEsGpsActual) {
-        final LocationReadiness ready =
-            await LocationPermissionService.ensureLocationReady(
-          context: context,
-          requestIfDenied: false,
-        );
+        LocationReadiness ready;
+        final Position? lastKnown = await Geolocator.getLastKnownPosition();
+        if (lastKnown != null) {
+          ready = LocationReadiness(ok: true, position: lastKnown);
+        } else {
+          ready = await LocationPermissionService.ensureLocationReady(
+            context: context,
+            requestIfDenied: false,
+          );
+        }
         if (!ready.isUsable || ready.position == null) {
           if (!RaiUbicacionClienteService.instance.bannerActivo) {
             _snack(LocationReadiness.kMsgEsperandoUbicacion);
@@ -1875,7 +1938,13 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
       final bool viajeInmediato =
           TripPublishWindows.esProgramadoRecogidaCasiInmediata(
               fechaHoraViaje, nowUtc);
-      // `_esAhora` refuerza navegación inmediata vía [forzarViajeInmediato] en el helper.
+      final bool viajeOverlayInmediato =
+          TripPublishWindows.clienteDebeAbrirOverlayTrasConfirmar(
+        pickupUtc: fechaHoraViaje,
+        nowUtc: nowUtc,
+        tabAhora: _esAhora,
+        tipoServicio: tipoSrv,
+      );
 
       DateTime? publishAtArg;
       DateTime? acceptAfterArg;
@@ -1887,6 +1956,11 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
             ViajesRepo.poolOpensAtForScheduledPickup(fechaHoraViaje, nowUtc);
         acceptAfterArg = publishAtArg;
       }
+
+      final String? rncFiscalParaViaje =
+          ClienteRncCreditoFiscalField.paraCrearViajeSinBloquear(
+        _rncCreditoFiscalCtrl.text,
+      );
 
       final String id = await ViajesRepo.crearViajePendiente(
         uidCliente: u.uid,
@@ -1927,7 +2001,8 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
         canalAsignacion: canal,
         publishAt: publishAtArg,
         acceptAfter: acceptAfterArg,
-        forzarEsAhora: (viajeInmediato || _esAhora) ? true : null,
+        forzarEsAhora: viajeOverlayInmediato ? true : null,
+        rncFiscal: rncFiscalParaViaje,
       );
 
       if (context.mounted) {
@@ -1935,24 +2010,15 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
       }
 
       navegoFuera = true;
-      final bool viajeOverlayInmediato = _esAhora || viajeInmediato;
-      if (viajeOverlayInmediato) {
-        await NavigationService.navegarTrasConfirmarViajeInmediatoCliente(
-          viajeId: id,
-          fechaHoraPickup: fechaHoraViaje,
-          preNav: nav.tab,
-          preNavRaiz: nav.raiz,
-        );
-      } else {
-        await NavigationService.navegarTrasCrearViajeCliente(
-          viajeId: id,
-          fechaHoraPickup: fechaHoraViaje,
-          tipoServicio: tipoSrv,
-          preNav: nav.tab,
-          preNavRaiz: nav.raiz,
-          abrirEnCursoAlConfirmar: true,
-        );
-      }
+      await ClienteEntradaViajeCursoCoordinator.completarTrasCrearViaje(
+        viajeId: id,
+        fechaHoraPickup: fechaHoraViaje,
+        viajeOverlayInmediato: viajeOverlayInmediato,
+        viajeInmediato: viajeInmediato,
+        tipoServicio: tipoSrv,
+        preNav: nav.tab,
+        preNavRaiz: nav.raiz,
+      );
     } on ClienteVerificacionIdentidadRequeridaException catch (e) {
       if (mounted) _snack(e.message);
     } on FirebaseFunctionsException catch (e) {
@@ -1961,11 +2027,22 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
       if (mounted) await CrearViajeErrores.manejarEnUi(context, e);
     } on StateError catch (e) {
       if (mounted) {
-        _snack(e.message);
+        if (e.message == kMsgClienteYaTieneViajeActivo) {
+          await ActiveTripService.retomarViajeOperativoClienteTrasBloqueoCreacion(
+            u.uid,
+            nuevoEsAhora: _esAhora,
+          );
+          if (!ActiveTripService.clienteDebeOmitirSnackViajeActivoDuplicado()) {
+            _snack(kMsgClienteYaTieneViajeActivo);
+          }
+        } else {
+          _snack(e.message);
+        }
       }
     } catch (e) {
       if (mounted) await CrearViajeErrores.manejarEnUi(context, e);
     } finally {
+      ActiveTripService.desmarcarClienteCreandoViaje();
       if (mounted && !navegoFuera) {
         setState(() => _cargando = false);
       }
@@ -2038,22 +2115,47 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
     final Color c = _colorServicio;
     final String tipoLabel = 'Normal · $_tipoVehiculo';
 
+    final int nParadas = _paradas.whereType<_LugarSel>().length;
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
+        ProgramarViajeResumenRutaCompacto(
+          origen: _etiquetaOrigenResumen(),
+          destino: _destino?.label ?? '',
+          distanciaKm: _distKm,
+          textPrimary: textPrimary,
+          textMuted: textMuted,
+          accent: c,
+          dividerSoft: dividerSoft,
+          origenAccent:
+              isDark ? const Color(0xFFFFE082) : const Color(0xFFD97706),
+          destinoAccent:
+              isDark ? const Color(0xFFE9D5FF) : const Color(0xFF7C3AED),
+          origenFill:
+              isDark ? const Color(0xFF1A1208) : const Color(0xFFFFFBEB),
+          destinoFill:
+              isDark ? const Color(0xFF1E0B36) : const Color(0xFFFAF5FF),
+          origenBorde:
+              isDark ? const Color(0xFFFF9800) : const Color(0xFFF59E0B),
+          destinoBorde:
+              isDark ? const Color(0xFFD8B4FE) : const Color(0xFFA855F7),
+          isDark: isDark,
+          servicioColor: c,
+          peaje: _peaje,
+          paradasResumen:
+              nParadas > 0 ? '$nParadas parada${nParadas == 1 ? '' : 's'}' : null,
+          titulo: _esAhora ? 'Listo para confirmar' : 'Viaje programado',
+        ),
+        const SizedBox(height: 10),
         Container(
           padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
           decoration: BoxDecoration(
             gradient: LinearGradient(
               colors: [
-                c.withValues(
-                    alpha: Theme.of(context).brightness == Brightness.dark
-                        ? 0.22
-                        : 0.12),
-                c.withValues(
-                    alpha: Theme.of(context).brightness == Brightness.dark
-                        ? 0.08
-                        : 0.04),
+                c.withValues(alpha: isDark ? 0.22 : 0.12),
+                c.withValues(alpha: isDark ? 0.08 : 0.04),
               ],
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
@@ -2064,97 +2166,23 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              Row(
-                children: <Widget>[
-                  Icon(Icons.check_circle_rounded, color: c, size: 26),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      'Listo para confirmar',
-                      style: TextStyle(
-                        color: textPrimary,
-                        fontWeight: FontWeight.w800,
-                        fontSize: 17,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
               Text(
-                'Ruta',
-                style: TextStyle(
-                  color: textMuted,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.4,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                _etiquetaOrigenResumen(),
-                style:
-                    TextStyle(color: textPrimary, fontWeight: FontWeight.w600),
-              ),
-              ..._paradas.whereType<_LugarSel>().map(
-                    (p) => Padding(
-                      padding: const EdgeInsets.only(top: 4),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Icon(Icons.arrow_downward, size: 16, color: c),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              p.label,
-                              style: TextStyle(
-                                  color: textPrimary,
-                                  fontWeight: FontWeight.w500),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-              Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Icon(Icons.flag_rounded, size: 18, color: c),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        _destino?.label ?? '',
-                        style: TextStyle(
-                            color: textPrimary, fontWeight: FontWeight.w700),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(tipoLabel, style: TextStyle(color: textMuted, fontSize: 12)),
-              const SizedBox(height: 12),
-              SizedBox(
-                width: double.infinity,
-                child: Divider(color: dividerSoft, height: 1),
-              ),
-              const SizedBox(height: 12),
-              Text(
-                FormatosMoneda.km(_distKm),
+                tipoLabel,
                 textAlign: TextAlign.center,
-                style: TextStyle(
-                    color: textSecondary, fontWeight: FontWeight.w600),
+                style: TextStyle(color: textMuted, fontSize: 12),
               ),
-              if (_peaje > 0) ...<Widget>[
-                const SizedBox(height: 6),
-                Text(
-                  'Peaje incluido: ${FormatosMoneda.rd(_peaje)}',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: textMuted, fontSize: 12),
-                ),
-              ],
+              const SizedBox(height: 12),
+              ClienteMetodoPagoSolicitudTiles(
+                categoriaSeleccionada: _metodoPagoCategoria,
+                onCategoriaChanged: _onMetodoPagoCategoriaChanged,
+                fondoOscuro: isDark,
+              ),
+              const SizedBox(height: 10),
+              ClienteRncCreditoFiscalField(
+                controller: _rncCreditoFiscalCtrl,
+                fondoOscuro: isDark,
+              ),
+              const SizedBox(height: 12),
               PromoMxKClientePanel(
                 promoSnapshot: _promoSnapshotCotizacion,
                 promoOmitidaPorLargaDistancia: _promoOmitidaPorLargaDistancia,
@@ -2192,23 +2220,9 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
                 ),
               ),
               const SizedBox(height: 18),
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton(
-                  onPressed: _onConfirmarViajeMulti,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: c,
-                    foregroundColor: Colors.black,
-                    padding: const EdgeInsets.symmetric(vertical: 16),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                  ),
-                  child: const Text(
-                    'Confirmar viaje',
-                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
-                  ),
-                ),
+              ClienteViajeCtaPrimary(
+                label: 'Confirmar viaje',
+                onPressed: _onConfirmarViajeMulti,
               ),
               _botonVolverSinConfirmar(),
             ],
@@ -2479,7 +2493,8 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
               child: Stack(
                 children: <Widget>[
                   Positioned.fill(
-                    child: GoogleMap(
+                    child: _sheetMapGate.wrapMap(
+                      GoogleMap(
                       padding: _multiMapPadding(context),
                       initialCameraPosition: CameraPosition(
                         target: _mapCentro ??
@@ -2522,6 +2537,7 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
                       },
                       onCameraMoveStarted: _onMultiMapUserGesture,
                       onCameraIdle: _onMultiMapCameraIdle,
+                    ),
                     ),
                   ),
                   if (_necesitaAlertaUbicacionMulti)
@@ -2703,23 +2719,16 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: <Widget>[
-                            const SizedBox(height: 10),
-                            Center(
-                              child: Container(
-                                width: 44,
-                                height: 5,
-                                decoration: BoxDecoration(
-                                  color: isDark
-                                      ? Colors.white30
-                                      : const Color(0xFFD0D5DD),
-                                  borderRadius: BorderRadius.circular(3),
-                                ),
-                              ),
+                            ClienteViajeSheetHandle(
+                              dark: isDark,
                             ),
-                            const SizedBox(height: 8),
+                            const SizedBox(height: 4),
                             Expanded(
-                              child: ListView(
+                              child: ClienteSheetScrollPointerListener(
+                                gate: _sheetMapGate,
+                                child: ListView(
                                 controller: scrollController,
+                                physics: ClienteViajeSheetPolicy.scrollPhysics,
                                 padding: EdgeInsets.fromLTRB(
                                   16,
                                   4,
@@ -2907,6 +2916,41 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
                 ),
                 if (_precio > 0 && !_cargando && !_mostrarResumenMulti) ...<Widget>[
                   const SizedBox(height: 16),
+                  ProgramarViajeResumenRutaCompacto(
+                    origen: _etiquetaOrigenResumen(),
+                    destino: _destino?.label ?? '',
+                    distanciaKm: _distKm,
+                    textPrimary: textPrimary,
+                    textMuted: textMuted,
+                    accent: _colorServicio,
+                    dividerSoft: dividerSoft,
+                    origenAccent: isDark
+                        ? const Color(0xFFFFE082)
+                        : const Color(0xFFD97706),
+                    destinoAccent: isDark
+                        ? const Color(0xFFE9D5FF)
+                        : const Color(0xFF7C3AED),
+                    origenFill: isDark
+                        ? const Color(0xFF1A1208)
+                        : const Color(0xFFFFFBEB),
+                    destinoFill: isDark
+                        ? const Color(0xFF1E0B36)
+                        : const Color(0xFFFAF5FF),
+                    origenBorde: isDark
+                        ? const Color(0xFFFF9800)
+                        : const Color(0xFFF59E0B),
+                    destinoBorde: isDark
+                        ? const Color(0xFFD8B4FE)
+                        : const Color(0xFFA855F7),
+                    isDark: isDark,
+                    servicioColor: _colorServicio,
+                    peaje: _peaje,
+                    paradasResumen: _paradas.whereType<_LugarSel>().isNotEmpty
+                        ? '${_paradas.whereType<_LugarSel>().length} parada(s)'
+                        : null,
+                    titulo: _esAhora ? 'Listo para confirmar' : 'Viaje programado',
+                  ),
+                  const SizedBox(height: 10),
                   Container(
                     margin: const EdgeInsets.symmetric(vertical: 8),
                     padding: const EdgeInsets.all(20),
@@ -2916,31 +2960,17 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
                       border: Border.all(color: _colorServicio, width: 2),
                     ),
                     child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Text(
-                          'DISTANCIA TOTAL',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            color: _colorServicio,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            letterSpacing: 1,
-                          ),
+                        ClienteMetodoPagoSolicitudTiles(
+                          categoriaSeleccionada: _metodoPagoCategoria,
+                          onCategoriaChanged: _onMetodoPagoCategoriaChanged,
+                          fondoOscuro: true,
                         ),
-                        const SizedBox(height: 4),
-                        Text(
-                          FormatosMoneda.km(_distKm),
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            color: textSecondary,
-                            fontSize: 16,
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        SizedBox(
-                          width: double.infinity,
-                          child: Divider(color: dividerSoft),
+                        const SizedBox(height: 10),
+                        ClienteRncCreditoFiscalField(
+                          controller: _rncCreditoFiscalCtrl,
+                          fondoOscuro: true,
                         ),
                         const SizedBox(height: 12),
                         PromoMxKClientePanel(
@@ -2984,32 +3014,9 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
                             ),
                           ),
                         const SizedBox(height: 16),
-                        ClienteMetodoPagoSolicitudTiles(
-                          categoriaSeleccionada: _metodoPagoCategoria,
-                          onCategoriaChanged: _onMetodoPagoCategoriaChanged,
-                          fondoOscuro: true,
-                        ),
-                        const SizedBox(height: 20),
-                        SizedBox(
-                          width: double.infinity,
-                          child: ElevatedButton(
-                            onPressed: _onConfirmarViajeMulti,
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: _colorServicio,
-                              foregroundColor: Colors.black,
-                              padding: const EdgeInsets.symmetric(vertical: 16),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                            ),
-                            child: const Text(
-                              '✅ CONFIRMAR VIAJE',
-                              style: TextStyle(
-                                fontSize: 18,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ),
+                        ClienteViajeCtaPrimary(
+                          label: 'Confirmar viaje',
+                          onPressed: _onConfirmarViajeMulti,
                         ),
                         const SizedBox(height: 8),
                         _botonVolverSinConfirmar(),
@@ -3026,6 +3033,7 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
                   ),
                                 ],
                               ),
+                            ),
                             ),
                           ],
                         ),

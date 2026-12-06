@@ -1,9 +1,11 @@
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'package:flygo_nuevo/pantallas/comun/factura_viaje.dart';
 import 'package:flygo_nuevo/pantallas/comun/soporte.dart';
 import 'package:flygo_nuevo/servicios/cliente_cobro_tarjeta_pendiente_service.dart';
+import 'package:flygo_nuevo/servicios/cliente_deuda_tarjeta_regularizar.dart';
 import 'package:flygo_nuevo/widgets/cliente_mensaje_operaciones_panel.dart';
 
 const String _kWhatsappSoporteTarjetaPendiente = '+18293792133';
@@ -49,6 +51,7 @@ class _ClienteTarjetaPendienteSheetBodyState
     extends State<_ClienteTarjetaPendienteSheetBody> {
   bool _mostrarMensajeOperaciones = false;
   bool _abriendoFactura = false;
+  bool _cambiandoEfectivo = false;
 
   Future<void> _abrirFactura() async {
     if (_abriendoFactura) return;
@@ -75,6 +78,73 @@ class _ClienteTarjetaPendienteSheetBodyState
       );
     } finally {
       if (mounted) setState(() => _abriendoFactura = false);
+    }
+  }
+
+  Future<void> _pagarEnEfectivo() async {
+    if (_cambiandoEfectivo) return;
+    final String? id = widget.viajeId?.trim();
+    if (id == null || id.isEmpty) return;
+
+    final bool? confirmar = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext ctx) => AlertDialog(
+        title: const Text('¿Pagar en efectivo?'),
+        content: const Text(
+          'Si la tarjeta no tiene saldo o no se pudo cobrar, el viaje queda en '
+          'efectivo: pagás al conductor y ya podés pedir otro viaje.',
+          style: TextStyle(height: 1.35),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Pagar en efectivo'),
+          ),
+        ],
+      ),
+    );
+    if (confirmar != true || !mounted) return;
+
+    setState(() => _cambiandoEfectivo = true);
+    try {
+      await ClienteDeudaTarjetaRegularizar.cambiarPendienteAEfectivo(
+        viajeId: id,
+      );
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Listo: pagá en efectivo al conductor. Ya podés pedir otro viaje.',
+          ),
+          backgroundColor: Colors.green,
+          duration: Duration(seconds: 5),
+        ),
+      );
+    } on FirebaseFunctionsException catch (e) {
+      if (!mounted) return;
+      final String msg = (e.message?.trim().isNotEmpty ?? false)
+          ? e.message!.trim()
+          : 'No se pudo cambiar a efectivo.';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(msg), backgroundColor: Colors.red),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            e is StateError ? e.message : 'No se pudo cambiar a efectivo.',
+          ),
+          backgroundColor: Colors.red,
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _cambiandoEfectivo = false);
     }
   }
 
@@ -137,7 +207,7 @@ class _ClienteTarjetaPendienteSheetBodyState
                     const SizedBox(height: 6),
                     Text(
                       'Solo pasa cuando RAI no pudo cobrar la tarjeta al cerrar un viaje. '
-                      'Abrí la factura para completar el pago o escríbenos si crees que es un error.',
+                      'Pagá con tarjeta en la factura, cambiá a efectivo abajo, o escribinos si fue un error.',
                       style: theme.textTheme.bodySmall?.copyWith(
                         height: 1.4,
                         color: cs.onSurface.withValues(alpha: 0.75),
@@ -149,7 +219,22 @@ class _ClienteTarjetaPendienteSheetBodyState
             ],
           ),
           const SizedBox(height: 18),
-          if (tieneViaje)
+          if (tieneViaje) ...<Widget>[
+            OutlinedButton.icon(
+              onPressed: _cambiandoEfectivo ? null : _pagarEnEfectivo,
+              icon: _cambiandoEfectivo
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.payments_rounded),
+              label: const Text('Pagar en efectivo al conductor'),
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size.fromHeight(48),
+              ),
+            ),
+            const SizedBox(height: 10),
             FilledButton.icon(
               onPressed: _abriendoFactura ? null : _abrirFactura,
               icon: _abriendoFactura
@@ -164,6 +249,7 @@ class _ClienteTarjetaPendienteSheetBodyState
                 minimumSize: const Size.fromHeight(48),
               ),
             ),
+          ],
           const SizedBox(height: 10),
           OutlinedButton.icon(
             onPressed: tieneViaje

@@ -188,8 +188,14 @@ class NotificationService {
   }
 
   bool _debeSuprimirTimbreComoCliente() {
-    if (PoolTimbreSessionGuard.debeSuprimirPoolTimbre) return true;
+    // Mismo teléfono Play unificada: al volver a conductor no aplicar ventana pasajero.
+    if (PoolTimbreSessionGuard.timbrePoolPermitido) return false;
     return DateTime.now().millisecondsSinceEpoch < _suprimirTimbreClienteHastaMs;
+  }
+
+  /// Al activar sesión conductor (mismo dispositivo tras pedir como pasajero).
+  void reanudarTimbrePoolTrasSesionConductor() {
+    _suprimirTimbreClienteHastaMs = 0;
   }
 
   /// Timbre inmediato (app abierta) con el mismo WAV que el canal Android.

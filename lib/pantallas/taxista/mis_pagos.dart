@@ -1198,6 +1198,7 @@ class _MisPagosState extends State<MisPagos> {
                     ),
                   ),
                   RaiRecargaTarjetaPanel(
+                    uidTaxista: user!.uid,
                     montoSugeridoRd: PagosTaxistaRepo.minSaldoPrepagoComisionRd,
                   ),
                   Padding(

@@ -2,7 +2,11 @@ import 'package:flutter/material.dart';
 
 import 'package:flygo_nuevo/pantallas/comun/factura_viaje.dart';
 import 'package:flygo_nuevo/pantallas/taxista/post_viaje_taxista_flow.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+
 import 'package:flygo_nuevo/servicios/active_trip_service.dart';
+import 'package:flygo_nuevo/utils/metodo_pago_viaje.dart';
+import 'package:flygo_nuevo/utils/precio_viaje_doc.dart';
 import 'package:flygo_nuevo/servicios/navigation_service.dart';
 
 /// Cierre post-viaje taxista: mismo orden global que cliente (comprobante → flujo).
@@ -17,18 +21,35 @@ class PostViajeTaxistaNav {
     bool evitarOverlayViajeEnCurso = false,
   }) async {
     NavigatorState? nav;
-    for (int i = 0; i < 12; i++) {
+    for (int i = 0; i < 30; i++) {
       nav = _navigator(context);
       if (nav != null && nav.mounted) break;
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await Future<void>.delayed(const Duration(milliseconds: 120));
     }
-    if (nav == null || !nav.mounted) return;
+    if (nav == null || !nav.mounted) {
+      debugPrint(
+        '[PostViajeTaxistaNav] sin Navigator — factura no abierta viajeId=$viajeId',
+      );
+      return;
+    }
 
     if (evitarOverlayViajeEnCurso) {
       ActiveTripService.cancelarMantenimientoOverlayViaje();
       ActiveTripService.cancelarBloqueoShellTaxista();
     } else {
-      ActiveTripService.mantenerOverlayViajeEnShell(const Duration(seconds: 90));
+      ActiveTripService.mantenerOverlayViajeEnShell(const Duration(minutes: 20));
+    }
+
+    final Map<String, dynamic>? sem = viajeDataSemilla ??
+        await FirebaseFirestore.instance
+            .collection('viajes')
+            .doc(viajeId)
+            .get()
+            .then((s) => s.data());
+    final bool cobroPendiente = sem != null &&
+        MetodoPagoViaje.taxistaDebeResolverCobroEnFactura(sem);
+    if (cobroPendiente) {
+      ActiveTripService.bloquearShellTaxistaHastaCobroEfectivo(viajeId);
     }
 
     await FacturaViaje.mostrar(
@@ -36,6 +57,7 @@ class PostViajeTaxistaNav {
       viajeId: viajeId,
       role: 'taxista',
       autoCerrarAlContinuar: true,
+      viajeDataSemilla: sem,
     );
     if (!nav.mounted) return;
 

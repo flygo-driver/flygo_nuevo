@@ -9,16 +9,21 @@
     "lint": "eslint --ext .ts src"
   },
   "engines": {
-    "node": "20"
+    "node": "22"
   },
   "main": "lib/index.js",
   "dependencies": {
+    "archiver": "^7.0.1",
     "firebase-admin": "^12.5.0",
     "firebase-functions": "^6.0.0",
-    "nodemailer": "^8.0.7"
+    "nodemailer": "^8.0.7",
+    "pdf-lib": "^1.17.1",
+    "qrcode": "^1.5.4"
   },
   "devDependencies": {
+    "@types/archiver": "^8.0.0",
     "@types/nodemailer": "^8.0.0",
+    "@types/qrcode": "^1.5.6",
     "eslint": "^9.0.0",
     "typescript": "^5.4.0"
   },
