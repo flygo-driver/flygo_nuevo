@@ -9,7 +9,6 @@ import 'package:flygo_nuevo/servicios/active_trip_service.dart';
 import 'package:flygo_nuevo/servicios/cliente_entrada_viaje_curso_coordinator.dart';
 import 'package:flygo_nuevo/servicios/viajes_repo.dart';
 import 'package:flygo_nuevo/widgets/cliente/cliente_rnc_credito_fiscal_field.dart';
-import 'package:flygo_nuevo/servicios/cliente_entrada_viaje_curso_coordinator.dart';
 import 'package:flygo_nuevo/servicios/navigation_service.dart';
 import 'package:flygo_nuevo/utils/formatos_moneda.dart';
 import 'package:flygo_nuevo/servicios/roles_service.dart';
@@ -207,17 +206,15 @@ class _ConfirmarViajePageState extends State<ConfirmarViajePage> {
       // 3) Fecha en UTC para guardar (consistente con ProgramarViaje)
       final DateTime fechaUtc = _fechaHora.toUtc();
       final DateTime nowUtc = DateTime.now().toUtc();
-      final bool viajeOverlayInmediato =
-          TripPublishWindows.clienteDebeAbrirOverlayTrasConfirmar(
-        pickupUtc: fechaUtc,
-        nowUtc: nowUtc,
-        tabAhora: false,
-      );
       final bool viajeInmediato =
           TripPublishWindows.esProgramadoRecogidaCasiInmediata(
         fechaUtc,
         nowUtc,
       );
+      /// Paridad [ProgramarViaje] v1.0.19: recogida «ahora» o casi inmediata → overlay.
+      final bool viajeOverlayInmediato =
+          TripPublishWindows.esAhoraPorFechaPickup(fechaUtc, nowUtc) ||
+          viajeInmediato;
 
       // 4) Crear viaje pendiente
       final id = await ViajesRepo.crearViajePendiente(

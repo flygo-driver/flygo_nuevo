@@ -176,11 +176,13 @@ service cloud.firestore {
           (selfieRevisionUsuario(u) != "rechazada" && !selfieVencidaUsuario(u)));
     }
 
-    /// Último muro: bloqueo ADM, impago factura y selfie (creación directa en viajes/).
+    /// Último muro: bloqueo ADM, selfie y tarjeta sin cobrar (vía app + CF).
+    /// `tieneCobroViajePendiente` residual (efectivo/transfer) no bloquea aquí:
+    /// las reglas no pueden distinguir tarjeta vs legacy; [crearViajePendienteCliente]
+    /// y la app sí (ClienteCobroTarjetaPendienteService).
     function clienteAptoParaCrearViaje(uid) {
       return exists(/databases/$(database)/documents/usuarios/$(uid)) &&
         !(userDoc(uid).data.bloqueado == true) &&
-        !(userDoc(uid).data.tieneCobroViajePendiente == true) &&
         clienteSelfieAptaParaPedirViaje(uid);
     }
 

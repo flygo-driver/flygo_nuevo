@@ -423,6 +423,10 @@ class _ClienteShellScaffoldState extends State<_ClienteShellScaffold> {
           }
           return;
         }
+        if (!ok &&
+            ActiveTripService.clienteShellMantenerEntradaViajePeseAStreamInactivo()) {
+          return;
+        }
         if (_viajeActivoShell != ok) {
           print('[VIAJE_ACTIVO] cliente_shell stream tieneActivo=$ok');
           setState(() {
@@ -469,7 +473,10 @@ class _ClienteShellScaffoldState extends State<_ClienteShellScaffold> {
     try {
       await ActiveTripService.prepararModeloViajePegadoCliente(uid);
 
-      if (_viajeActivoShell == true) {
+      if (_viajeActivoShell == true ||
+          ActiveTripService.clienteBlindajeEntradaViajeEnCurso ||
+          (ActiveTripService.debeMantenerOverlayViajeEnShell &&
+              ActiveTripService.viajeOperativoClienteConocido.isNotEmpty)) {
         _bootstrapViajeResuelto = true;
         return;
       }
@@ -703,6 +710,12 @@ class _ClienteShellScaffoldState extends State<_ClienteShellScaffold> {
               mostrarViaje = true;
               print(
                 '[VIAJE_ACTIVO] cliente_shell bootstrap → entrada viaje recién confirmada',
+              );
+            } else if (ActiveTripService
+                .clienteShellMantenerEntradaViajePeseAStreamInactivo()) {
+              mostrarViaje = true;
+              print(
+                '[VIAJE_ACTIVO] cliente_shell bootstrap → no invalidar caché (entrada viaje)',
               );
             } else {
               mostrarViaje = false;

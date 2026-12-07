@@ -1938,13 +1938,7 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
       final bool viajeInmediato =
           TripPublishWindows.esProgramadoRecogidaCasiInmediata(
               fechaHoraViaje, nowUtc);
-      final bool viajeOverlayInmediato =
-          TripPublishWindows.clienteDebeAbrirOverlayTrasConfirmar(
-        pickupUtc: fechaHoraViaje,
-        nowUtc: nowUtc,
-        tabAhora: _esAhora,
-        tipoServicio: tipoSrv,
-      );
+      final bool viajeOverlayInmediato = _esAhora || viajeInmediato;
 
       DateTime? publishAtArg;
       DateTime? acceptAfterArg;
@@ -2001,7 +1995,7 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
         canalAsignacion: canal,
         publishAt: publishAtArg,
         acceptAfter: acceptAfterArg,
-        forzarEsAhora: viajeOverlayInmediato ? true : null,
+        forzarEsAhora: (_esAhora || viajeInmediato) ? true : null,
         rncFiscal: rncFiscalParaViaje,
       );
 
@@ -2014,6 +2008,9 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
         viajeInmediato: viajeInmediato,
       )) {
         ClienteEntradaViajeCursoCoordinator.sembrarTrasCrearViaje(id);
+      }
+      if (viajeOverlayInmediato || viajeInmediato) {
+        if (mounted) setState(() => _cargando = false);
       }
       navegoFuera = true;
       await ClienteEntradaViajeCursoCoordinator.completarTrasCrearViaje(

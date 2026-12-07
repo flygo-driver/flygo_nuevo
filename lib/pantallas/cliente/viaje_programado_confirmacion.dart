@@ -7,6 +7,7 @@ import 'package:intl/intl.dart';
 
 import 'package:flygo_nuevo/servicios/asignacion_turismo_repo.dart';
 import 'package:flygo_nuevo/servicios/active_trip_service.dart';
+import 'package:flygo_nuevo/servicios/cliente_entrada_viaje_curso_coordinator.dart';
 import 'package:flygo_nuevo/servicios/cliente_shell_nav_bridge.dart';
 import 'package:flygo_nuevo/servicios/navigation_service.dart';
 import 'package:flygo_nuevo/servicios/viajes_repo.dart';
@@ -615,14 +616,21 @@ class _ViajeProgramadoConfirmacionState
     _navegoAlMapa = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      final String vid = widget.viajeId.trim();
+      if (vid.isEmpty) return;
+      ActiveTripService.marcarClienteCreandoViaje();
+      ClienteEntradaViajeCursoCoordinator.sembrarTrasCrearViaje(vid);
       ActiveTripService.cancelarForzarInicioClienteShell();
-      ActiveTripService.prepararOverlayViajeOperativoCliente(widget.viajeId);
-      unawaited(
-        NavigationService.clearAndGoViajeEnCursoCliente(
-          preNav: Navigator.of(context, rootNavigator: true),
-          forzarReabrir: true,
-        ),
-      );
+      unawaited(() async {
+        try {
+          await NavigationService.clearAndGoViajeEnCursoCliente(
+            preNav: Navigator.of(context, rootNavigator: true),
+            forzarReabrir: true,
+          );
+        } finally {
+          ActiveTripService.desmarcarClienteCreandoViaje();
+        }
+      }());
     });
   }
 

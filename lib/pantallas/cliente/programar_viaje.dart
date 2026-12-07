@@ -2488,6 +2488,7 @@ class _ProgramarViajeState extends State<ProgramarViaje>
     NavigatorState nav,
   ) async {
     _calculoDebounce?.cancel();
+    if (_confirmandoCreacionViaje) return;
     final bool precioListo = _precioCotizadoValidoParaValor(precioCalculado);
     if (_cargando && !precioListo) return;
     if (!_mostrarResumenCotizacion) {
@@ -2694,13 +2695,11 @@ class _ProgramarViajeState extends State<ProgramarViaje>
         fechaProgramadaUtc,
         nowUtc,
       );
-      final bool viajeOverlayInmediato =
-          TripPublishWindows.clienteDebeAbrirOverlayTrasConfirmar(
-        pickupUtc: fechaProgramadaUtc,
-        nowUtc: nowUtc,
-        tabAhora: widget.modoAhora,
-        tipoServicio: tipoServicio,
-      );
+      /// **Corazón app (v1.0.19):** tab Ahora → viaje en curso al confirmar;
+      /// Programar → overlay solo si la recogida es casi inmediata (≤45 min).
+      /// No usar [TripPublishWindows.clienteDebeAbrirOverlayTrasConfirmar] aquí:
+      /// excluía casos que antes entraban bien (p. ej. turismo tab Ahora).
+      final bool viajeOverlayInmediato = widget.modoAhora || viajeInmediato;
 
       DateTime publishAt;
       DateTime acceptAfter;
@@ -2766,7 +2765,7 @@ class _ProgramarViajeState extends State<ProgramarViaje>
                 ? _tipoVehiculoTurismo
                 : 'carro')
             : widget.subtipoTurismo,
-        forzarEsAhora: viajeOverlayInmediato ? true : null,
+        forzarEsAhora: (widget.modoAhora || viajeInmediato) ? true : null,
         catalogoTurismoId: tipoServicio == 'turismo'
             ? _destinoTurismoSeleccionado?.id
             : widget.catalogoTurismoId,
@@ -2787,6 +2786,14 @@ class _ProgramarViajeState extends State<ProgramarViaje>
         viajeInmediato: viajeInmediato,
       )) {
         ClienteEntradaViajeCursoCoordinator.sembrarTrasCrearViaje(id);
+      }
+      if (viajeOverlayInmediato || viajeInmediato) {
+        if (mounted) {
+          setState(() {
+            _confirmandoCreacionViaje = false;
+            _cargando = false;
+          });
+        }
       }
       ClienteConfirmViajePerf.marca('navegacion_inicio');
       await ClienteEntradaViajeCursoCoordinator.completarTrasCrearViaje(

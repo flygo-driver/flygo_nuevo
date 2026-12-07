@@ -7,6 +7,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
 import 'package:flygo_nuevo/servicios/cliente_verificacion_identidad_service.dart';
+import 'package:flygo_nuevo/servicios/cliente_cobro_tarjeta_pendiente_service.dart';
 import 'package:flygo_nuevo/servicios/cliente_cuenta_real_policy.dart';
 import 'package:flutter/foundation.dart';
 import 'package:cloud_functions/cloud_functions.dart';
@@ -1003,6 +1004,9 @@ class ViajesRepo {
         'trip': trip,
       });
     } on FirebaseFunctionsException catch (e) {
+      _viajesRepoDebugLog(
+        'CF crearViajePendienteCliente: code=${e.code} msg=${e.message}',
+      );
       final msg = (e.message ?? '').toLowerCase();
       if (e.code == 'failed-precondition' && msg.contains('viaje activo')) {
         throw StateError(kMsgClienteYaTieneViajeActivo);
@@ -1435,8 +1439,33 @@ class ViajesRepo {
 
     final Map<String, dynamic> tripData = _sanitizeTripMap(data);
 
+    final bool cobroLegacySinTarjeta = usuarioData['tieneCobroViajePendiente'] == true &&
+        !await ClienteCobroTarjetaPendienteService.usuarioTieneBloqueoTarjeta(
+          uid: uidCliente,
+        );
+
     bool vinculoUsuarioOk = !vincularUsuarioCliente;
     try {
+      if (cobroLegacySinTarjeta && usarCallableCliente) {
+        _viajesRepoDebugLog(
+          'crearViaje: flag cobro legacy sin tarjeta → CF directa',
+        );
+        await _persistViajePendienteClienteCallable(
+          viajeId: doc.id,
+          data: tripData,
+        );
+        if (vincularUsuarioCliente) {
+          vinculoUsuarioOk = await _usuarioViajeActivoIdEs(userRef, doc.id);
+          if (!vinculoUsuarioOk) {
+            vinculoUsuarioOk = await _vincularUsuarioTrasCrearViajeCliente(
+              userRef: userRef,
+              uidCliente: uidCliente,
+              nuevoViajeId: doc.id,
+              nuevoEsAhora: esAhora,
+            );
+          }
+        }
+      } else {
       vinculoUsuarioOk = await _persistViajePendienteCliente(
         doc: doc,
         tripData: tripData,
@@ -1447,6 +1476,7 @@ class ViajesRepo {
         usarCallableCliente: usarCallableCliente,
         usuarioDataPre: usuarioData,
       );
+      }
     } on FirebaseFunctionsException catch (e) {
       if (e.code == 'failed-precondition' &&
           (e.message ?? '').toLowerCase().contains('viaje activo')) {

@@ -391,6 +391,16 @@ class NavigationService {
     NavigatorState? preNav,
     bool forzarReabrir = false,
   }) async {
+    if (forzarReabrir &&
+        (ActiveTripService.clienteBlindajeEntradaViajeEnCurso ||
+            ActiveTripService.debeMantenerOverlayViajeEnShell)) {
+      ClienteShellNavBridge.mostrarViajeEnCursoEnShell();
+      ActiveTripService.notificarRebuildShell();
+      print(
+        '[VIAJE_ACTIVO] clearAndGoViajeEnCursoCliente omitido (overlay ya armado)',
+      );
+      return;
+    }
     if (!forzarReabrir && ActiveTripService.clientePostViajeEnHome) {
       print(
         '[VIAJE_ACTIVO] clearAndGoViajeEnCursoCliente omitido (post-viaje en home)',
@@ -521,18 +531,17 @@ class NavigationService {
     final NavigatorState? raiz =
         preNavRaiz ?? navigatorKey.currentState ?? preNav;
 
-    /// Tras confirmar en [ProgramarViaje]: overlay ya sembrado — no remontar shell
-    /// (pushAndRemoveUntil se sentía como «cámara lenta» 1–2s).
-    final bool shellClienteMontado = ClienteShellNavBridge.canPushOnInicioTab;
-    if (forzarReabrir &&
-        shellClienteMontado &&
-        (ActiveTripService.debeMantenerOverlayViajeEnShell ||
-            ActiveTripService.clienteBlindajeEntradaViajeEnCurso)) {
+    /// Tras confirmar: no remontar [ClienteShell] si el overlay ya está armado
+    /// (remontar reinicia bootstrap y puede mandar al home).
+    final bool overlayArmado =
+        ActiveTripService.debeMantenerOverlayViajeEnShell ||
+            ActiveTripService.clienteBlindajeEntradaViajeEnCurso;
+    if (forzarReabrir && overlayArmado) {
       ActiveTripService.mantenerOverlayViajeEnShell(kOverlayClienteViajeActivo);
       ClienteShellNavBridge.mostrarViajeEnCursoEnShell();
       ActiveTripService.notificarRebuildShell();
       print(
-        '[VIAJE_ACTIVO] _abrirOverlayViajeEnCursoCliente → bridge rápido (sin remontar)',
+        '[VIAJE_ACTIVO] _abrirOverlayViajeEnCursoCliente → bridge (sin remontar)',
       );
     } else {
       await clearAndGoViajeEnCursoCliente(

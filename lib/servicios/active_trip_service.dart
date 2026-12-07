@@ -230,9 +230,10 @@ class ActiveTripService {
   /// Libera el modo “pantalla completa viaje” (p. ej. al abrir post-viaje o volver al home).
   /// Sin esto, [ClienteShell] puede seguir mostrando [ViajeEnCursoCliente] ~90s aunque el viaje ya cerró.
   static void cancelarMantenimientoOverlayViaje({bool forzar = false}) {
-    if (!forzar && clienteBlindajeEntradaViajeEnCurso) {
+    if (clienteBlindajeEntradaViajeEnCurso) {
       print(
-        '[VIAJE_ACTIVO] cancelarMantenimientoOverlay omitido (blindaje entrada)',
+        '[VIAJE_ACTIVO] cancelarMantenimientoOverlay omitido (blindaje entrada)'
+        '${forzar ? ", forzar ignorado" : ""}',
       );
       return;
     }
@@ -974,9 +975,18 @@ class ActiveTripService {
   /// Sembrar id para banner «Retomar» tras cold start sin overlay.
   /// Reserva lejana en home: sin banner «Retomar», sin bloqueo de overlay.
   static void liberarReservaProgramadaLejanaEnHome({String? viajeId}) {
+    final String id = (viajeId ?? '').trim();
+    if (clienteBlindajeEntradaViajeEnCurso) {
+      final String op = _viajeOperativoClienteConocido.trim();
+      if (op.isNotEmpty && (id.isEmpty || id == op)) {
+        print(
+          '[VIAJE_ACTIVO] liberarReservaProgramada omitido (blindaje entrada) id=$id',
+        );
+        return;
+      }
+    }
     cancelarForzarInicioClienteShell();
     cancelarMantenimientoOverlayViaje();
-    final String id = (viajeId ?? '').trim();
     if (id.isNotEmpty) {
       if (_viajeOperativoClienteConocido == id) {
         _viajeOperativoClienteConocido = '';

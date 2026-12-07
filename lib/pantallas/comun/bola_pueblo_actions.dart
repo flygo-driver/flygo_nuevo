@@ -11,6 +11,7 @@ import 'package:flygo_nuevo/servicios/active_trip_service.dart';
 import 'package:flygo_nuevo/servicios/bola_nav_coordination_guard.dart';
 import 'package:flygo_nuevo/servicios/bola_pueblo_firestore_sync.dart';
 import 'package:flygo_nuevo/servicios/bola_pueblo_repo.dart';
+import 'package:flygo_nuevo/servicios/cliente_entrada_viaje_curso_coordinator.dart';
 import 'package:flygo_nuevo/servicios/cliente_viaje_activo_gate.dart';
 import 'package:flygo_nuevo/servicios/navigation_service.dart';
 import 'package:flygo_nuevo/servicios/viajes_repo.dart';
@@ -797,6 +798,10 @@ class BolaPuebloDialogs {
         uidCliente: uidCli,
         timeout: const Duration(seconds: 10),
       );
+    }
+    final String viajeEspejoId = viajeId.trim();
+    if (viajeEspejoId.isNotEmpty) {
+      ClienteEntradaViajeCursoCoordinator.sembrarTrasCrearViaje(viajeEspejoId);
     }
     await NavigationService.clearAndGoViajeEnCursoCliente(
       preNav: nav,

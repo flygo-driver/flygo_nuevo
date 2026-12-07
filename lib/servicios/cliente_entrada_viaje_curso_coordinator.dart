@@ -24,10 +24,14 @@ abstract final class ClienteEntradaViajeCursoCoordinator {
       viajeOverlayInmediato || viajeInmediato;
 
   /// `true` → overlay vía [abrirTrasConfirmarInmediato]; `false` → reserva/programado.
+  ///
+  /// La pantalla debe pasar `viajeOverlayInmediato = tabAhora || viajeInmediato`
+  /// (regla v1.0.19). [viajeInmediato] extra por defensa si olvidan armar el flag.
   static bool debeAbrirOverlayTrasCrear({
     required bool viajeOverlayInmediato,
+    bool viajeInmediato = false,
   }) =>
-      viajeOverlayInmediato;
+      viajeOverlayInmediato || viajeInmediato;
 
   /// Sembrar estado **sincrónico** justo tras `crearViajePendiente` (antes de más `await`).
   static void sembrarTrasCrearViaje(String viajeId) {
@@ -70,9 +74,21 @@ abstract final class ClienteEntradaViajeCursoCoordinator {
       sembrarTrasCrearViaje(viajeId);
     }
 
-  final bool abrirViajeEnCurso =
-        debeAbrirOverlayTrasCrear(viajeOverlayInmediato: viajeOverlayInmediato) ||
-        viajeInmediato;
+    final bool abrirViajeEnCurso = debeAbrirOverlayTrasCrear(
+      viajeOverlayInmediato: viajeOverlayInmediato,
+      viajeInmediato: viajeInmediato,
+    );
+
+    /// Overlay + pop del formulario **antes** de awaits de navegación: si no,
+    /// [ProgramarViaje] tapa el shell con el spinner y parece «cargando en home».
+    if (abrirViajeEnCurso) {
+      ClienteShellNavBridge.mostrarViajeEnCursoEnShell();
+      ActiveTripService.notificarRebuildShell();
+      limpiarPilaTabTrasCrear(
+        tabNav: preNav,
+        abrioViajeEnCurso: true,
+      );
+    }
 
     if (abrirViajeEnCurso) {
       await abrirTrasConfirmarInmediato(
@@ -89,12 +105,16 @@ abstract final class ClienteEntradaViajeCursoCoordinator {
         preNav: preNav,
         preNavRaiz: preNavRaiz,
       );
+      limpiarPilaTabTrasCrear(
+        tabNav: preNav,
+        abrioViajeEnCurso: false,
+      );
     }
 
-    limpiarPilaTabTrasCrear(
-      tabNav: preNav,
-      abrioViajeEnCurso: abrirViajeEnCurso,
-    );
+    if (abrirViajeEnCurso) {
+      ClienteShellNavBridge.mostrarViajeEnCursoEnShell();
+      ActiveTripService.notificarRebuildShell();
+    }
   }
 
   /// Vacía el tab de solicitud tras confirmar (ProgramarViaje no puede quedar encima del overlay).

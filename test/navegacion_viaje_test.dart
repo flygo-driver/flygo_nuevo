@@ -90,7 +90,7 @@ void main() {
       },
     );
 
-    test('coordinador: rama blindada igual que ProgramarViaje histórico', () {
+    test('coordinador: rama blindada igual que ProgramarViaje v1.0.19', () {
       expect(
         ClienteEntradaViajeCursoCoordinator.debeSembrarTrasCrear(
           viajeOverlayInmediato: false,
@@ -101,16 +101,36 @@ void main() {
       expect(
         ClienteEntradaViajeCursoCoordinator.debeAbrirOverlayTrasCrear(
           viajeOverlayInmediato: false,
+          viajeInmediato: true,
         ),
-        isFalse,
-        reason: 'Tab Ahora con overlay=false → pantalla programado, no inventar overlay',
+        isTrue,
+        reason: 'Programar + recogida ≤45 min → mismo overlay que histórico',
       );
       expect(
         ClienteEntradaViajeCursoCoordinator.debeAbrirOverlayTrasCrear(
           viajeOverlayInmediato: true,
         ),
         isTrue,
+        reason: 'Tab Ahora (modoAhora || inmediato)',
       );
+      expect(
+        ClienteEntradaViajeCursoCoordinator.debeAbrirOverlayTrasCrear(
+          viajeOverlayInmediato: false,
+          viajeInmediato: false,
+        ),
+        isFalse,
+        reason: 'Programado lejano → confirmación, no overlay',
+      );
+    });
+
+    test('blindaje impide cancelar overlay aunque bootstrap use forzar', () {
+      const String viajeId = 'viaje_mock_blindaje_overlay';
+      ActiveTripService.sembrarEntradaViajeCursoTrasConfirmarPruebas(viajeId);
+      expect(ActiveTripService.clienteBlindajeEntradaViajeEnCurso, isTrue);
+      expect(ActiveTripService.debeMantenerOverlayViajeEnShell, isTrue);
+      ActiveTripService.cancelarMantenimientoOverlayViaje(forzar: true);
+      expect(ActiveTripService.debeMantenerOverlayViajeEnShell, isTrue);
+      expect(ActiveTripService.viajeOperativoClienteConocido, viajeId);
     });
 
     test('RNC inválido en checkout no bloquea camino de confirmación', () {
