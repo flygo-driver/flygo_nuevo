@@ -247,6 +247,12 @@ class _ConfirmarViajePageState extends State<ConfirmarViajePage> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('✅ Viaje confirmado: ${id.substring(0, 6)}…')),
       );
+      if (ClienteEntradaViajeCursoCoordinator.debeSembrarTrasCrear(
+        viajeOverlayInmediato: viajeOverlayInmediato,
+        viajeInmediato: viajeInmediato,
+      )) {
+        ClienteEntradaViajeCursoCoordinator.sembrarTrasCrearViaje(id);
+      }
       await ClienteEntradaViajeCursoCoordinator.completarTrasCrearViaje(
         viajeId: id,
         fechaHoraPickup: fechaUtc,

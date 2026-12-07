@@ -118,13 +118,15 @@ class _ProgramarViajeListaVehiculosPrecioState
     _preciosFuture = _cargarPrecios();
   }
 
+  /// No incluir [tipoSeleccionado] ni [motorActivo]: cambiar fila no debe
+  /// relanzar N cotizaciones secuenciales (quedaba todo en spinner).
   Object _cacheKey() => (
         widget.distanciaKm,
         widget.precioCalculado,
-        widget.tipoSeleccionado,
-        widget.motorActivo,
         widget.idaYVuelta,
         widget.peaje,
+        widget.metodoPagoCategoria,
+        widget.incluirMotor,
       );
 
   double _totalMostradoAlCliente(double tarifaBase) =>
@@ -224,12 +226,12 @@ class _ProgramarViajeListaVehiculosPrecioState
         }
       }
 
-      for (final String tipo in _tipos) {
+      await Future.wait<void>(_tipos.map((String tipo) async {
         if (!widget.motorActivo &&
             tipo == widget.tipoSeleccionado &&
             widget.precioCalculado > 0) {
           porTipo[tipo] = (widget.precioCalculado * 100).round();
-          continue;
+          return;
         }
         final double p = await widget.cotizarOpcion!(
           esMotor: false,
@@ -238,14 +240,14 @@ class _ProgramarViajeListaVehiculosPrecioState
         if (p > 0) {
           porTipo[tipo] = (p * 100).round();
         }
-      }
+      }));
       return _PreciosVehiculosCarga(porTipo: porTipo, precioMotor: precioMotor);
     }
 
     final TarifaServiceUnificado servicio = TarifaServiceUnificado();
     await servicio.recargarConfiguracionTarifas();
     if (widget.distanciaKm > 0) {
-      for (final String tipo in _tipos) {
+      await Future.wait<void>(_tipos.map((String tipo) async {
         final res = await servicio.calcularPrecioConDesglose(
           tipoServicio: 'normal',
           tipoVehiculo: tipo,
@@ -256,7 +258,7 @@ class _ProgramarViajeListaVehiculosPrecioState
         if (res.precio.isFinite && res.precio > 0) {
           porTipo[tipo] = (res.precio * 100).round();
         }
-      }
+      }));
       if (widget.incluirMotor) {
         final res = await servicio.calcularPrecioConDesglose(
           tipoServicio: 'motor',

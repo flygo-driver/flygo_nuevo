@@ -2782,6 +2782,12 @@ class _ProgramarViajeState extends State<ProgramarViaje>
           _mensajeCreandoViaje = 'Listo — abriendo tu viaje…';
         });
       }
+      if (ClienteEntradaViajeCursoCoordinator.debeSembrarTrasCrear(
+        viajeOverlayInmediato: viajeOverlayInmediato,
+        viajeInmediato: viajeInmediato,
+      )) {
+        ClienteEntradaViajeCursoCoordinator.sembrarTrasCrearViaje(id);
+      }
       ClienteConfirmViajePerf.marca('navegacion_inicio');
       await ClienteEntradaViajeCursoCoordinator.completarTrasCrearViaje(
         viajeId: id,
@@ -3709,7 +3715,7 @@ class _ProgramarViajeState extends State<ProgramarViaje>
   }) {
     return ProgramarViajeListaVehiculosPrecio(
       key: ValueKey<String>(
-        'resumen_${tipoServicio}_${tipoVehiculo}_${distanciaKm}_'
+        'resumen_${tipoServicio}_${distanciaKm}_'
         '${precioCalculado}_$_metodoPagoCategoria',
       ),
       tipoSeleccionado: tipoVehiculo,

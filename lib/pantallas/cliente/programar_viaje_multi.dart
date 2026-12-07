@@ -2009,6 +2009,12 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
         _snack('✅ Viaje creado — #${id.substring(0, 6)}');
       }
 
+      if (ClienteEntradaViajeCursoCoordinator.debeSembrarTrasCrear(
+        viajeOverlayInmediato: viajeOverlayInmediato,
+        viajeInmediato: viajeInmediato,
+      )) {
+        ClienteEntradaViajeCursoCoordinator.sembrarTrasCrearViaje(id);
+      }
       navegoFuera = true;
       await ClienteEntradaViajeCursoCoordinator.completarTrasCrearViaje(
         viajeId: id,
