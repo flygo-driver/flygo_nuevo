@@ -5,6 +5,12 @@ import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import type { DocumentReference, DocumentSnapshot, Transaction } from "firebase-admin/firestore";
 import { logger } from "firebase-functions";
 
+import { getComisionPorMetodoCached } from "./comision_viaje_pct.js";
+import { negocioAliadoEximePrimerEfectivoGratis } from "./negocio_aliado_viaje.js";
+import {
+  comisionEstimadaRdDesdeViaje,
+  viajeAplicaComisionPrepago,
+} from "./prepago_comision_viaje.js";
 import { emitirFacturaTaxista } from "./facturacion/facturacion_service.js";
 import type { MetodoPagoFiscal } from "./facturacion/tipos.js";
 
@@ -212,6 +218,162 @@ export async function debitarComisionViajePrepagoEnTx(
     saldoPrepagoDespues: saldo,
     comisionPendienteDespues: p,
     primerGratis: false,
+  };
+}
+
+export type IncidenciaComisionPrepagoEstado =
+  | "no_aplica_prepago"
+  | "ya_cobrada_en_cierre"
+  | "primer_gratis"
+  | "cobrada_prepago"
+  | "cobrada_deuda";
+
+/** Proyección pura del débito de comisión (paridad con `debitarComisionViajePrepagoEnTx`). */
+export function proyectarDebitoComisionPrepagoRd(params: {
+  comisionRd: number;
+  comisionPendiente: number;
+  saldoPrepagoComisionRd: number;
+  saldoReservadoParaGiras?: number;
+}): {
+  saldoPrepagoDespues: number;
+  comisionPendienteDespues: number;
+  desdePrepagoRd: number;
+  desdeDeudaRd: number;
+} {
+  const round = (n: number) => Number.parseFloat(n.toFixed(2));
+  let p = params.comisionPendiente;
+  const saldoIni = params.saldoPrepagoComisionRd;
+  const comision = params.comisionRd;
+  const fromPend = Math.min(p, comision);
+  p = round(p - fromPend);
+  const rem = round(comision - fromPend);
+  const res = params.saldoReservadoParaGiras ?? 0;
+  const prepagoLibre = Math.max(0, round(saldoIni - res));
+  const cubiertoPrepago = rem <= prepagoLibre ? rem : prepagoLibre;
+  const faltantePrepago = round(rem - cubiertoPrepago);
+  const saldo = round(saldoIni - cubiertoPrepago);
+  p = round(p + faltantePrepago);
+  return {
+    saldoPrepagoDespues: saldo,
+    comisionPendienteDespues: p,
+    desdePrepagoRd: cubiertoPrepago,
+    desdeDeudaRd: faltantePrepago,
+  };
+}
+
+export function resolverEstadoIncidenciaComisionPrepagoTrasDebito(params: {
+  aplicaPrepago: boolean;
+  alreadyHadLedger: boolean;
+  primerGratis: boolean;
+  comisionRd: number;
+  comisionPendienteAntes: number;
+  saldoPrepagoAntes: number;
+  billeData: Record<string, unknown>;
+}): IncidenciaComisionPrepagoEstado {
+  if (!params.aplicaPrepago) return "no_aplica_prepago";
+  if (params.alreadyHadLedger) return "ya_cobrada_en_cierre";
+  if (params.primerGratis) return "primer_gratis";
+  const proj = proyectarDebitoComisionPrepagoRd({
+    comisionRd: params.comisionRd,
+    comisionPendiente: params.comisionPendienteAntes,
+    saldoPrepagoComisionRd: params.saldoPrepagoAntes,
+    saldoReservadoParaGiras: saldoReservadoGirasRdFromBilletera(params.billeData),
+  });
+  return proj.desdeDeudaRd > 1e-6 ? "cobrada_deuda" : "cobrada_prepago";
+}
+
+function resolverComisionRdImpagoDesdeViaje(viajeData: AnyMap, comisionPct: number): number {
+  const comisionCentsDb =
+    typeof viajeData.comision_cents === "number" ? Math.trunc(viajeData.comision_cents) : null;
+  if (comisionCentsDb !== null && comisionCentsDb >= 0) {
+    return Number.parseFloat((comisionCentsDb / 100).toFixed(2));
+  }
+  const raw = viajeData.comision ?? viajeData.comisionFlygo;
+  if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0) {
+    return Number.parseFloat(raw.toFixed(2));
+  }
+  return comisionEstimadaRdDesdeViaje(viajeData, comisionPct);
+}
+
+/**
+ * Cobro de comisión RAI en impago (cliente no pagó): idempotente vía ledger `comision_viaje_{viajeId}`.
+ */
+export async function cobrarComisionViajePrepagoEnImpagoEnTx(
+  tx: Transaction,
+  params: {
+    viajeData: AnyMap;
+    uidTaxista: string;
+    viajeId: string;
+    billeData: Record<string, unknown>;
+    existingMovSnap?: DocumentSnapshot;
+    comisionPctEfectivo?: number;
+  },
+): Promise<{
+  estado: IncidenciaComisionPrepagoEstado;
+  comisionRd: number;
+  facturaSaldoPrepagoComisionRd?: number;
+  appliedNow: boolean;
+}> {
+  const uid = params.uidTaxista.trim();
+  const vid = params.viajeId.trim();
+  const viaje = params.viajeData;
+  const aplicaPrepago = viajeAplicaComisionPrepago(viaje);
+
+  if (!aplicaPrepago) {
+    return { estado: "no_aplica_prepago", comisionRd: 0, appliedNow: false };
+  }
+
+  const metodo = String(viaje.metodoPago ?? "").toLowerCase();
+  const metodoAsiento = metodo.includes("transfer") ? "transferencia" : "efectivo";
+  const pct =
+    typeof params.comisionPctEfectivo === "number"
+      ? params.comisionPctEfectivo
+      : await getComisionPorMetodoCached(metodoAsiento);
+
+  const comisionRd = resolverComisionRdImpagoDesdeViaje(viaje, pct);
+  const pendAntes = numBilletera(params.billeData.comisionPendiente);
+  const saldoAntes = numBilletera(params.billeData.saldoPrepagoComisionRd);
+
+  const debit = await debitarComisionViajePrepagoEnTx(tx, {
+    uidTaxista: uid,
+    viajeId: vid,
+    comisionRd,
+    fuente: "registrar_impago_pasajero_viaje_cf",
+    billeData: params.billeData,
+    eximePrimerGratis: negocioAliadoEximePrimerEfectivoGratis(viaje),
+    existingMovSnap: params.existingMovSnap,
+  });
+
+  const estado = resolverEstadoIncidenciaComisionPrepagoTrasDebito({
+    aplicaPrepago: true,
+    alreadyHadLedger: debit.alreadyHadLedger,
+    primerGratis: debit.primerGratis,
+    comisionRd,
+    comisionPendienteAntes: pendAntes,
+    saldoPrepagoAntes: saldoAntes,
+    billeData: params.billeData,
+  });
+
+  if (debit.alreadyHadLedger) {
+    return { estado, comisionRd, appliedNow: false };
+  }
+  if (debit.primerGratis) {
+    return {
+      estado,
+      comisionRd,
+      facturaSaldoPrepagoComisionRd: saldoAntes,
+      appliedNow: debit.appliedNow,
+    };
+  }
+  if (!debit.appliedNow) {
+    return { estado: "no_aplica_prepago", comisionRd: 0, appliedNow: false };
+  }
+
+  return {
+    estado,
+    comisionRd,
+    facturaSaldoPrepagoComisionRd: debit.saldoPrepagoDespues,
+    appliedNow: true,
   };
 }
 

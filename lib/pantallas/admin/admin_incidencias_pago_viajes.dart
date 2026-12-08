@@ -17,6 +17,38 @@ class AdminIncidenciasPagoViajes extends StatefulWidget {
 class _AdminIncidenciasPagoViajesState extends State<AdminIncidenciasPagoViajes> {
   final Set<String> _resolviendo = <String>{};
 
+  String _etiquetaComisionPrepagoEstado(String? estado) {
+    switch (estado) {
+      case 'cobrada_prepago':
+        return 'Comisión desde prepago';
+      case 'cobrada_deuda':
+        return 'Comisión a deuda';
+      case 'primer_gratis':
+        return 'Primer viaje gratis';
+      case 'ya_cobrada_en_cierre':
+        return 'Ya cobrada al cerrar';
+      case 'no_aplica_prepago':
+        return 'Sin prepago (tarjeta/corp)';
+      default:
+        return estado?.isNotEmpty == true ? estado! : '—';
+    }
+  }
+
+  Color _colorChipComisionPrepago(BuildContext context, String? estado) {
+    switch (estado) {
+      case 'cobrada_deuda':
+        return Colors.orange.shade800;
+      case 'primer_gratis':
+        return Colors.teal.shade700;
+      case 'ya_cobrada_en_cierre':
+        return AdminUi.muted(context);
+      case 'cobrada_prepago':
+        return Colors.green.shade800;
+      default:
+        return AdminUi.secondary(context);
+    }
+  }
+
   Future<void> _marcarResuelto(String viajeId) async {
     final bool? ok = await showDialog<bool>(
       context: context,
@@ -97,6 +129,13 @@ class _AdminIncidenciasPagoViajesState extends State<AdminIncidenciasPagoViajes>
                   (d['cobroClienteMotivo'] ?? 'Sin detalle').toString();
               final resuelta = d['incidenciaResuelta'] == true;
               final bool busy = _resolviendo.contains(id);
+              final estadoComPrepago =
+                  d['incidenciaComisionPrepagoEstado']?.toString();
+              final comPrepagoRd = (d['incidenciaComisionPrepagoRd'] is num)
+                  ? (d['incidenciaComisionPrepagoRd'] as num).toDouble()
+                  : null;
+              final muestraComisionPrepago =
+                  comPrepagoRd != null && estadoComPrepago != 'no_aplica_prepago';
 
               return ListTile(
                 tileColor: AdminUi.card(context),
@@ -112,12 +151,48 @@ class _AdminIncidenciasPagoViajesState extends State<AdminIncidenciasPagoViajes>
                         : AdminUi.onCard(context),
                   ),
                 ),
-                subtitle: Text(
-                  '$motivo\nMonto ref.: ${FormatosMoneda.rd(monto)}',
-                  style: TextStyle(
-                    color: AdminUi.secondary(context),
-                    height: 1.3,
-                  ),
+                subtitle: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '$motivo\nMonto ref.: ${FormatosMoneda.rd(monto)}',
+                      style: TextStyle(
+                        color: AdminUi.secondary(context),
+                        height: 1.3,
+                      ),
+                    ),
+                    if (muestraComisionPrepago) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        'Comisión cobrada al taxista: ${FormatosMoneda.rd(comPrepagoRd)}',
+                        style: TextStyle(
+                          color: AdminUi.onCard(context),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                    if (estadoComPrepago != null &&
+                        estadoComPrepago.isNotEmpty &&
+                        estadoComPrepago != 'no_aplica_prepago') ...[
+                      const SizedBox(height: 6),
+                      Chip(
+                        visualDensity: VisualDensity.compact,
+                        label: Text(
+                          _etiquetaComisionPrepagoEstado(estadoComPrepago),
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                        backgroundColor:
+                            _colorChipComisionPrepago(context, estadoComPrepago)
+                                .withValues(alpha: 0.12),
+                        side: BorderSide(
+                          color: _colorChipComisionPrepago(
+                            context,
+                            estadoComPrepago,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
                 trailing: resuelta
                     ? const Chip(label: Text('Resuelta'))

@@ -6,6 +6,7 @@ import {
   negocioAliadoViajeGratisLedgerRef,
   debitarComisionBolaPuebloEnTx,
   debitarComisionViajePrepagoEnTx,
+  cobrarComisionViajePrepagoEnImpagoEnTx,
 } from "./taxista_prepago_ledger.js";
 import type { DocumentSnapshot, Transaction } from "firebase-admin/firestore";
 import { getMessaging } from "firebase-admin/messaging";
@@ -3263,6 +3264,9 @@ export const registrarImpagoPasajeroViaje = onCall(async (request) => {
   const viajeRef = db().collection("viajes").doc(viajeId);
   const motivoRaw = String(request.data?.motivo ?? "").trim();
 
+  let uidTaxistaSync = "";
+  let syncBloqueoPrepago = false;
+
   await db().runTransaction(async (tx) => {
     const vSnap = await tx.get(viajeRef);
     if (!vSnap.exists) throw new HttpsError("not-found", "Viaje no encontrado");
@@ -3305,6 +3309,7 @@ export const registrarImpagoPasajeroViaje = onCall(async (request) => {
     if (d.incidenciaPago === true || cobroEstado === "impago_registrado") {
       return;
     }
+    uidTaxistaSync = uidTaxista;
     if (esTarjeta && tarjetaPagada) {
       throw new HttpsError("failed-precondition", "La tarjeta ya fue cobrada por AZUL");
     }
@@ -3321,6 +3326,25 @@ export const registrarImpagoPasajeroViaje = onCall(async (request) => {
         : toCents(d.precioFinal ?? d.precio ?? d.total ?? 0);
     const montoRd = fromCents(precioCents);
     const esTransferencia = !esEfectivo && !esTarjeta && metodo.includes("transfer");
+
+    let cobroComisionPrepago: Awaited<ReturnType<typeof cobrarComisionViajePrepagoEnImpagoEnTx>> | null =
+      null;
+    if (viajeAplicaComisionPrepago(d)) {
+      const billeRef = db().collection("billeteras_taxista").doc(uidTaxista);
+      const billeSnap = await tx.get(billeRef);
+      const billeData = (billeSnap.exists ? billeSnap.data() : {}) as AnyMap;
+      const ledgerSnap = await tx.get(comisionViajeEfectivoLedgerRef(uidTaxista, viajeId));
+      cobroComisionPrepago = await cobrarComisionViajePrepagoEnImpagoEnTx(tx, {
+        viajeData: d,
+        uidTaxista,
+        viajeId,
+        billeData,
+        existingMovSnap: ledgerSnap,
+      });
+      if (cobroComisionPrepago.appliedNow) {
+        syncBloqueoPrepago = true;
+      }
+    }
 
     // Efectivo/transferencia: el taxista verifica el cobro; no bloqueamos al cliente.
     // Solo tarjeta sin cobrar AZUL bloquea nuevos pedidos (cobro RAI automático).
@@ -3346,6 +3370,14 @@ export const registrarImpagoPasajeroViaje = onCall(async (request) => {
       updatedAt: FieldValue.serverTimestamp(),
       actualizadoEn: FieldValue.serverTimestamp(),
     };
+    if (cobroComisionPrepago) {
+      viajePatch.incidenciaComisionPrepagoRd = cobroComisionPrepago.comisionRd;
+      viajePatch.incidenciaComisionPrepagoEstado = cobroComisionPrepago.estado;
+      viajePatch.incidenciaComisionPrepagoEn = FieldValue.serverTimestamp();
+      if (cobroComisionPrepago.facturaSaldoPrepagoComisionRd !== undefined) {
+        viajePatch.facturaSaldoPrepagoComisionRd = cobroComisionPrepago.facturaSaldoPrepagoComisionRd;
+      }
+    }
     tx.update(viajeRef, viajePatch);
 
     if (esTarjeta) {
@@ -3360,6 +3392,18 @@ export const registrarImpagoPasajeroViaje = onCall(async (request) => {
       tx.set(db().collection("usuarios").doc(uidCliente), userPatch, { merge: true });
     }
   });
+
+  if (syncBloqueoPrepago && uidTaxistaSync) {
+    try {
+      await syncTaxistaBloqueoOperativo(uidTaxistaSync);
+    } catch (e) {
+      logger.error("[registrarImpagoPasajeroViaje] syncTaxistaBloqueoOperativo falló", {
+        viajeId,
+        uidTaxista: uidTaxistaSync,
+        e,
+      });
+    }
+  }
 
   logger.info("[registrarImpagoPasajeroViaje] ok", { viajeId, uidActor });
   return { ok: true, viajeId };
