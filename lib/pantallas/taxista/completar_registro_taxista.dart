@@ -9,7 +9,7 @@ import 'package:flygo_nuevo/utils/firebase_auth_resolve.dart';
 import 'package:flygo_nuevo/pantallas/taxista/completar_registro_organizador_giras.dart';
 import 'package:flygo_nuevo/servicios/organizador_giras_perfil_data.dart';
 import 'package:flygo_nuevo/servicios/taxista_registro_perfil_data.dart';
-import 'package:flygo_nuevo/servicios/logout.dart';
+import 'package:flygo_nuevo/navegacion/taxista_onboarding_nav.dart';
 import 'package:flygo_nuevo/pantallas/taxista/documentos_taxista.dart';
 import 'package:flygo_nuevo/design_system/rai_ds_colors.dart';
 import 'package:flygo_nuevo/widgets/rai_app_bar.dart';
@@ -152,7 +152,8 @@ class _CompletarRegistroTaxistaState extends State<CompletarRegistroTaxista> {
   }
 
   Future<void> _volverAlInicio() async {
-    await cerrarSesion(context);
+    if (!mounted) return;
+    TaxistaOnboardingNav.volverAlInicioOperativo(context);
   }
 
   Future<void> _cambiarTipoServicio() async {

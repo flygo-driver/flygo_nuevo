@@ -16,6 +16,7 @@ import '../../modelo/pago_taxista.dart';
 import '../../servicios/analytics_rai.dart';
 import '../../servicios/finance_config_service.dart';
 import '../../servicios/liquidacion_semanal_repo.dart';
+import '../../navegacion/taxista_recarga_azul_nav.dart';
 import '../../servicios/pagos_taxista_repo.dart';
 import '../../servicios/pagos/azul_payment_service.dart';
 import '../../servicios/rai_local_read_cache.dart';
@@ -1280,20 +1281,15 @@ class _PanelRecargaComisionEfectivoState
     try {
       final res = await AzulPaymentService.verifyRecargaTaxista(recargaId: id);
       if (!mounted) return;
-      final ok = res['captured'] == true ||
-          res['estado']?.toString().toLowerCase() == 'pagado';
-      if (ok) {
+      if (TaxistaRecargaAzulNav.recargaCapturada(res)) {
         _recargaAzulPendienteId = null;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Recarga con tarjeta confirmada. Tu cuenta se desbloqueó automáticamente.',
-            ),
-            backgroundColor: Colors.green,
-            duration: Duration(seconds: 5),
-          ),
-        );
       }
+      await TaxistaRecargaAzulNav.retomarTrasRecargaAzul(
+        verifyRes: res,
+        recargaId: id,
+        snackContext: context,
+        yaEnMisPagos: true,
+      );
     } catch (_) {
       // El stream de recargas/billetera actualizará si AZUL ya capturó.
     } finally {

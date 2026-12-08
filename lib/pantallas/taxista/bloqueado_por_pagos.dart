@@ -5,7 +5,9 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:intl/intl.dart';
 import '../../navegacion/taxista_finanzas_nav.dart';
+import '../../servicios/active_trip_service.dart';
 import '../../servicios/pagos_taxista_repo.dart';
+import '../../widgets/shell_tab_nav.dart';
 import '../../modelo/pago_taxista.dart';
 import '../../widgets/cuenta_open_ask_deposito_panel.dart';
 import '../../widgets/rai_app_bar.dart';
@@ -88,6 +90,8 @@ class _BloqueadoPorPagosState extends State<BloqueadoPorPagos> {
     if (deudaSemanal) return;
 
     _navegandoAlPool = true;
+    await PagosTaxistaRepo.sincronizarBloqueoOperativo(uid);
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
         content: Text(
@@ -96,7 +100,16 @@ class _BloqueadoPorPagosState extends State<BloqueadoPorPagos> {
         backgroundColor: Colors.green,
       ),
     );
-    Navigator.of(context).pushNamedAndRemoveUntil('/taxista_entry', (_) => false);
+    final NavigatorState nav = Navigator.of(context, rootNavigator: true);
+    if (nav.canPop()) {
+      nav.popUntil((Route<dynamic> route) => route.isFirst);
+      ShellTabController.taxistaIrARecibir();
+      ActiveTripService.notificarRebuildShell();
+    } else {
+      await nav.pushNamedAndRemoveUntil('/taxista_entry', (_) => false);
+      ShellTabController.taxistaIrARecibir();
+      ActiveTripService.notificarRebuildShell();
+    }
   }
 
   Future<void> _cargarPagosPendientes() async {

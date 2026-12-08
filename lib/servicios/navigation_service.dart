@@ -8,6 +8,7 @@ import 'package:flygo_nuevo/app_flavor.dart';
 import 'package:flygo_nuevo/utilidades/constante.dart' show rutaBolaPueblo;
 import 'package:flygo_nuevo/utils/calculos/estados.dart';
 import 'package:flygo_nuevo/navegacion/taxista_finanzas_nav.dart';
+import 'package:flygo_nuevo/navegacion/taxista_recarga_azul_nav.dart';
 import 'package:flygo_nuevo/pantallas/cliente/viaje_programado_confirmacion.dart';
 import 'package:flygo_nuevo/utils/trip_publish_windows.dart';
 import 'package:flygo_nuevo/pantallas/taxista/corporativo_ruta_detalle_informativo_page.dart';
@@ -1009,13 +1010,15 @@ class NavigationService {
   /// Reabre el shell taxista tras recarga AZUL (deep link o resume).
   static Future<void> retomarTaxistaTrasRecargaAzul({
     String? recargaId,
+    Map<String, dynamic>? verifyRes,
+    BuildContext? snackContext,
+    bool yaEnMisPagos = false,
   }) async {
-    await irAlInicioTaxista();
-    final NavigatorState? nav = navigatorKey.currentState;
-    if (nav == null || !nav.mounted) return;
-    await TaxistaFinanzasNav.abrirMisPagos(
-      nav.context,
-      scrollToRecargaSection: true,
+    await TaxistaRecargaAzulNav.retomarTrasRecargaAzul(
+      verifyRes: verifyRes,
+      recargaId: recargaId,
+      snackContext: snackContext,
+      yaEnMisPagos: yaEnMisPagos,
     );
   }
 

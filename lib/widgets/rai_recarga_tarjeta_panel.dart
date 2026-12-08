@@ -8,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:flygo_nuevo/modelo/recarga_comision_taxista.dart';
 import 'package:flygo_nuevo/servicios/finance_config_service.dart';
 import 'package:flygo_nuevo/servicios/pagos/azul_payment_service.dart';
+import 'package:flygo_nuevo/navegacion/taxista_recarga_azul_nav.dart';
 import 'package:flygo_nuevo/servicios/pagos_taxista_repo.dart';
 import 'package:flygo_nuevo/utils/formatos_moneda.dart';
 import 'package:flygo_nuevo/widgets/azul_card_brands_row.dart';
@@ -86,21 +87,15 @@ class _RaiRecargaTarjetaPanelState extends State<RaiRecargaTarjetaPanel>
         recargaId: recargaId,
       );
       if (!mounted) return;
-      final ok = res['captured'] == true ||
-          res['estado']?.toString().toLowerCase() == 'pagado';
-      if (ok) {
-        _recargaIdPendiente = null;
-        AzulPaymentService.limpiarRecargaPagoEnCurso(recargaId);
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Recarga con tarjeta confirmada. Tu cuenta se desbloqueó automáticamente.',
-            ),
-            backgroundColor: Colors.green,
-            duration: Duration(seconds: 5),
-          ),
-        );
+      if (TaxistaRecargaAzulNav.recargaCapturada(res)) {
+        setState(() => _recargaIdPendiente = null);
       }
+      await TaxistaRecargaAzulNav.retomarTrasRecargaAzul(
+        verifyRes: res,
+        recargaId: recargaId,
+        snackContext: context,
+        yaEnMisPagos: true,
+      );
     } catch (_) {
       // El stream de recargas/billetera actualizará si AZUL ya capturó.
     } finally {
@@ -111,20 +106,21 @@ class _RaiRecargaTarjetaPanelState extends State<RaiRecargaTarjetaPanel>
   Future<void> _continuarRecargaPendiente(RecargaComisionTaxista pendiente) async {
     final monto = pendiente.montoElegidoRd ?? pendiente.montoDeclaradoRd;
     final order = pendiente.azulOrderId?.trim() ?? '';
-    if (order.isNotEmpty) {
-      setState(() => _recargaIdPendiente = pendiente.id);
-      AzulPaymentService.registrarRecargaPagoEnCurso(pendiente.id);
-      await _abrirUrlAzul(AzulPaymentService.launchUrlDesdeOrderId(order));
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Abrimos AZUL para completar tu recarga pendiente.'),
-          backgroundColor: Colors.green,
-        ),
-      );
+    if (order.isEmpty) {
+      await _cancelarRecargaPendiente(pendiente.id);
+      await _recargarConTarjeta(forzarMonto: monto >= 200 ? monto : 200);
       return;
     }
-    await _recargarConTarjeta(forzarMonto: monto >= 200 ? monto : 200);
+    setState(() => _recargaIdPendiente = pendiente.id);
+    AzulPaymentService.registrarRecargaPagoEnCurso(pendiente.id);
+    await _abrirUrlAzul(AzulPaymentService.launchUrlDesdeOrderId(order));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Abrimos AZUL para completar tu recarga pendiente.'),
+        backgroundColor: Colors.green,
+      ),
+    );
   }
 
   Future<void> _abrirUrlAzul(String url) async {
@@ -133,7 +129,17 @@ class _RaiRecargaTarjetaPanelState extends State<RaiRecargaTarjetaPanel>
     if (uri == null) return;
     if (await canLaunchUrl(uri)) {
       await launchUrl(uri, mode: LaunchMode.externalApplication);
+      return;
     }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text(
+          'No se pudo abrir AZUL. Revisá que tengas navegador o la app bancaria.',
+        ),
+        backgroundColor: Colors.orange,
+      ),
+    );
   }
 
   Future<void> _aplicarSesionAzul(AzulPaymentSessionResult res) async {

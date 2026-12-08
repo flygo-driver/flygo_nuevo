@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -158,14 +160,50 @@ class RaiTaxistaAccessGate extends StatefulWidget {
 }
 
 class _RaiTaxistaAccessGateState extends State<RaiTaxistaAccessGate> {
-  late final Future<bool> _puedeTrabajarFuture;
   String? _uid;
+  bool _resolviendoAcceso = true;
+  bool _puedeTrabajar = false;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _subUsuario;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _subBilletera;
+  Timer? _debounceAcceso;
 
   @override
   void initState() {
     super.initState();
     _uid = FirebaseAuth.instance.currentUser?.uid;
-    _puedeTrabajarFuture = _resolverAcceso(_uid);
+    _evaluarAccesoTaxista();
+    _iniciarEscuchaPrepago();
+  }
+
+  @override
+  void dispose() {
+    _debounceAcceso?.cancel();
+    _subUsuario?.cancel();
+    _subBilletera?.cancel();
+    super.dispose();
+  }
+
+  void _iniciarEscuchaPrepago() {
+    final String uid = (_uid ?? '').trim();
+    if (uid.isEmpty) return;
+
+    void schedule() {
+      _debounceAcceso?.cancel();
+      _debounceAcceso = Timer(const Duration(milliseconds: 400), () {
+        unawaited(_evaluarAccesoTaxista(light: true));
+      });
+    }
+
+    _subUsuario = FirebaseFirestore.instance
+        .collection('usuarios')
+        .doc(uid)
+        .snapshots()
+        .listen((_) => schedule());
+    _subBilletera = FirebaseFirestore.instance
+        .collection('billeteras_taxista')
+        .doc(uid)
+        .snapshots()
+        .listen((_) => schedule());
   }
 
   static Future<bool> _resolverAcceso(String? uid) async {
@@ -181,6 +219,31 @@ class _RaiTaxistaAccessGateState extends State<RaiTaxistaAccessGate> {
     }
   }
 
+  Future<void> _evaluarAccesoTaxista({bool light = false}) async {
+    final String uid = (_uid ?? '').trim();
+    if (uid.isEmpty) {
+      if (mounted) {
+        setState(() {
+          _resolviendoAcceso = false;
+          _puedeTrabajar = false;
+        });
+      }
+      return;
+    }
+    if (!light && mounted) {
+      setState(() => _resolviendoAcceso = true);
+    }
+    final bool ok = await _resolverAcceso(uid);
+    if (!mounted) return;
+    debugPrint(
+      '[RAI_IDENTITY] taxista uid=$uid puedeTrabajar=$ok light=$light',
+    );
+    setState(() {
+      _resolviendoAcceso = false;
+      _puedeTrabajar = ok;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final uid = _uid;
@@ -188,26 +251,15 @@ class _RaiTaxistaAccessGateState extends State<RaiTaxistaAccessGate> {
       return const SeleccionUsuario();
     }
 
-    return FutureBuilder<bool>(
-      future: _puedeTrabajarFuture,
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return RaiIdentitySplash.scaffold();
-        }
+    if (_resolviendoAcceso) {
+      return RaiIdentitySplash.scaffold();
+    }
 
-        final bool puedeTrabajar = snapshot.data == true;
-        debugPrint(
-          '[RAI_IDENTITY] taxista uid=$uid puedeTrabajar=$puedeTrabajar '
-          'err=${snapshot.hasError}',
-        );
+    if (!_puedeTrabajar) {
+      return const BloqueadoPorPagos();
+    }
 
-        if (!puedeTrabajar) {
-          return const BloqueadoPorPagos();
-        }
-
-        return VerifyEmailGate(childWhenVerified: widget.child);
-      },
-    );
+    return VerifyEmailGate(childWhenVerified: widget.child);
   }
 }
 

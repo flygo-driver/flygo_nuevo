@@ -50,12 +50,12 @@ bool taxistaAprobadoParaOperarPool(Map<String, dynamic> data) {
 }
 
 /// Tras el registro operativo: debe subir/enviar documentos antes de usar la app.
-/// En `en_revision` puede entrar en modo limitado hasta que ADM apruebe.
+/// En `en_revision` permanece en [DocumentosTaxista] hasta que ADM apruebe (luego contrato → pool).
 bool taxistaDebeCompletarDocumentosAhora(Map<String, dynamic> data) {
   if (taxistaAprobadoParaOperarPool(data)) return false;
   if (taxistaRequiereRenovacionDocumentos(data)) return true;
   final e = taxistaDocsEstadoDesdeUsuario(data);
-  return e == 'pendiente' || e == 'rechazado';
+  return e == 'pendiente' || e == 'rechazado' || e == 'en_revision';
 }
 
 bool taxistaContratoFirmado(Map<String, dynamic> data) {

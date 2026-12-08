@@ -15,6 +15,7 @@ import 'package:flygo_nuevo/servicios/taxista_operacion_gate.dart';
 import 'package:flygo_nuevo/design_system/rai_ds_colors.dart';
 import 'package:flygo_nuevo/widgets/rai_docs_ui.dart';
 import 'package:flygo_nuevo/widgets/saldo_ganancias_chip.dart';
+import 'package:flygo_nuevo/navegacion/taxista_onboarding_nav.dart';
 import 'package:flygo_nuevo/widgets/taxista_onboarding_acciones_footer.dart';
 
 /// Firestore:
@@ -143,8 +144,7 @@ class _DocumentosTaxistaState extends State<DocumentosTaxista> {
 
   void _continuarTrasAprobacionAdmin() {
     if (!mounted) return;
-    Navigator.of(context)
-        .pushNamedAndRemoveUntil('/taxista_entry', (route) => false);
+    TaxistaOnboardingNav.continuarTrasOnboarding(context);
   }
 
   /// Solo en onboarding obligatorio: ADM aprobó → contrato o pool vía [TaxistaEntry].
@@ -776,6 +776,9 @@ class _DocumentosTaxistaState extends State<DocumentosTaxista> {
               onPrimary: _aptoParaPool && widget.onboardingObligatorio
                   ? _continuarTrasAprobacionAdmin
                   : _enviarRevision,
+              onSalirInicio: onboardingSalida
+                  ? () => TaxistaOnboardingNav.volverAlInicioOperativo(context)
+                  : null,
               mostrarSalirInicio: onboardingSalida,
               fondoOscuro: true,
               primaryClaroSobreOscuro: true,

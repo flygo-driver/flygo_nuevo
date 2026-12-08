@@ -10,6 +10,7 @@ import 'package:flygo_nuevo/app_flavor.dart';
 import 'package:flygo_nuevo/navegacion/post_viaje_cliente_nav.dart';
 import 'package:flygo_nuevo/navegacion/post_viaje_taxista_nav.dart';
 import 'package:flygo_nuevo/servicios/active_trip_service.dart';
+import 'package:flygo_nuevo/navegacion/taxista_recarga_azul_nav.dart';
 import 'package:flygo_nuevo/servicios/navigation_service.dart';
 import 'package:flygo_nuevo/giras_agencia/azul_pool_reserva_service.dart';
 import 'package:flygo_nuevo/giras_agencia/azul_pool_return_handler.dart';
@@ -183,20 +184,21 @@ class AzulDeepLink {
     if (nav == null || !nav.mounted) return;
     if (isClienteFlavor) return;
 
+    Map<String, dynamic>? verifyRes;
     try {
-      final res = await AzulPaymentService.verifyRecargaTaxista(
+      verifyRes = await AzulPaymentService.verifyRecargaTaxista(
         recargaId: recargaId,
       );
-      final ok = res['captured'] == true ||
-          res['estado']?.toString().toLowerCase() == 'pagado';
       await NavigationService.retomarTaxistaTrasRecargaAzul(
-        recargaId: ok ? recargaId : null,
+        recargaId: recargaId,
+        verifyRes: verifyRes,
+        snackContext: nav.context,
       );
-      if (ok) {
-        AzulPaymentService.limpiarRecargaPagoEnCurso(recargaId);
-      }
     } catch (_) {
-      await NavigationService.retomarTaxistaTrasRecargaAzul();
+      await NavigationService.retomarTaxistaTrasRecargaAzul(
+        recargaId: recargaId,
+        snackContext: nav.context,
+      );
     }
   }
 
@@ -240,32 +242,23 @@ class AzulDeepLink {
       return;
     }
 
+    Map<String, dynamic>? verifyRes;
     bool ok = false;
     try {
-      final res = await AzulPaymentService.verifyRecargaTaxista(
+      verifyRes = await AzulPaymentService.verifyRecargaTaxista(
         recargaId: recargaId,
       );
-      ok = res['captured'] == true ||
-          res['estado']?.toString().toLowerCase() == 'pagado';
+      ok = TaxistaRecargaAzulNav.recargaCapturada(verifyRes);
     } catch (_) {}
 
     await NavigationService.retomarTaxistaTrasRecargaAzul(
-      recargaId: ok ? recargaId : null,
+      recargaId: recargaId,
+      verifyRes: verifyRes,
+      snackContext: nav.context,
     );
 
     final messenger = ScaffoldMessenger.maybeOf(nav.context);
-    if (ok) {
-      AzulPaymentService.limpiarRecargaPagoEnCurso(recargaId);
-      messenger?.showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Recarga con tarjeta confirmada. Seguís en el modo taxista.',
-          ),
-          backgroundColor: Colors.green,
-          duration: Duration(seconds: 5),
-        ),
-      );
-    } else if (target.estado == 'aprobado') {
+    if (!ok && target.estado == 'aprobado') {
       messenger?.showSnackBar(
         const SnackBar(
           content: Text(

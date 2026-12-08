@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flygo_nuevo/legal/terms_data.dart';
+import 'package:flygo_nuevo/navegacion/taxista_onboarding_nav.dart';
 import 'package:flygo_nuevo/widgets/rai_app_bar.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -96,14 +97,15 @@ class _ContratoTaxistaFirmaState extends State<ContratoTaxistaFirma> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Contrato firmado digitalmente. Ya puedes operar.'),
+          content: Text(
+            'Contrato firmado. Entrando al pool como conductor nuevo '
+            '(primer viaje sin descuento de comisión; luego prepago RD\$200).',
+          ),
           backgroundColor: Colors.green,
+          duration: Duration(seconds: 5),
         ),
       );
-      Navigator.of(context, rootNavigator: true).pushNamedAndRemoveUntil(
-        '/auth_check',
-        (route) => false,
-      );
+      TaxistaOnboardingNav.continuarTrasOnboarding(context);
     } on FirebaseException catch (e) {
       if (!mounted) return;
       final msg = e.code == 'permission-denied'
