@@ -27,7 +27,7 @@ import {
   cobroPermiteCambioMetodoPostCierre,
   viajeCerradoParaCobro,
 } from "./viaje_metodo_pago.js";
-import { precioCentsViaje } from "./conciliacion.js";
+import { montoCentsCobroAzulViaje, precioCentsViaje } from "./conciliacion.js";
 import { buildAzulPaymentLaunchUrl } from "./azul_payment_page.js";
 import {
   aplicarCapturaAzulRecargaTaxista,
@@ -246,7 +246,7 @@ export const azulCreatePaymentSession = onCall({ secrets: azulRuntimeSecrets }, 
     );
   }
 
-  const montoCents = precioCentsViaje(viaje);
+  const montoCents = montoCentsCobroAzulViaje(viaje);
   if (montoCents <= 0) {
     throw new HttpsError("failed-precondition", "Monto del viaje inválido");
   }
@@ -845,7 +845,10 @@ export const azulSimularCapturaStub = onCall({ secrets: azulRuntimeSecrets }, as
   const v = (vSnap.data() ?? {}) as AnyMap;
   const pagoAzulId = String(v.pagoAzulId ?? `azul_${viajeId}`).trim();
   const payObj = (v.payment ?? {}) as AnyMap;
-  const azulOrderId = String(payObj.azulOrderId ?? buildAzulOrderIdDeterministic(viajeId, precioCentsViaje(v), true)).trim();
+  const azulOrderId = String(
+    payObj.azulOrderId ??
+      buildAzulOrderIdDeterministic(viajeId, montoCentsCobroAzulViaje(v), true),
+  ).trim();
 
   await aplicarCapturaAzulEnViaje({
     viajeId,

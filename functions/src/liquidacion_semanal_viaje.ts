@@ -25,6 +25,10 @@ export function metodoPagoNormalizadoDesde(data: AnyMap): string {
 export function esElegibleLiquidacionSemanal(data: AnyMap): boolean {
   if (data.liquidado === true) return false;
 
+  // Billetera V2 ya acreditó el neto al taxista en `saldoAFavor` al completar el viaje.
+  // Excluir de liquidación semanal evita doble pago (ACH semanal + retiro V2).
+  if (data.billeteraV2Aplicada === true) return false;
+
   const norm = metodoPagoNormalizadoDesde(data);
   if (norm === "efectivo") return false;
   if (norm !== "transferencia" && norm !== "tarjeta") return false;

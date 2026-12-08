@@ -4263,6 +4263,35 @@ class ViajesRepo {
     });
   }
 
+  /// Admin: cierra incidencia de pago (callable; reglas también permiten merge directo).
+  static Future<void> adminResolverIncidenciaPagoViaje({
+    required String viajeId,
+    String? nota,
+  }) async {
+    final String vid = viajeId.trim();
+    if (vid.isEmpty) throw ArgumentError('viajeId inválido');
+    try {
+      final callable = FirebaseFunctions.instanceFor(region: 'us-central1')
+          .httpsCallable('adminResolverIncidenciaPagoViaje');
+      await callable.call(<String, dynamic>{
+        'viajeId': vid,
+        if (nota != null && nota.trim().isNotEmpty) 'nota': nota.trim(),
+      });
+      return;
+    } on FirebaseFunctionsException catch (e) {
+      if (e.code != 'not-found' && e.code != 'unavailable' && e.code != 'internal') {
+        rethrow;
+      }
+    }
+    await _db.collection('viajes').doc(vid).set(<String, dynamic>{
+      'incidenciaResuelta': true,
+      'incidenciaPago': false,
+      'incidenciaResueltaEn': FieldValue.serverTimestamp(),
+      'updatedAt': FieldValue.serverTimestamp(),
+      'actualizadoEn': FieldValue.serverTimestamp(),
+    }, SetOptions(merge: true));
+  }
+
   /// Admin: cliente pagó o fue error de impago — libera deuda y bloqueo de nuevos viajes.
   static Future<void> adminRegularizarCobroClienteViaje({
     required String viajeId,

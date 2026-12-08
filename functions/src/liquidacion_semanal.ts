@@ -232,6 +232,7 @@ async function fetchViajesElegiblesPeriodo(
   const elegibles: BuildLinea[] = [];
   let efectivoExcluidos = 0;
 
+  // Elegibilidad: `esElegibleLiquidacionSemanal` excluye billeteraV2Aplicada (sin doble pago).
   for (const doc of snap.docs) {
     const data = (doc.data() ?? {}) as AnyMap;
     if (!esElegibleLiquidacionSemanal(data)) {

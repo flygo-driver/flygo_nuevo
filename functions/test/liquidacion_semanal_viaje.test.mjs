@@ -58,6 +58,18 @@ describe("liquidacion_semanal_viaje", () => {
     );
   });
 
+  it("tarjeta con billetera V2 aplicada no es elegible a liquidación semanal", () => {
+    assert.equal(
+      esElegibleLiquidacionSemanal({
+        metodoPagoNormalizado: "tarjeta",
+        estadoPago: "verificado",
+        liquidado: false,
+        billeteraV2Aplicada: true,
+      }),
+      false,
+    );
+  });
+
   it("ignora elegibleLiquidacionSemanal cache si contradice regla", () => {
     assert.equal(
       esElegibleLiquidacionSemanal({

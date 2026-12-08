@@ -3417,6 +3417,10 @@ export const adminRegularizarCobroClienteViaje = onCall(async (request) => {
     cobroClienteEstado: "regularizado",
     cobroClienteRegularizadoPor: uidActor,
     cobroClienteRegularizadoEn: FieldValue.serverTimestamp(),
+    incidenciaResuelta: true,
+    incidenciaPago: false,
+    incidenciaResueltaEn: FieldValue.serverTimestamp(),
+    incidenciaResueltaPor: uidActor,
     updatedAt: FieldValue.serverTimestamp(),
     actualizadoEn: FieldValue.serverTimestamp(),
   };
@@ -3450,6 +3454,38 @@ export const adminRegularizarCobroClienteViaje = onCall(async (request) => {
     montoRd,
   });
   return { ok: true, viajeId, uidCliente, montoRd };
+});
+
+/** Admin cierra cola `incidenciaPago` sin regularizar cobro al cliente. */
+export const adminResolverIncidenciaPagoViaje = onCall(async (request) => {
+  if (!request.auth?.uid) throw new HttpsError("unauthenticated", "No autenticado");
+  const uidActor = request.auth.uid;
+  const role = await getRole(uidActor);
+  if (role !== "admin") throw new HttpsError("permission-denied", "Solo admin");
+
+  const viajeId =
+    typeof request.data?.viajeId === "string" ? request.data.viajeId.trim() : "";
+  if (!viajeId) throw new HttpsError("invalid-argument", "Falta viajeId");
+  const nota = String(request.data?.nota ?? "").trim();
+
+  const viajeRef = db().collection("viajes").doc(viajeId);
+  const vSnap = await viajeRef.get();
+  if (!vSnap.exists) throw new HttpsError("not-found", "Viaje no encontrado");
+
+  const patch: AnyMap = {
+    incidenciaResuelta: true,
+    incidenciaPago: false,
+    incidenciaResueltaEn: FieldValue.serverTimestamp(),
+    incidenciaResueltaPor: uidActor,
+    updatedAt: FieldValue.serverTimestamp(),
+    actualizadoEn: FieldValue.serverTimestamp(),
+  };
+  if (nota) patch.incidenciaNotaAdmin = nota;
+
+  await viajeRef.set(patch, { merge: true });
+
+  logger.info("[adminResolverIncidenciaPagoViaje] ok", { viajeId, uidActor });
+  return { ok: true, viajeId };
 });
 
 /** Red de seguridad: corrige desalineaciones `tienePagoPendiente` / deuda pool (p. ej. CF caída). */

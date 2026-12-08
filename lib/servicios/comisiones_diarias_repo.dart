@@ -907,6 +907,58 @@ class ComisionesDiariasRepo {
     };
   }
 
+  /// CSV comisiones del mes (viajes completados ya cargados en el panel admin).
+  static String buildCsvComisionesMesExport(
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
+  ) {
+    String esc(String v) {
+      final s = v.replaceAll('"', '""');
+      return s.contains(',') || s.contains('\n') ? '"$s"' : s;
+    }
+
+    final hoy = DateTime.now();
+    final inicioMes = DateTime(hoy.year, hoy.month, 1);
+    final finExclusive =
+        DateTime(hoy.year, hoy.month, hoy.day).add(const Duration(days: 1));
+    final mesDocs = _filterDocsRango(
+      docs,
+      inicio: inicioMes,
+      finExclusive: finExclusive,
+    );
+
+    final buf = StringBuffer(
+      'viajeId,fecha,uidTaxista,nombreTaxista,tipoServicio,metodoPago,precioRd,comisionRd,gananciaTaxistaRd,estado\n',
+    );
+    for (final doc in mesDocs) {
+      final d = doc.data();
+      final dt = _pickFechaViaje(d);
+      final fecha = dt != null
+          ? '${dt.year.toString().padLeft(4, '0')}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}'
+          : '';
+      final precio = (d['precio'] as num?)?.toDouble() ??
+          (d['precio_cents'] as num? ?? 0).toDouble() / 100.0;
+      final comision = (d['comision'] as num?)?.toDouble() ??
+          (d['comision_cents'] as num? ?? 0).toDouble() / 100.0;
+      final ganancia = (d['gananciaTaxista'] as num?)?.toDouble() ??
+          (d['ganancia_cents'] as num? ?? 0).toDouble() / 100.0;
+      buf.writeln(
+        [
+          esc(doc.id),
+          fecha,
+          esc((d['uidTaxista'] ?? '').toString()),
+          esc((d['nombreTaxista'] ?? '').toString()),
+          esc((d['tipoServicio'] ?? '').toString()),
+          esc((d['metodoPago'] ?? '').toString()),
+          precio.toStringAsFixed(2),
+          comision.toStringAsFixed(2),
+          ganancia.toStringAsFixed(2),
+          esc((d['estado'] ?? '').toString()),
+        ].join(','),
+      );
+    }
+    return buf.toString();
+  }
+
   // ==============================================================
   // SISTEMA DE PROMOCIONES (para futura implementación)
   // ==============================================================

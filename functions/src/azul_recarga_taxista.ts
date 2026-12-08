@@ -190,6 +190,7 @@ export const azulCreateRecargaTaxistaSession = onCall({ secrets: azulRuntimeSecr
     }
   }
 
+  // Recarga prepago: sin fee pasajero; monto AZUL = monto elegido/declarado (RD$).
   const montoCents = Math.round(montoRd * 100);
   const uSnap = await db().collection("usuarios").doc(uid).get();
   const nombreTaxista = String((uSnap.data() as AnyMap | undefined)?.nombre ?? "Taxista").trim();

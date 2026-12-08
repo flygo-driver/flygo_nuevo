@@ -1,9 +1,13 @@
 // lib/pantallas/admin/resumen_comisiones_admin.dart
 
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:intl/intl.dart';
+import 'package:share_plus/share_plus.dart';
 import '../../config/plataforma_economia.dart';
 import '../../servicios/comision_viaje_pct_service.dart';
 import '../../servicios/comisiones_diarias_repo.dart';
@@ -240,6 +244,7 @@ class _ResumenComisionesAdminState extends State<ResumenComisionesAdmin>
                                 evolucionSemanal,
                                 auditoriaViajes,
                                 pctVigente,
+                                mesDocs: mesDocs,
                               ),
                               _buildSemanaTab(
                                 resumenSemana,
@@ -288,8 +293,9 @@ class _ResumenComisionesAdminState extends State<ResumenComisionesAdmin>
     List<Map<String, dynamic>> topTaxistas,
     List<Map<String, dynamic>> evolucionSemanal,
     Map<String, dynamic> auditoriaViajes,
-    double pctVigente,
-  ) {
+    double pctVigente, {
+    required List<QueryDocumentSnapshot<Map<String, dynamic>>> mesDocs,
+  }) {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: <Widget>[
@@ -301,7 +307,7 @@ class _ResumenComisionesAdminState extends State<ResumenComisionesAdmin>
         const SizedBox(height: 20),
         _buildEvolucionSemanal(evolucionSemanal),
         const SizedBox(height: 20),
-        _buildAccionesRapidas(),
+        _buildAccionesRapidas(mesDocs: mesDocs),
       ],
     );
   }
@@ -776,7 +782,34 @@ class _ResumenComisionesAdminState extends State<ResumenComisionesAdmin>
     );
   }
 
-  Widget _buildAccionesRapidas() {
+  Future<void> _exportarComisionesMesCsv(
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> mesDocs,
+  ) async {
+    if (mesDocs.isEmpty) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No hay viajes completados este mes')),
+      );
+      return;
+    }
+    final csv = ComisionesDiariasRepo.buildCsvComisionesMesExport(mesDocs);
+    final stamp = DateFormat('yyyy-MM').format(DateTime.now());
+    await Share.shareXFiles(
+      <XFile>[
+        XFile.fromData(
+          utf8.encode(csv),
+          name: 'rai-comisiones-$stamp.csv',
+          mimeType: 'text/csv',
+        ),
+      ],
+      subject: 'Comisiones RAI $stamp',
+      text: 'Exportación de comisiones del mes en curso',
+    );
+  }
+
+  Widget _buildAccionesRapidas({
+    required List<QueryDocumentSnapshot<Map<String, dynamic>>> mesDocs,
+  }) {
     return Row(
       children: <Widget>[
         Expanded(
@@ -791,11 +824,7 @@ class _ResumenComisionesAdminState extends State<ResumenComisionesAdmin>
           child: _buildBotonAccion(
             'Exportar reporte',
             Icons.download,
-            () {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Función próximamente')),
-              );
-            },
+            () => unawaited(_exportarComisionesMesCsv(mesDocs)),
           ),
         ),
       ],

@@ -2,11 +2,60 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 
 import 'package:flygo_nuevo/pantallas/admin/admin_ui_theme.dart';
+import 'package:flygo_nuevo/servicios/viajes_repo.dart';
 import 'package:flygo_nuevo/utils/formatos_moneda.dart';
 
 /// Viajes con `incidenciaPago` reportada por el taxista (cobro no confirmado).
-class AdminIncidenciasPagoViajes extends StatelessWidget {
+class AdminIncidenciasPagoViajes extends StatefulWidget {
   const AdminIncidenciasPagoViajes({super.key});
+
+  @override
+  State<AdminIncidenciasPagoViajes> createState() =>
+      _AdminIncidenciasPagoViajesState();
+}
+
+class _AdminIncidenciasPagoViajesState extends State<AdminIncidenciasPagoViajes> {
+  final Set<String> _resolviendo = <String>{};
+
+  Future<void> _marcarResuelto(String viajeId) async {
+    final bool? ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Marcar como resuelto'),
+        content: Text(
+          '¿Cerrar la incidencia del viaje $viajeId?\n'
+          'La cola de incidencias dejará de mostrarlo.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Marcar resuelto'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+
+    setState(() => _resolviendo.add(viajeId));
+    try {
+      await ViajesRepo.adminResolverIncidenciaPagoViaje(viajeId: viajeId);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Incidencia cerrada — viaje $viajeId')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('No se pudo cerrar: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _resolviendo.remove(viajeId));
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -47,6 +96,8 @@ class AdminIncidenciasPagoViajes extends StatelessWidget {
               final motivo =
                   (d['cobroClienteMotivo'] ?? 'Sin detalle').toString();
               final resuelta = d['incidenciaResuelta'] == true;
+              final bool busy = _resolviendo.contains(id);
+
               return ListTile(
                 tileColor: AdminUi.card(context),
                 shape: RoundedRectangleBorder(
@@ -70,10 +121,17 @@ class AdminIncidenciasPagoViajes extends StatelessWidget {
                 ),
                 trailing: resuelta
                     ? const Chip(label: Text('Resuelta'))
-                    : const Chip(
-                        label: Text('Pendiente'),
-                        backgroundColor: Color(0xFFFFE0B2),
-                      ),
+                    : busy
+                        ? const SizedBox(
+                            width: 28,
+                            height: 28,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : FilledButton.tonal(
+                            onPressed: () => _marcarResuelto(id),
+                            child: const Text('Resuelto'),
+                          ),
+                isThreeLine: true,
               );
             },
           );

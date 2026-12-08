@@ -21,6 +21,7 @@ import {
 } from "./pool_finance.js";
 import { esReferenciaRecaudoPoolValida } from "./pool_referencia.js";
 import { esReferenciaRecaudoValida } from "./viaje_referencia.js";
+import { calcularTarifaFinal } from "./facturacion/calculadora_costos.js";
 
 type AnyMap = Record<string, unknown>;
 
@@ -101,6 +102,17 @@ export function precioCentsViaje(data: AnyMap): number {
   const precio = Number(data.precioFinal ?? data.precio ?? data.total ?? 0);
   if (!Number.isFinite(precio) || precio <= 0) return 0;
   return Math.round(precio * 100);
+}
+
+/** Monto a cobrar en AZUL: tarifa base + fee pasajero (paridad Flutter `totalPasajero`). */
+export function montoCentsCobroAzulViaje(data: AnyMap): number {
+  const baseCents = precioCentsViaje(data);
+  if (baseCents <= 0) return 0;
+  const norm = metodoPagoNormalizadoDesde(data);
+  if (norm !== "tarjeta") return baseCents;
+  const baseRd = baseCents / 100;
+  const calculo = calcularTarifaFinal(baseRd, "tarjeta", { comisionApp: 0 });
+  return Math.round(calculo.totalPasajero * 100);
 }
 
 export type MatchConciliacionInput = {

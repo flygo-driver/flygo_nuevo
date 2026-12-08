@@ -26,6 +26,7 @@ import '../../widgets/cuenta_open_ask_deposito_panel.dart';
 import '../../widgets/rai_offline_banner.dart';
 import '../../widgets/rai_recarga_tarjeta_panel.dart';
 import '../../widgets/taxista_credito_rai_monedero.dart';
+import 'taxista_historial_recargas_screen.dart';
 
 Widget _pasoRecarga(
   ColorScheme cs, {
@@ -1201,6 +1202,21 @@ class _MisPagosState extends State<MisPagos> {
                   RaiRecargaTarjetaPanel(
                     uidTaxista: user!.uid,
                     montoSugeridoRd: PagosTaxistaRepo.minSaldoPrepagoComisionRd,
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                    child: OutlinedButton.icon(
+                      onPressed: () {
+                        Navigator.of(context, rootNavigator: true).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) =>
+                                const TaxistaHistorialRecargasScreen(),
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.history),
+                      label: const Text('Historial de recargas'),
+                    ),
                   ),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),

@@ -16,6 +16,8 @@ class RecargaComisionTaxista {
   final DateTime? createdAt;
   final String? notaAdmin;
   final String? azulOrderId;
+  final String? encf;
+  final String? urlPdf;
 
   const RecargaComisionTaxista({
     required this.id,
@@ -32,6 +34,8 @@ class RecargaComisionTaxista {
     this.createdAt,
     this.notaAdmin,
     this.azulOrderId,
+    this.encf,
+    this.urlPdf,
   });
 
   static RecargaComisionTaxista fromDoc(
@@ -54,7 +58,35 @@ class RecargaComisionTaxista {
       createdAt: created is Timestamp ? created.toDate() : null,
       notaAdmin: m['notaAdmin']?.toString(),
       azulOrderId: m['azulOrderId']?.toString(),
+      encf: m['encf']?.toString(),
+      urlPdf: (m['urlPdf'] ?? m['documentStampUrl'])?.toString(),
     );
+  }
+
+  double get montoMostrarRd =>
+      (montoElegidoRd != null && montoElegidoRd! > 0)
+          ? montoElegidoRd!
+          : montoDeclaradoRd;
+
+  String get estadoLegible {
+    switch (estado) {
+      case 'pagado':
+        return 'Aprobada';
+      case 'rechazada':
+        return 'Rechazada';
+      case 'pendiente_verificacion':
+        return 'Pendiente (transferencia)';
+      case 'pendiente_pago_azul':
+        return 'Pendiente (AZUL)';
+      default:
+        return estado.isEmpty ? '—' : estado;
+    }
+  }
+
+  bool get tieneFacturaDgii {
+    final e = (encf ?? '').trim();
+    final u = (urlPdf ?? '').trim();
+    return e.isNotEmpty && u.isNotEmpty;
   }
 
   static double _asDouble(dynamic v) {
