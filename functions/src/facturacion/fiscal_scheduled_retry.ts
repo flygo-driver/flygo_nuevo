@@ -15,14 +15,14 @@ const db = () => getFirestore();
 /** Reintento automático Pronesoft (ventana 72 h, máx. 5 intentos). */
 export const scheduledFiscalReintentoPronesoft = onSchedule(
   {
-    schedule: "every 60 minutes",
+    schedule: "every 15 minutes",
     secrets: pronesoftRuntimeSecrets,
     timeoutSeconds: 540,
   },
   async () => {
-    const idsError = await listarViajesFiscalesPendientesReintento(40);
+    const idsError = await listarViajesFiscalesPendientesReintento(200);
     const idsVencimiento =
-      await listarViajesFiscalesPendientesAutoE32Vencimiento(40);
+      await listarViajesFiscalesPendientesAutoE32Vencimiento(200);
 
     if (idsError.length === 0 && idsVencimiento.length === 0) {
       logger.info("[scheduledFiscalReintento] sin pendientes");

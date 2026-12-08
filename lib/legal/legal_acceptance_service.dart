@@ -24,11 +24,24 @@ class LegalAcceptanceService {
     }
   }
 
+  /// Falla si no se registra auditoría Ley 126-02 en servidor (`terms_acceptances`).
   static Future<void> saveAcceptance({
     required String uid,
     String version = kTermsVersion,
     String termsAuditVersion = kTermsAuditVersion,
   }) async {
+    try {
+      await TermsAcceptanceService.registrarViaCallable(
+        termsVersion: termsAuditVersion,
+      );
+    } catch (e, st) {
+      debugPrint('[LEGAL] terms_acceptances callable falló: $e\n$st');
+      throw StateError(
+        'No se pudo registrar la aceptación legal en el servidor. '
+        'Verificá tu conexión e inténtalo de nuevo.',
+      );
+    }
+
     final now = Timestamp.now();
     await _db.collection('usuarios').doc(uid).set(
       {
@@ -42,15 +55,6 @@ class LegalAcceptanceService {
       },
       SetOptions(merge: true),
     );
-
-    try {
-      await TermsAcceptanceService.registrarViaCallable(
-        termsVersion: termsAuditVersion,
-      );
-    } catch (e, st) {
-      // Firestore ya tiene aceptacionTerminos; no bloquear entrada a la app si falla auditoría.
-      debugPrint('[LEGAL] terms_acceptances callable (no bloquea): $e\n$st');
-    }
   }
 
   static Future<void> saveAcceptanceForCurrentUser({

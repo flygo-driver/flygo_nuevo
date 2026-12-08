@@ -45,14 +45,13 @@ class _TermsPolicyScreenState extends State<TermsPolicyScreen> {
       } else {
         Navigator.of(context).maybePop();
       }
-    } catch (_) {
+    } catch (e) {
       if (!mounted) return;
+      final String msg = e is StateError && (e.message?.isNotEmpty ?? false)
+          ? e.message!
+          : 'No se pudo completar la aceptación en este momento. Inténtalo de nuevo.';
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'No se pudo completar la aceptación en este momento. Inténtalo de nuevo.',
-          ),
-        ),
+        SnackBar(content: Text(msg)),
       );
     } finally {
       if (mounted) setState(() => _saving = false);
