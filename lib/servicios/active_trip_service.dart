@@ -974,11 +974,22 @@ class ActiveTripService {
 
   /// Sembrar id para banner «Retomar» tras cold start sin overlay.
   /// Reserva lejana en home: sin banner «Retomar», sin bloqueo de overlay.
-  static void liberarReservaProgramadaLejanaEnHome({String? viajeId}) {
+  static void liberarReservaProgramadaLejanaEnHome({
+    String? viajeId,
+    Map<String, dynamic>? docHint,
+  }) {
     final String id = (viajeId ?? '').trim();
+    Map<String, dynamic>? d = docHint;
+    if (d == null && id.isNotEmpty) {
+      d = peekResumenViajeCliente(id);
+    }
+    final bool esLejana =
+        d != null && ViajePoolTaxistaGate.esReservaProgramadaLejana(d);
     if (clienteBlindajeEntradaViajeEnCurso) {
       final String op = _viajeOperativoClienteConocido.trim();
-      if (op.isNotEmpty && (id.isEmpty || id == op)) {
+      if (esLejana) {
+        cerrarBlindajeEntradaViajeEnCurso();
+      } else if (op.isNotEmpty && (id.isEmpty || id == op)) {
         print(
           '[VIAJE_ACTIVO] liberarReservaProgramada omitido (blindaje entrada) id=$id',
         );

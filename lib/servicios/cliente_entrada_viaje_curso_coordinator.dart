@@ -16,12 +16,15 @@ import 'package:flygo_nuevo/servicios/navigation_service.dart';
 abstract final class ClienteEntradaViajeCursoCoordinator {
   ClienteEntradaViajeCursoCoordinator._();
 
-  /// Copia exacta de la lógica histórica en [ProgramarViaje] (pre-fiscal).
+  /// Sembrar overlay solo cuando la confirmación abre viaje en curso (no reserva lejana).
   static bool debeSembrarTrasCrear({
     required bool viajeOverlayInmediato,
     required bool viajeInmediato,
   }) =>
-      viajeOverlayInmediato || viajeInmediato;
+      debeAbrirOverlayTrasCrear(
+        viajeOverlayInmediato: viajeOverlayInmediato,
+        viajeInmediato: viajeInmediato,
+      );
 
   /// `true` → overlay vía [abrirTrasConfirmarInmediato]; `false` → reserva/programado.
   ///

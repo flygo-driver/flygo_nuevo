@@ -2003,11 +2003,26 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
         _snack('✅ Viaje creado — #${id.substring(0, 6)}');
       }
 
-      if (ClienteEntradaViajeCursoCoordinator.debeSembrarTrasCrear(
-        viajeOverlayInmediato: viajeOverlayInmediato,
-        viajeInmediato: viajeInmediato,
-      )) {
-        ClienteEntradaViajeCursoCoordinator.sembrarTrasCrearViaje(id);
+      if (viajeOverlayInmediato || viajeInmediato) {
+        if (ClienteEntradaViajeCursoCoordinator.debeSembrarTrasCrear(
+          viajeOverlayInmediato: viajeOverlayInmediato,
+          viajeInmediato: viajeInmediato,
+        )) {
+          ClienteEntradaViajeCursoCoordinator.sembrarTrasCrearViaje(id);
+        }
+      } else {
+        ActiveTripService.liberarReservaProgramadaLejanaEnHome(
+          viajeId: id,
+          docHint: <String, dynamic>{
+            'programado': true,
+            'esAhora': false,
+            'activo': false,
+            'estado': 'pendiente',
+            'fechaHora': fs.Timestamp.fromDate(fechaHoraViaje),
+            'publishAt': fs.Timestamp.fromDate(publishAtArg!),
+            'acceptAfter': fs.Timestamp.fromDate(acceptAfterArg!),
+          },
+        );
       }
       if (viajeOverlayInmediato || viajeInmediato) {
         if (mounted) setState(() => _cargando = false);

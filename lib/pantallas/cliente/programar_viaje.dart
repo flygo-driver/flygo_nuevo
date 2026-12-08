@@ -2781,11 +2781,26 @@ class _ProgramarViajeState extends State<ProgramarViaje>
           _mensajeCreandoViaje = 'Listo — abriendo tu viaje…';
         });
       }
-      if (ClienteEntradaViajeCursoCoordinator.debeSembrarTrasCrear(
-        viajeOverlayInmediato: viajeOverlayInmediato,
-        viajeInmediato: viajeInmediato,
-      )) {
-        ClienteEntradaViajeCursoCoordinator.sembrarTrasCrearViaje(id);
+      if (viajeOverlayInmediato || viajeInmediato) {
+        if (ClienteEntradaViajeCursoCoordinator.debeSembrarTrasCrear(
+          viajeOverlayInmediato: viajeOverlayInmediato,
+          viajeInmediato: viajeInmediato,
+        )) {
+          ClienteEntradaViajeCursoCoordinator.sembrarTrasCrearViaje(id);
+        }
+      } else {
+        ActiveTripService.liberarReservaProgramadaLejanaEnHome(
+          viajeId: id,
+          docHint: <String, dynamic>{
+            'programado': true,
+            'esAhora': false,
+            'activo': false,
+            'estado': 'pendiente',
+            'fechaHora': fs.Timestamp.fromDate(fechaProgramadaUtc),
+            'publishAt': fs.Timestamp.fromDate(publishAt),
+            'acceptAfter': fs.Timestamp.fromDate(acceptAfter),
+          },
+        );
       }
       if (viajeOverlayInmediato || viajeInmediato) {
         if (mounted) {

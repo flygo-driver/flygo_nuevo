@@ -44,6 +44,29 @@ void main() {
       );
     });
 
+    test(
+      'poolLeadMinutesProgramado — exactamente 45 min es casi inmediato; 46 no',
+      () {
+        final DateTime now = DateTime(2026, 8, 12, 10, 0).toUtc();
+        final DateTime pickup45 = now.add(
+          const Duration(minutes: TripPublishWindows.poolLeadMinutesProgramado),
+        );
+        final DateTime pickup46 = now.add(
+          const Duration(
+            minutes: TripPublishWindows.poolLeadMinutesProgramado + 1,
+          ),
+        );
+        expect(
+          TripPublishWindows.esProgramadoRecogidaCasiInmediata(pickup45, now),
+          isTrue,
+        );
+        expect(
+          TripPublishWindows.esProgramadoRecogidaCasiInmediata(pickup46, now),
+          isFalse,
+        );
+      },
+    );
+
     test('clienteDebeAbrirOverlayTrasConfirmar — programar mañana espera', () {
       final DateTime now = DateTime(2026, 8, 12, 10, 0).toUtc();
       final DateTime pickupManana = now.add(const Duration(days: 1));

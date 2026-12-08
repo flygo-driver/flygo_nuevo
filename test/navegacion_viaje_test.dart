@@ -1,7 +1,10 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flygo_nuevo/servicios/active_trip_service.dart';
 import 'package:flygo_nuevo/servicios/cliente_entrada_viaje_curso_coordinator.dart';
 import 'package:flygo_nuevo/widgets/cliente/cliente_rnc_credito_fiscal_field.dart';
+import 'package:flygo_nuevo/utils/trip_publish_windows.dart';
+import 'package:flygo_nuevo/utils/viaje_pool_taxista_gate.dart';
 
 void main() {
   tearDown(ActiveTripService.reiniciarEstadoCreacionViajePruebas);
@@ -121,6 +124,43 @@ void main() {
         isFalse,
         reason: 'Programado lejano → confirmación, no overlay',
       );
+      expect(
+        ClienteEntradaViajeCursoCoordinator.debeSembrarTrasCrear(
+          viajeOverlayInmediato: false,
+          viajeInmediato: false,
+        ),
+        isFalse,
+        reason: 'Programado lejano no debe sembrar blindaje de entrada',
+      );
+    });
+
+    test('programado lejano libera blindaje erróneo — no mantiene overlay', () {
+      const String viajeId = 'viaje_mock_programado_lejano';
+      final DateTime now = DateTime.now().toUtc();
+      final DateTime pickup = now.add(const Duration(days: 1));
+      final DateTime publishAt =
+          TripPublishWindows.poolOpensAtForScheduledPickup(pickup, now);
+      final Map<String, dynamic> docHint = <String, dynamic>{
+        'programado': true,
+        'esAhora': false,
+        'activo': false,
+        'estado': 'pendiente',
+        'fechaHora': Timestamp.fromDate(pickup),
+        'publishAt': Timestamp.fromDate(publishAt),
+        'acceptAfter': Timestamp.fromDate(publishAt),
+      };
+      expect(ViajePoolTaxistaGate.esReservaProgramadaLejana(docHint), isTrue);
+
+      ActiveTripService.sembrarEntradaViajeCursoTrasConfirmarPruebas(viajeId);
+      expect(ActiveTripService.clienteBlindajeEntradaViajeEnCurso, isTrue);
+
+      ActiveTripService.liberarReservaProgramadaLejanaEnHome(
+        viajeId: viajeId,
+        docHint: docHint,
+      );
+      expect(ActiveTripService.clienteBlindajeEntradaViajeEnCurso, isFalse);
+      expect(ActiveTripService.viajeOperativoClienteConocido, isEmpty);
+      expect(ActiveTripService.debeMantenerOverlayViajeEnShell, isFalse);
     });
 
     test('blindaje impide cancelar overlay aunque bootstrap use forzar', () {
