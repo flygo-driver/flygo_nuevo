@@ -130,13 +130,22 @@ class _ViajeProgramadoConfirmacionState
     );
 
     try {
+      _navegoAlMapa = true;
       if (vid.isNotEmpty) {
-        ActiveTripService.sembrarBootstrapViajeCliente(vid, _datosLocales());
+        ActiveTripService.liberarReservaProgramadaLejanaEnHome(
+          viajeId: vid,
+          docHint: _datosLocales(),
+          salidaReservaExplicita: true,
+        );
+      } else {
+        ActiveTripService.cancelarMantenimientoOverlayViaje();
+        ClienteShellNavBridge.ocultarViajeEnCursoEnShell();
       }
 
       await NavigationService.salirReservaProgramadaAlInicioCliente(
         viajeId: vid,
         forzarLimpiarViajeActivo: forzarLimpiarViajeActivo,
+        docHint: vid.isNotEmpty ? _datosLocales() : null,
         context: mounted ? context : null,
       );
     } catch (e) {
@@ -148,6 +157,30 @@ class _ViajeProgramadoConfirmacionState
           duration: const Duration(seconds: 4),
         ),
       );
+    } finally {
+      _saliendoAlInicio = false;
+      if (mounted) setState(() {});
+    }
+  }
+
+  Future<void> _salirAlInicioTrasCancelarReserva(String uid) async {
+    if (_saliendoAlInicio) return;
+    _saliendoAlInicio = true;
+    if (mounted) setState(() {});
+    try {
+      await NavigationService.salirReservaProgramadaAlInicioCliente(
+        viajeId: widget.viajeId.trim(),
+        forzarLimpiarViajeActivo: true,
+        context: mounted ? context : null,
+      ).timeout(const Duration(seconds: 12));
+    } catch (e) {
+      print('[VIAJE_ACTIVO] salirTrasCancelarReserva fallback: $e');
+      ShellTabController.clienteIrAInicio();
+      ClienteShellNavBridge.popAllTabRoutes();
+      ActiveTripService.notificarRebuildShell();
+      if (mounted && Navigator.of(context).canPop()) {
+        Navigator.of(context).pop();
+      }
     } finally {
       _saliendoAlInicio = false;
       if (mounted) setState(() {});
@@ -220,7 +253,7 @@ class _ViajeProgramadoConfirmacionState
           uidCliente: user.uid,
           motivo: _motivoCancelacionFirestore(fase),
           docHint: docHint,
-        );
+        ).timeout(const Duration(seconds: 25));
       } else {
         await ViajesRepo.cancelarPorCliente(
           viajeId: widget.viajeId,
@@ -228,6 +261,11 @@ class _ViajeProgramadoConfirmacionState
           motivo: _motivoCancelacionFirestore(fase),
         ).timeout(const Duration(seconds: 20));
       }
+
+      await ActiveTripService.completarSalidaHomeTrasCancelarViajeCliente(
+        widget.viajeId,
+        uid: user.uid,
+      );
 
       if (!mounted) return;
       setState(() {
@@ -243,13 +281,12 @@ class _ViajeProgramadoConfirmacionState
           backgroundColor: Color(0xFF2E7D32),
         ),
       );
-      if (mounted) setState(() => _cancelando = false);
       if (!mounted) return;
       if (widget.desdeListaReservas) {
         Navigator.of(context).pop();
         return;
       }
-      await _volverAlInicioDesdeReserva(forzarLimpiarViajeActivo: true);
+      await _salirAlInicioTrasCancelarReserva(user.uid);
     } catch (e) {
       if (!mounted) return;
       final String msg = ViajesRepo.mensajeErrorCancelarCliente(e);
@@ -268,10 +305,14 @@ class _ViajeProgramadoConfirmacionState
               backgroundColor: Color(0xFF2E7D32),
             ),
           );
+          await ActiveTripService.completarSalidaHomeTrasCancelarViajeCliente(
+            widget.viajeId,
+            uid: user.uid,
+          );
           if (widget.desdeListaReservas) {
-            Navigator.of(context).pop();
+            if (mounted) Navigator.of(context).pop();
           } else {
-            await _volverAlInicioDesdeReserva(forzarLimpiarViajeActivo: true);
+            await _salirAlInicioTrasCancelarReserva(user.uid);
           }
           return;
         }
@@ -612,20 +653,46 @@ class _ViajeProgramadoConfirmacionState
   }
 
   void _abrirOverlayMapaViajeOnce() {
-    if (_navegoAlMapa) return;
+    if (_navegoAlMapa || _saliendoAlInicio) return;
+    final String? uidCliente = FirebaseAuth.instance.currentUser?.uid;
+    final Map<String, dynamic> hint = _datosLocales();
+    if (uidCliente != null &&
+        ViajePoolTaxistaGate.colaClienteNoCompiteConPedidoAhora(
+          hint,
+          uidCliente.trim(),
+        )) {
+      return;
+    }
+    if (ViajePoolTaxistaGate.esReservaProgramadaLejana(hint)) {
+      return;
+    }
+    if (hint['programado'] == true &&
+        hint['esAhora'] != true &&
+        !ViajePoolTaxistaGate.ventanaPublicacionYAceptacionOk(hint)) {
+      return;
+    }
     _navegoAlMapa = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
+      if (!mounted || _saliendoAlInicio) return;
       final String vid = widget.viajeId.trim();
       if (vid.isEmpty) return;
+      final Map<String, dynamic> d = _viajeDocCache ?? hint;
+      final String uid = (uidCliente ?? '').trim();
+      if (uid.isNotEmpty &&
+          ViajePoolTaxistaGate.colaClienteNoCompiteConPedidoAhora(d, uid)) {
+        return;
+      }
+      if (ViajePoolTaxistaGate.esReservaProgramadaLejana(d)) {
+        return;
+      }
       ActiveTripService.marcarClienteCreandoViaje();
-      ClienteEntradaViajeCursoCoordinator.sembrarTrasCrearViaje(vid);
-      ActiveTripService.cancelarForzarInicioClienteShell();
       unawaited(() async {
         try {
-          await NavigationService.clearAndGoViajeEnCursoCliente(
+          await ClienteEntradaViajeCursoCoordinator.abrirOverlaySiPolicyOperativo(
+            viajeId: vid,
+            viajeDoc: d,
+            uidCliente: uid.isNotEmpty ? uid : null,
             preNav: Navigator.of(context, rootNavigator: true),
-            forzarReabrir: true,
           );
         } finally {
           ActiveTripService.desmarcarClienteCreandoViaje();

@@ -3,8 +3,10 @@
 import 'package:flutter/material.dart';
 
 import 'package:flygo_nuevo/servicios/active_trip_service.dart';
+import 'package:flygo_nuevo/servicios/cliente_modo_viaje_policy.dart';
 import 'package:flygo_nuevo/servicios/cliente_shell_nav_bridge.dart';
 import 'package:flygo_nuevo/servicios/navigation_service.dart';
+import 'package:flygo_nuevo/utils/trip_publish_windows.dart';
 
 /// **Único punto de entrada** cliente: confirmar viaje «ahora» → [ViajeEnCursoCliente].
 ///
@@ -36,9 +38,70 @@ abstract final class ClienteEntradaViajeCursoCoordinator {
   }) =>
       viajeOverlayInmediato || viajeInmediato;
 
-  /// Sembrar estado **sincrónico** justo tras `crearViajePendiente` (antes de más `await`).
-  static void sembrarTrasCrearViaje(String viajeId) {
-    ActiveTripService.clientePrepararEntradaViajeEnCursoTrasConfirmar(viajeId);
+  /// Recogida + tab: misma regla que [TripPublishWindows.clienteDebeAbrirOverlayTrasConfirmar].
+  static bool debeAbrirOverlayTrasCrearConPickup({
+    required bool viajeOverlayInmediato,
+    required bool viajeInmediato,
+    required DateTime fechaHoraPickup,
+    String tipoServicio = 'normal',
+  }) {
+    if (!debeAbrirOverlayTrasCrear(
+      viajeOverlayInmediato: viajeOverlayInmediato,
+      viajeInmediato: viajeInmediato,
+    )) {
+      return false;
+    }
+    final DateTime nowUtc = DateTime.now().toUtc();
+    final bool tabAhora = viajeOverlayInmediato && !viajeInmediato;
+    return TripPublishWindows.clienteDebeAbrirOverlayTrasConfirmar(
+      pickupUtc: fechaHoraPickup.toUtc(),
+      nowUtc: nowUtc,
+      tabAhora: tabAhora,
+      tipoServicio: tipoServicio,
+    );
+  }
+
+  /// Sembrar estado **sincrónico** (solo uso interno del coordinador).
+  static void sembrarTrasCrearViaje(
+    String viajeId, {
+    Map<String, dynamic>? docHint,
+  }) {
+    ActiveTripService.clientePrepararEntradaViajeEnCursoTrasConfirmar(
+      viajeId,
+      docHint: docHint,
+    );
+  }
+
+  /// Reserva/programado: pantalla de espera, sin overlay operativo.
+  static void prepararReservaTrasCrear({
+    required String viajeId,
+    required Map<String, dynamic> docHint,
+  }) {
+    ActiveTripService.liberarReservaProgramadaLejanaEnHome(
+      viajeId: viajeId,
+      docHint: docHint,
+      salidaReservaExplicita: true,
+    );
+  }
+
+  /// Pool abierto en reserva → overlay operativo (Fase D / confirmación programada).
+  static Future<void> abrirOverlaySiPolicyOperativo({
+    required String viajeId,
+    required Map<String, dynamic> viajeDoc,
+    String? uidCliente,
+    NavigatorState? preNav,
+  }) async {
+    final bool operativo = ClienteModoViajePolicy.debeMostrarOverlayOperativo(
+      viajeDoc: viajeDoc,
+      uidCliente: uidCliente,
+    );
+    if (!operativo) return;
+    sembrarTrasCrearViaje(viajeId, docHint: viajeDoc);
+    ActiveTripService.cancelarForzarInicioClienteShell();
+    await NavigationService.clearAndGoViajeEnCursoCliente(
+      preNav: preNav,
+      forzarReabrir: true,
+    );
   }
 
   /// Abre overlay de viaje en curso (tab inicio + pantalla completa).
@@ -47,8 +110,11 @@ abstract final class ClienteEntradaViajeCursoCoordinator {
     required DateTime fechaHoraPickup,
     NavigatorState? preNav,
     NavigatorState? preNavRaiz,
+    bool sembrarEstado = false,
   }) {
-    sembrarTrasCrearViaje(viajeId);
+    if (sembrarEstado) {
+      sembrarTrasCrearViaje(viajeId);
+    }
     return NavigationService.navegarTrasConfirmarViajeInmediatoCliente(
       viajeId: viajeId,
       fechaHoraPickup: fechaHoraPickup,
@@ -69,18 +135,20 @@ abstract final class ClienteEntradaViajeCursoCoordinator {
     String tipoServicio = 'normal',
     NavigatorState? preNav,
     NavigatorState? preNavRaiz,
+    Map<String, dynamic>? docHintTrasCrear,
   }) async {
-    if (debeSembrarTrasCrear(
+    final bool abrirViajeEnCurso = debeAbrirOverlayTrasCrearConPickup(
       viajeOverlayInmediato: viajeOverlayInmediato,
       viajeInmediato: viajeInmediato,
-    )) {
-      sembrarTrasCrearViaje(viajeId);
-    }
-
-    final bool abrirViajeEnCurso = debeAbrirOverlayTrasCrear(
-      viajeOverlayInmediato: viajeOverlayInmediato,
-      viajeInmediato: viajeInmediato,
+      fechaHoraPickup: fechaHoraPickup,
+      tipoServicio: tipoServicio,
     );
+
+    if (abrirViajeEnCurso) {
+      sembrarTrasCrearViaje(viajeId, docHint: docHintTrasCrear);
+    } else if (docHintTrasCrear != null && docHintTrasCrear.isNotEmpty) {
+      prepararReservaTrasCrear(viajeId: viajeId, docHint: docHintTrasCrear);
+    }
 
     /// Overlay + pop del formulario **antes** de awaits de navegación: si no,
     /// [ProgramarViaje] tapa el shell con el spinner y parece «cargando en home».
@@ -99,6 +167,7 @@ abstract final class ClienteEntradaViajeCursoCoordinator {
         fechaHoraPickup: fechaHoraPickup,
         preNav: preNav,
         preNavRaiz: preNavRaiz,
+        sembrarEstado: false,
       );
     } else {
       await NavigationService.navegarTrasCrearViajeCliente(

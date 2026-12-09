@@ -17,6 +17,7 @@ import 'package:flygo_nuevo/servicios/navigation_service.dart';
 import 'package:flygo_nuevo/servicios/rai_local_read_cache.dart';
 import 'package:flygo_nuevo/servicios/viajes_repo.dart';
 import 'package:flygo_nuevo/utils/calculos/estados.dart';
+import 'package:flygo_nuevo/servicios/cliente_modo_viaje_policy.dart';
 import 'package:flygo_nuevo/utils/viaje_pool_taxista_gate.dart';
 
 /// Servicio central para shells y pantallas de “solicitud / home”.
@@ -109,6 +110,12 @@ class ActiveTripService {
   /// Mantiene el overlay de “viaje en curso” en el shell aunque el stream diga
   /// `false` (p. ej. transición a factura).
   static void mantenerOverlayViajeEnShell(Duration duracion) {
+    if (suprimeOverlayReservaLejanaEnHome) {
+      print(
+        '[VIAJE_ACTIVO] mantenerOverlayViajeEnShell omitido (reserva lejana home)',
+      );
+      return;
+    }
     final int hasta =
         DateTime.now().add(duracion).millisecondsSinceEpoch;
     final bool overlayTtlYaActivo = debeMantenerOverlayViajeEnShell;
@@ -122,11 +129,14 @@ class ActiveTripService {
     }
   }
 
-  static bool get debeMantenerOverlayViajeEnShell =>
-      DateTime.now().millisecondsSinceEpoch < _mantenerOverlayViajeHastaMs;
+  static bool get debeMantenerOverlayViajeEnShell {
+    if (suprimeOverlayReservaLejanaEnHome) return false;
+    return DateTime.now().millisecondsSinceEpoch < _mantenerOverlayViajeHastaMs;
+  }
 
   static int _clienteFlujoSolicitudViajeDepth = 0;
   static int _clienteCreandoViajeDepth = 0;
+  static int _clienteCreandoReservaProgramadaDepth = 0;
 
   /// Entre «Confirmar viaje» y navegación a [ViajeEnCursoCliente]: el shell no
   /// debe interpretar stream vacío como «volver al home».
@@ -151,8 +161,32 @@ class ActiveTripService {
     notificarRebuildShell();
   }
 
+  /// Mientras `crearViajePendiente` arma una reserva futura: no forzar overlay.
+  static bool get clienteCreandoReservaProgramada =>
+      _clienteCreandoReservaProgramadaDepth > 0;
+
+  static void marcarClienteCreandoReservaProgramada() {
+    _clienteCreandoReservaProgramadaDepth++;
+    notificarRebuildShell();
+    print(
+      '[VIAJE_ACTIVO] marcarClienteCreandoReservaProgramada '
+      'depth=$_clienteCreandoReservaProgramadaDepth',
+    );
+  }
+
+  static void desmarcarClienteCreandoReservaProgramada() {
+    if (_clienteCreandoReservaProgramadaDepth <= 0) return;
+    _clienteCreandoReservaProgramadaDepth--;
+    notificarRebuildShell();
+    print(
+      '[VIAJE_ACTIVO] desmarcarClienteCreandoReservaProgramada '
+      'depth=$_clienteCreandoReservaProgramadaDepth',
+    );
+  }
+
   /// Regla única para [ClienteShell]: no quitar overlay por stream intermedio.
   static bool clienteShellMantenerEntradaViajePeseAStreamInactivo() {
+    if (clienteCreandoReservaProgramada) return false;
     return clienteCreandoViaje ||
         clienteBlindajeEntradaViajeEnCurso ||
         retomarClienteEnCurso ||
@@ -209,7 +243,10 @@ class ActiveTripService {
 
   /// Justo tras crear el viaje: permite overlay **antes** del primer `await` de
   /// navegación (mientras [ProgramarViaje] sigue contando como «cotización»).
-  static void clientePrepararEntradaViajeEnCursoTrasConfirmar(String viajeId) {
+  static void clientePrepararEntradaViajeEnCursoTrasConfirmar(
+    String viajeId, {
+    Map<String, dynamic>? docHint,
+  }) {
     final String id = viajeId.trim();
     if (id.isEmpty) return;
     if (flujoPostViajeClienteActivo &&
@@ -217,10 +254,27 @@ class ActiveTripService {
         _flujoPostViajeClienteViajeId != id) {
       cerrarFlujoPostViajeCliente();
     }
+    final Map<String, dynamic>? d =
+        docHint ?? peekResumenViajeCliente(id);
+    if (d != null &&
+        ViajePoolTaxistaGate.clienteDocIndicaConfirmacionReservaNoOverlay(d)) {
+      sembrarBootstrapViajeCliente(id, d);
+      liberarReservaProgramadaLejanaEnHome(
+        viajeId: id,
+        docHint: d,
+        salidaReservaExplicita: true,
+      );
+      print(
+        '[VIAJE_ACTIVO] clientePrepararEntradaViajeEnCursoTrasConfirmar '
+        'skip reserva/confirmación id=$id',
+      );
+      return;
+    }
+    cancelarSupresionOverlayReservaLejanaEnHome();
     _retomarClienteEnCurso = true;
     _armarBlindajeEntradaViajeEnCurso();
     restablecerClienteFlujoSolicitudViaje();
-    prepararOverlayViajeOperativoCliente(id);
+    prepararOverlayViajeOperativoCliente(id, docHint: d);
     ClienteShellNavBridge.mostrarViajeEnCursoEnShell();
     print(
       '[VIAJE_ACTIVO] clientePrepararEntradaViajeEnCursoTrasConfirmar id=$id',
@@ -236,6 +290,9 @@ class ActiveTripService {
         '${forzar ? ", forzar ignorado" : ""}',
       );
       return;
+    }
+    if (forzar) {
+      _retomarClienteEnCurso = false;
     }
     _mantenerOverlayViajeHastaMs = 0;
     _bloquearShellSinViajeHastaMs = 0;
@@ -263,8 +320,11 @@ class ActiveTripService {
     required String uid,
     String? viajeId,
     bool forzarLimpieza = false,
+    bool salidaReservaProgramada = false,
   }) async {
-    if (!forzarLimpieza && clienteBlindajeEntradaViajeEnCurso) {
+    if (!forzarLimpieza &&
+        !salidaReservaProgramada &&
+        clienteBlindajeEntradaViajeEnCurso) {
       print(
         '[VIAJE_ACTIVO] prepararSalidaClienteAlInicio omitido (blindaje entrada)',
       );
@@ -498,6 +558,19 @@ class ActiveTripService {
     if (d['completado'] == true || EstadosViaje.esTerminal(st)) {
       return false;
     }
+    final ClienteModoPantalla modo = ClienteModoViajePolicy.resolver(
+      viajeDoc: d,
+      uidCliente: u,
+      intencion: ClienteModoViajeIntencion.streamOverlay,
+    );
+    if (modo == ClienteModoPantalla.reservaEspera ||
+        modo == ClienteModoPantalla.homeLibre ||
+        modo == ClienteModoPantalla.postViaje) {
+      return false;
+    }
+    if (modo == ClienteModoPantalla.turismoEspera) {
+      return true;
+    }
     if (ViajePoolTaxistaGate.viajeDocDebeMostrarOverlayShell(d, u)) {
       return true;
     }
@@ -524,8 +597,8 @@ class ActiveTripService {
     return ok;
   }
 
-  /// Emite al cambiar `usuarios/{uid}`, el viaje enlazado o el bloqueo post-aceptación.
-  static Stream<bool> streamTieneViajeActivo(String uid) {
+  /// Cliente/taxista: ¿mostrar overlay operativo? Derivado de [ClienteModoViajePolicy] en cliente.
+  static Stream<bool> streamDeberiaMostrarOverlayOperativo(String uid) {
     final String u = uid.trim();
     if (u.isEmpty) return Stream<bool>.value(false);
 
@@ -585,9 +658,38 @@ class ActiveTripService {
     ).distinct();
   }
 
+  /// Alias histórico (taxista + cliente); preferir [streamDeberiaMostrarOverlayOperativo].
+  static Stream<bool> streamTieneViajeActivo(String uid) =>
+      streamDeberiaMostrarOverlayOperativo(uid);
+
   static Future<bool> _evalTieneViajeActivoStream(String u) async {
+    if (clienteCreandoReservaProgramada) {
+      print(
+        '[VIAJE_ACTIVO] ActiveTripService.streamTieneViajeActivo($u) '
+        '→ false (creando reserva programada)',
+      );
+      return false;
+    }
+    if (await _overlaySuprimidoParaReservaLejanaEnHome(u)) {
+      print(
+        '[VIAJE_ACTIVO] ActiveTripService.streamTieneViajeActivo($u) '
+        '→ false (reserva lejana en home, overlay suprimido)',
+      );
+      return false;
+    }
     if (clienteShellMantenerEntradaViajePeseAStreamInactivo() &&
         viajeOperativoClienteConocido.trim().isNotEmpty) {
+      final String op = viajeOperativoClienteConocido.trim();
+      final Map<String, dynamic>? peek = peekResumenViajeCliente(op);
+      if (peek != null &&
+          ClienteModoViajePolicy.esReservaEspera(
+            viajeDoc: peek,
+            uidCliente: u,
+          )) {
+        liberarReservaProgramadaLejanaEnHome(viajeId: op, docHint: peek);
+        ClienteShellNavBridge.ocultarViajeEnCursoEnShell();
+        return false;
+      }
       return true;
     }
     if (clienteSuprimirOverlayViajeActivo) {
@@ -778,6 +880,22 @@ class ActiveTripService {
             );
             return false;
           }
+          if (ClienteModoViajePolicy.esReservaEspera(
+            viajeDoc: d,
+            uidCliente: u,
+          )) {
+            liberarReservaProgramadaLejanaEnHome(
+              viajeId: vid,
+              docHint: d,
+              salidaReservaExplicita: true,
+            );
+            sembrarBootstrapViajeCliente(vid, d);
+            print(
+              '[VIAJE_ACTIVO] ActiveTripService.streamTieneViajeActivo($u) '
+              '→ false (reserva programada, sin overlay)',
+            );
+            return false;
+          }
           if (CorporativoTaxistaService.esViajeCorporativoAsignado(d, u) &&
               CorporativoTaxistaService.esModoInformativo(d)) {
             unawaited(RaiLocalReadCache.clearActiveTripId(u));
@@ -804,9 +922,73 @@ class ActiveTripService {
   static int _retomarClienteGeneracion = 0;
   static bool _retomarClienteEnCurso = false;
   static int _bannerPausaGraciaHastaMs = 0;
+  static int _suprimirOverlayReservaLejanaEnHomeHastaMs = 0;
+  static String _suprimirOverlayReservaLejanaViajeId = '';
   static final Set<String> _viajesClienteDescartadosSesion = <String>{};
   static final Map<String, Map<String, dynamic>> _bootstrapViajeCliente =
       <String, Map<String, dynamic>>{};
+
+  /// Tras «Volver al inicio» desde reserva: `viajeActivoId` sigue en Firestore
+  /// pero el shell no debe cubrir con [ViajeEnCursoCliente].
+  static bool get suprimeOverlayReservaLejanaEnHome =>
+      DateTime.now().millisecondsSinceEpoch <
+          _suprimirOverlayReservaLejanaEnHomeHastaMs &&
+      _suprimirOverlayReservaLejanaViajeId.isNotEmpty;
+
+  static void _armarSupresionOverlayReservaLejanaEnHome(String viajeId) {
+    final String id = viajeId.trim();
+    if (id.isEmpty) return;
+    _suprimirOverlayReservaLejanaViajeId = id;
+    _suprimirOverlayReservaLejanaEnHomeHastaMs = DateTime.now()
+        .add(const Duration(hours: 24))
+        .millisecondsSinceEpoch;
+    print(
+      '[VIAJE_ACTIVO] supresión overlay reserva lejana en home id=$id',
+    );
+  }
+
+  static bool viajeIdBloqueaOverlayPorReservaLejanaEnHome(String viajeId) {
+    if (!suprimeOverlayReservaLejanaEnHome) return false;
+    return viajeId.trim() == _suprimirOverlayReservaLejanaViajeId;
+  }
+
+  static void cancelarSupresionOverlayReservaLejanaEnHome([String? viajeId]) {
+    final String id = (viajeId ?? '').trim();
+    if (id.isNotEmpty &&
+        _suprimirOverlayReservaLejanaViajeId.isNotEmpty &&
+        id != _suprimirOverlayReservaLejanaViajeId) {
+      final Map<String, dynamic>? peek = peekResumenViajeCliente(id);
+      if (peek != null &&
+          ViajePoolTaxistaGate.clienteDocIndicaConfirmacionReservaNoOverlay(
+            peek,
+          )) {
+        return;
+      }
+      // Reserva suprimida en home, pero el cliente abrió viaje operativo (p. ej. Ahora).
+      _suprimirOverlayReservaLejanaEnHomeHastaMs = 0;
+      _suprimirOverlayReservaLejanaViajeId = '';
+      return;
+    }
+    _suprimirOverlayReservaLejanaEnHomeHastaMs = 0;
+    _suprimirOverlayReservaLejanaViajeId = '';
+  }
+
+  static Future<bool> _overlaySuprimidoParaReservaLejanaEnHome(
+    String uid,
+  ) async {
+    if (!suprimeOverlayReservaLejanaEnHome) return false;
+    try {
+      final DocumentSnapshot<Map<String, dynamic>> uSnap =
+          await _db.collection('usuarios').doc(uid).get();
+      final String vid =
+          (uSnap.data()?['viajeActivoId'] ?? '').toString().trim();
+      if (vid.isEmpty) return false;
+      if (vid != _suprimirOverlayReservaLejanaViajeId) return false;
+      return true;
+    } catch (_) {
+      return suprimeOverlayReservaLejanaEnHome;
+    }
+  }
 
   static bool get flujoPostViajeClienteActivo =>
       _flujoPostViajeClienteViajeId.isNotEmpty;
@@ -847,10 +1029,12 @@ class ActiveTripService {
     final String id = viajeId.trim();
     if (id.isEmpty) return;
     _viajeOperativoClienteConocido = id;
-    final String? uid = FirebaseAuth.instance.currentUser?.uid;
-    if (uid != null && uid.trim().isNotEmpty) {
-      unawaited(RaiLocalReadCache.rememberActiveTripId(uid, id));
-    }
+    try {
+      final String? uid = FirebaseAuth.instance.currentUser?.uid;
+      if (uid != null && uid.trim().isNotEmpty) {
+        unawaited(RaiLocalReadCache.rememberActiveTripId(uid, id));
+      }
+    } catch (_) {}
     if (_flujoPostViajeClienteViajeId.isNotEmpty &&
         _flujoPostViajeClienteViajeId != id) {
       _flujoPostViajeClienteViajeId = '';
@@ -892,8 +1076,21 @@ class ActiveTripService {
     final String vid = resolverViajeIdClienteParaPausa();
     if (vid.isEmpty || viajeClienteDescartadoEnSesion(vid)) return false;
     final Map<String, dynamic>? peek = peekResumenViajeCliente(vid);
+    String uidAuth = '';
+    if (peek != null) {
+      uidAuth =
+          (peek['uidCliente'] ?? peek['clienteId'] ?? '').toString().trim();
+    }
+    if (uidAuth.isEmpty) {
+      try {
+        uidAuth = (FirebaseAuth.instance.currentUser?.uid ?? '').trim();
+      } catch (_) {}
+    }
     return peek != null &&
-        ViajePoolTaxistaGate.esReservaProgramadaLejana(peek);
+        ClienteModoViajePolicy.esReservaEspera(
+          viajeDoc: peek,
+          uidCliente: uidAuth,
+        );
   }
 
   static void activarPausaVoluntariaClienteShell({String? viajeId}) {
@@ -977,25 +1174,51 @@ class ActiveTripService {
   static void liberarReservaProgramadaLejanaEnHome({
     String? viajeId,
     Map<String, dynamic>? docHint,
+    bool salidaReservaExplicita = false,
   }) {
     final String id = (viajeId ?? '').trim();
     Map<String, dynamic>? d = docHint;
     if (d == null && id.isNotEmpty) {
       d = peekResumenViajeCliente(id);
     }
-    final bool esLejana =
-        d != null && ViajePoolTaxistaGate.esReservaProgramadaLejana(d);
-    if (clienteBlindajeEntradaViajeEnCurso) {
-      final String op = _viajeOperativoClienteConocido.trim();
-      if (esLejana) {
-        cerrarBlindajeEntradaViajeEnCurso();
-      } else if (op.isNotEmpty && (id.isEmpty || id == op)) {
-        print(
-          '[VIAJE_ACTIVO] liberarReservaProgramada omitido (blindaje entrada) id=$id',
-        );
-        return;
-      }
+    String uidAuth = '';
+    if (d != null) {
+      uidAuth = (d['uidCliente'] ?? d['clienteId'] ?? '').toString().trim();
     }
+    if (uidAuth.isEmpty) {
+      try {
+        uidAuth = (FirebaseAuth.instance.currentUser?.uid ?? '').trim();
+      } catch (_) {}
+    }
+    bool esLejana = d != null &&
+        ClienteModoViajePolicy.esReservaEspera(
+          viajeDoc: d,
+          uidCliente: uidAuth,
+        );
+    if (salidaReservaExplicita &&
+        id.isNotEmpty &&
+        !esLejana &&
+        d != null &&
+        d['programado'] == true &&
+        d['esAhora'] != true) {
+      esLejana = true;
+    }
+    if (!esLejana && !salidaReservaExplicita) {
+      if (clienteBlindajeEntradaViajeEnCurso) {
+        final String op = _viajeOperativoClienteConocido.trim();
+        if (op.isNotEmpty && (id.isEmpty || id == op)) {
+          print(
+            '[VIAJE_ACTIVO] liberarReservaProgramada omitido (blindaje entrada) id=$id',
+          );
+          return;
+        }
+      }
+      return;
+    }
+    if (clienteBlindajeEntradaViajeEnCurso) {
+      cerrarBlindajeEntradaViajeEnCurso();
+    }
+    _retomarClienteEnCurso = false;
     cancelarForzarInicioClienteShell();
     cancelarMantenimientoOverlayViaje();
     if (id.isNotEmpty) {
@@ -1005,7 +1228,22 @@ class ActiveTripService {
       if (_viajeIdPausaVoluntariaCliente == id) {
         _viajeIdPausaVoluntariaCliente = '';
       }
+      final String st = d != null
+          ? EstadosViaje.normalizar((d['estado'] ?? '').toString())
+          : '';
+      final bool esCancelado =
+          d != null && EstadosViaje.esCancelado(st);
+      if (d != null && d.isNotEmpty && !esCancelado) {
+        sembrarBootstrapViajeCliente(id, d);
+      }
+      if (esCancelado) {
+        _bootstrapViajeCliente.remove(id);
+        cancelarSupresionOverlayReservaLejanaEnHome(id);
+      } else if (esLejana || salidaReservaExplicita) {
+        _armarSupresionOverlayReservaLejanaEnHome(id);
+      }
     }
+    ClienteShellNavBridge.ocultarViajeEnCursoEnShell();
     _bannerPausaGraciaHastaMs = 0;
     notificarRebuildShell();
   }
@@ -1018,12 +1256,23 @@ class ActiveTripService {
     final String id = viajeId.trim();
     if (id.isEmpty || flujoPostViajeClienteBloquea(id)) return;
     final Map<String, dynamic>? d = docHint ?? peekResumenViajeCliente(id);
-    if (d != null &&
-        ViajePoolTaxistaGate.esReservaProgramadaLejana(d)) {
-      liberarReservaProgramadaLejanaEnHome(viajeId: id);
-      if (d.isNotEmpty) sembrarBootstrapViajeCliente(id, d);
-      return;
+    if (d != null) {
+      final String uidAuth =
+          (FirebaseAuth.instance.currentUser?.uid ?? '').trim();
+      final bool soloReservaEnHome = ClienteModoViajePolicy.esReservaEspera(
+        viajeDoc: d,
+        uidCliente: uidAuth,
+      );
+      if (soloReservaEnHome) {
+        liberarReservaProgramadaLejanaEnHome(
+          viajeId: id,
+          docHint: d,
+          salidaReservaExplicita: true,
+        );
+        return;
+      }
     }
+    cancelarSupresionOverlayReservaLejanaEnHome(id);
     registrarViajeOperativoCliente(id);
     cancelarForzarInicioClienteShell();
     _viajeIdPausaVoluntariaCliente = '';
@@ -1063,7 +1312,10 @@ class ActiveTripService {
           final Map<String, dynamic>? peek =
               peekResumenViajeCliente(cached);
           if (peek != null &&
-              ViajePoolTaxistaGate.esReservaProgramadaLejana(peek)) {
+              ClienteModoViajePolicy.esReservaEspera(
+                viajeDoc: peek,
+                uidCliente: u,
+              )) {
             liberarReservaProgramadaLejanaEnHome(viajeId: cached);
             return cached;
           }
@@ -1074,7 +1326,7 @@ class ActiveTripService {
       }
       final Map<String, dynamic> d = doc.data() ?? <String, dynamic>{};
       if (!viajeDocCuentaComoSeguimientoParaUsuario(d, u)) return null;
-      if (ViajePoolTaxistaGate.clienteDebeVerConfirmacionProgramado(d)) {
+      if (ClienteModoViajePolicy.esReservaEspera(viajeDoc: d, uidCliente: u)) {
         sembrarBootstrapViajeCliente(doc.id, d);
         unawaited(RaiLocalReadCache.rememberActiveTripId(u, doc.id));
         liberarReservaProgramadaLejanaEnHome(viajeId: doc.id);
@@ -1097,6 +1349,37 @@ class ActiveTripService {
       _viajesClienteDescartadosSesion.contains(viajeId.trim());
 
   static void markClienteTripScreenMounted() {
+    if (suprimeOverlayReservaLejanaEnHome) {
+      print(
+        '[VIAJE_ACTIVO] markClienteTripScreenMounted ignorado (reserva lejana en home)',
+      );
+      cancelarMantenimientoOverlayViaje();
+      ClienteShellNavBridge.ocultarViajeEnCursoEnShell();
+      notificarRebuildShell();
+      return;
+    }
+    final String conocido = _viajeOperativoClienteConocido.trim();
+    if (conocido.isNotEmpty) {
+      final Map<String, dynamic>? peek =
+          peekResumenViajeCliente(conocido);
+      String uidBanner = '';
+      if (peek != null) {
+        uidBanner =
+            (peek['uidCliente'] ?? peek['clienteId'] ?? '').toString().trim();
+      }
+      if (peek != null &&
+          ClienteModoViajePolicy.esReservaEspera(
+            viajeDoc: peek,
+            uidCliente: uidBanner,
+          )) {
+        liberarReservaProgramadaLejanaEnHome(
+          viajeId: conocido,
+          docHint: peek,
+          salidaReservaExplicita: true,
+        );
+        return;
+      }
+    }
     _retomarClienteEnCurso = true;
     _retomarClienteGeneracion++;
     cerrarBlindajeEntradaViajeEnCurso();
@@ -1219,6 +1502,7 @@ class ActiveTripService {
     final String id = viajeId.trim();
     final String u = uid.trim();
     if (id.isEmpty || u.isEmpty) return false;
+    if (viajeClienteDescartadoEnSesion(id)) return false;
     try {
       final DocumentSnapshot<Map<String, dynamic>> vSnap =
           await _db.collection('viajes').doc(id).get();
@@ -1322,6 +1606,277 @@ class ActiveTripService {
     return DateTime.now().difference(t) < const Duration(minutes: 3);
   }
 
+  /// Quita blindaje/overlay si la sesión ya no corresponde a un viaje en ruta.
+  static void limpiarBanderasSesionViajeCliente() {
+    cerrarBlindajeEntradaViajeEnCurso();
+    _retomarClienteEnCurso = false;
+    restablecerClienteCreandoViaje();
+    cancelarMantenimientoOverlayViaje(forzar: true);
+    cancelarForzarInicioClienteShell();
+    _viajeOperativoClienteConocido = '';
+    ClienteShellNavBridge.ocultarViajeEnCursoEnShell();
+    notificarRebuildShell();
+    print('[VIAJE_ACTIVO] limpiarBanderasSesionViajeCliente');
+  }
+
+  /// Firestore primero: si no hay viaje operativo, no dejar RAM bloqueando Ahora.
+  static Future<void> coherentizarSesionClienteConFirestoreParaNuevoViaje(
+    String uid,
+  ) async {
+    final String u = uid.trim();
+    if (u.isEmpty) return;
+    final bool impide = await clienteViajeActivoImpideNuevoPedido(
+      u,
+      nuevoEsAhora: true,
+      soloEnlaceRapido: true,
+    );
+    if (!impide) {
+      limpiarBanderasSesionViajeCliente();
+    }
+  }
+
+  /// Si `viajeActivoId` es reserva/cola (no taxi en ruta), quita blindaje y overlay.
+  static Future<void> liberarSesionClienteSiViajeEnColaReserva(String uid) async {
+    final String u = uid.trim();
+    if (u.isEmpty) return;
+
+    Future<Map<String, dynamic>?> leerDoc(String id) async {
+      final String vid = id.trim();
+      if (vid.isEmpty) return null;
+      try {
+        final DocumentSnapshot<Map<String, dynamic>> vSnap =
+            await _db.collection('viajes').doc(vid).get();
+        if (vSnap.exists) return vSnap.data();
+      } catch (e) {
+        print('[VIAJE_ACTIVO] liberarSesionSiColaReserva doc/$vid: $e');
+      }
+      return peekResumenViajeCliente(vid);
+    }
+
+    String viajeActivo = '';
+    String siguiente = '';
+    try {
+      final DocumentSnapshot<Map<String, dynamic>> userSnap =
+          await _db.collection('usuarios').doc(u).get();
+      final Map<String, dynamic>? ud = userSnap.data();
+      viajeActivo = (ud?['viajeActivoId'] ?? '').toString().trim();
+      siguiente = (ud?['siguienteViajeId'] ?? '').toString().trim();
+    } catch (e) {
+      print('[VIAJE_ACTIVO] liberarSesionSiColaReserva usuario: $e');
+      viajeActivo = _viajeOperativoClienteConocido.trim();
+      if (viajeActivo.isEmpty) {
+        try {
+          viajeActivo =
+              (await RaiLocalReadCache.lastKnownActiveTripId(u) ?? '').trim();
+        } catch (_) {}
+      }
+    }
+
+    Map<String, dynamic>? dActivo = await leerDoc(viajeActivo);
+    if (dActivo != null &&
+        ViajePoolTaxistaGate.colaClienteNoCompiteConPedidoAhora(dActivo, u)) {
+      _limpiarFlagsSesionParaNuevoPedidoConReservaParalela(
+        uid: u,
+        viajeId: viajeActivo,
+        doc: dActivo,
+      );
+      return;
+    }
+
+    if (dActivo == null &&
+        viajeActivo.isEmpty &&
+        siguiente.isNotEmpty) {
+      final Map<String, dynamic>? dSig = await leerDoc(siguiente);
+      if (dSig != null &&
+          ViajePoolTaxistaGate.colaClienteNoCompiteConPedidoAhora(dSig, u)) {
+        _limpiarFlagsSesionParaNuevoPedidoConReservaParalela(
+          uid: u,
+          viajeId: siguiente,
+          doc: dSig,
+        );
+      }
+    }
+  }
+
+  static void _limpiarFlagsSesionParaNuevoPedidoConReservaParalela({
+    required String uid,
+    required String viajeId,
+    required Map<String, dynamic> doc,
+  }) {
+    cerrarBlindajeEntradaViajeEnCurso();
+    _retomarClienteEnCurso = false;
+    restablecerClienteCreandoViaje();
+    cancelarMantenimientoOverlayViaje(forzar: true);
+    cancelarForzarInicioClienteShell();
+    _viajeOperativoClienteConocido = '';
+    liberarReservaProgramadaLejanaEnHome(
+      viajeId: viajeId,
+      docHint: doc,
+      salidaReservaExplicita: true,
+    );
+    ClienteShellNavBridge.ocultarViajeEnCursoEnShell();
+    notificarRebuildShell();
+    print(
+      '[VIAJE_ACTIVO] sesión liberada — reserva/cola id=$viajeId uid=$uid',
+    );
+  }
+
+  /// `true` si blindaje/overlay impiden abrir Programar (no cuenta reserva/cola).
+  static Future<bool> sesionClienteBloqueaFlujoNuevoViaje(String uid) async {
+    if (clienteCreandoViaje) return true;
+
+    final bool tieneBanderasSesion =
+        clienteBlindajeEntradaViajeEnCurso ||
+        retomarClienteEnCurso ||
+        debeMantenerOverlayViajeEnShell ||
+        viajeOperativoClienteConocido.trim().isNotEmpty;
+
+    if (!tieneBanderasSesion) return false;
+
+    final String u = uid.trim();
+    Map<String, dynamic>? d;
+    String viajeId = viajeOperativoClienteConocido.trim();
+    try {
+      if (viajeId.isNotEmpty) {
+        final DocumentSnapshot<Map<String, dynamic>> vSnap =
+            await _db.collection('viajes').doc(viajeId).get();
+        if (vSnap.exists) d = vSnap.data();
+      }
+      if (d == null) {
+        final DocumentSnapshot<Map<String, dynamic>> userSnap =
+            await _db.collection('usuarios').doc(u).get();
+        viajeId =
+            (userSnap.data()?['viajeActivoId'] ?? '').toString().trim();
+        if (viajeId.isNotEmpty) {
+          final DocumentSnapshot<Map<String, dynamic>> vSnap =
+              await _db.collection('viajes').doc(viajeId).get();
+          if (vSnap.exists) d = vSnap.data();
+        }
+      }
+    } catch (e) {
+      print('[VIAJE_ACTIVO] sesionClienteBloqueaFlujo: $e');
+    }
+
+    if (d != null &&
+        d.isNotEmpty &&
+        ViajePoolTaxistaGate.colaClienteNoCompiteConPedidoAhora(d, u)) {
+      _limpiarFlagsSesionParaNuevoPedidoConReservaParalela(
+        uid: u,
+        viajeId: viajeId.isNotEmpty ? viajeId : '',
+        doc: d,
+      );
+      return false;
+    }
+
+    final bool impideRapido = await clienteViajeActivoImpideNuevoPedido(
+      u,
+      nuevoEsAhora: true,
+      soloEnlaceRapido: true,
+    );
+    if (!impideRapido) {
+      limpiarBanderasSesionViajeCliente();
+      return false;
+    }
+
+    if (d == null) {
+      limpiarBanderasSesionViajeCliente();
+      return false;
+    }
+
+    if (clienteBlindajeEntradaViajeEnCurso ||
+        retomarClienteEnCurso) {
+      return true;
+    }
+    final String conocido = viajeOperativoClienteConocido.trim();
+    if (debeMantenerOverlayViajeEnShell &&
+        conocido.isNotEmpty &&
+        !viajeClienteDescartadoEnSesion(conocido)) {
+      return true;
+    }
+    return false;
+  }
+
+  /// Antes de abrir Programar / Pedir ahora: quita overlay y banderas obsoletas
+  /// si Firestore ya no tiene viaje que bloquee un pedido nuevo.
+  static Future<void> reconciliarSesionClienteAntesDeNuevoPedido(
+    String uid,
+  ) async {
+    final String u = uid.trim();
+    if (u.isEmpty) return;
+
+    DocumentSnapshot<Map<String, dynamic>>? bloqueoRapido;
+    try {
+      bloqueoRapido =
+          await ViajesRepo.viajeOperativoClienteBloqueoRapidoPorEnlace(
+        uidCliente: u,
+        nuevoEsAhora: true,
+      );
+    } catch (e) {
+      print('[VIAJE_ACTIVO] reconciliarSesionCliente enlace: $e');
+    }
+    if (bloqueoRapido != null) {
+      final Map<String, dynamic> dEnlace =
+          bloqueoRapido.data() ?? <String, dynamic>{};
+      if (ViajePoolTaxistaGate.viajeEnFirestoreBloqueaPedidoInstantaneo(
+        dEnlace,
+        u,
+      )) {
+        return;
+      }
+    }
+
+    final String op = _viajeOperativoClienteConocido.trim();
+    final bool opDescartado =
+        op.isEmpty || viajeClienteDescartadoEnSesion(op);
+
+    if (!opDescartado) {
+      try {
+        Map<String, dynamic>? d = peekResumenViajeCliente(op);
+        if (d == null) {
+          final DocumentSnapshot<Map<String, dynamic>> snap =
+              await _db.collection('viajes').doc(op).get();
+          if (snap.exists) d = snap.data();
+        }
+        if (d != null &&
+            ViajePoolTaxistaGate.viajeEnFirestoreBloqueaPedidoInstantaneo(
+              d,
+              u,
+            )) {
+          return;
+        }
+      } catch (e) {
+        print('[VIAJE_ACTIVO] reconciliarSesionCliente peek/$op: $e');
+      }
+    }
+
+    cerrarBlindajeEntradaViajeEnCurso();
+    _retomarClienteEnCurso = false;
+    cancelarMantenimientoOverlayViaje(forzar: true);
+    if (op.isNotEmpty && !viajeClienteDescartadoEnSesion(op)) {
+      final Map<String, dynamic>? peekReserva = peekResumenViajeCliente(op);
+      if (peekReserva != null &&
+          ViajePoolTaxistaGate.reservaProgramadaNoBloqueaViajeAhora(
+            peekReserva,
+            u,
+          )) {
+        liberarReservaProgramadaLejanaEnHome(
+          viajeId: op,
+          docHint: peekReserva,
+          salidaReservaExplicita: true,
+        );
+      }
+    }
+    _viajeOperativoClienteConocido = '';
+    if (debeForzarInicioClienteShell) {
+      cancelarForzarInicioClienteShell();
+    }
+    ClienteShellNavBridge.ocultarViajeEnCursoEnShell();
+    notificarRebuildShell();
+    print(
+      '[VIAJE_ACTIVO] reconciliarSesionCliente → listo para nuevo pedido',
+    );
+  }
+
   static Future<bool> clienteViajeActivoImpideNuevoPedido(
     String uid, {
     bool nuevoEsAhora = true,
@@ -1337,16 +1892,42 @@ class ActiveTripService {
         !viajeClienteDescartadoEnSesion(conocido) &&
         !flujoPostViajeClienteBloquea(conocido)) {
       final Map<String, dynamic>? peek = peekResumenViajeCliente(conocido);
-      if (peek == null) {
+      Map<String, dynamic>? datosBloqueo = peek;
+      if (datosBloqueo == null) {
+        if (debeMantenerOverlayViajeEnShell ||
+            retomarClienteEnCurso ||
+            clienteBlindajeEntradaViajeEnCurso) {
+          return true;
+        }
+        try {
+          final DocumentSnapshot<Map<String, dynamic>> snap =
+              await _db.collection('viajes').doc(conocido).get();
+          if (!snap.exists) {
+            _viajeOperativoClienteConocido = '';
+            return false;
+          }
+          datosBloqueo = snap.data();
+        } catch (e) {
+          print(
+            '[VIAJE_ACTIVO] clienteViajeActivoImpideNuevoPedido peek/$conocido: $e',
+          );
+          if (viajeClienteDescartadoEnSesion(conocido)) return false;
+          if (await ViajesRepo.viajeQueryMatchEsFantasmaParaCliente(conocido)) {
+            _viajeOperativoClienteConocido = '';
+            return false;
+          }
+          return false;
+        }
+      }
+      if (datosBloqueo != null &&
+          ViajePoolTaxistaGate.clienteViajeExistenteBloqueaNuevoPedido(
+            datosBloqueo,
+            u,
+            nuevoEsAhora: nuevoEsAhora,
+          )) {
         return true;
       }
-      if (ViajePoolTaxistaGate.clienteViajeExistenteBloqueaNuevoPedido(
-        peek,
-        u,
-        nuevoEsAhora: nuevoEsAhora,
-      )) {
-        return true;
-      }
+      _viajeOperativoClienteConocido = '';
     }
 
     try {
@@ -1391,6 +1972,33 @@ class ActiveTripService {
         (await RaiLocalReadCache.lastKnownActiveTripId(u) ?? '').trim();
     if (cached.isEmpty || viajeClienteDescartadoEnSesion(cached)) return false;
     if (flujoPostViajeClienteBloquea(cached)) return false;
+    if (viajeIdBloqueaOverlayPorReservaLejanaEnHome(cached)) return false;
+    final Map<String, dynamic>? peek = peekResumenViajeCliente(cached);
+    if (peek != null &&
+        ClienteModoViajePolicy.esReservaEspera(
+          viajeDoc: peek,
+          uidCliente: u,
+        )) {
+      return false;
+    }
+    try {
+      final DocumentSnapshot<Map<String, dynamic>> vSnap =
+          await _db.collection('viajes').doc(cached).get();
+      if (vSnap.exists) {
+        final Map<String, dynamic> d = vSnap.data() ?? <String, dynamic>{};
+        if (ClienteModoViajePolicy.esReservaEspera(
+          viajeDoc: d,
+          uidCliente: u,
+        )) {
+          sembrarBootstrapViajeCliente(cached, d);
+          liberarReservaProgramadaLejanaEnHome(
+            viajeId: cached,
+            docHint: d,
+          );
+          return false;
+        }
+      }
+    } catch (_) {}
     registrarViajeOperativoCliente(cached);
     mantenerOverlayViajeEnShell(const Duration(minutes: 5));
     notificarRebuildShell();
@@ -1580,10 +2188,46 @@ class ActiveTripService {
     if (_forzarInicioClienteShellForzadoViajeId == id) {
       cancelarForzarInicioClienteShellForzado();
     }
+    _retomarClienteEnCurso = false;
     _bootstrapViajeCliente.remove(id);
-    cancelarMantenimientoOverlayViaje();
-    cancelarForzarInicioClienteShell();
+    cancelarSupresionOverlayReservaLejanaEnHome(id);
+    cerrarBlindajeEntradaViajeEnCurso();
+    cancelarMantenimientoOverlayViaje(forzar: true);
     _bannerPausaGraciaHastaMs = 0;
+    notificarRebuildShell();
+  }
+
+  /// Tras cancelar en servidor: quita overlay/caché y deja el home estable.
+  static Future<void> completarSalidaHomeTrasCancelarViajeCliente(
+    String viajeId, {
+    String? uid,
+  }) async {
+    final String id = viajeId.trim();
+    if (id.isEmpty) return;
+    liberarClienteTrasCancelacionOViajeTerminal(id);
+    // Tras cancelar el cliente debe poder pedir otro viaje; no usar el gate
+    // de «volver a RAI» que bloquea Programar / Pedir ahora.
+    cancelarForzarInicioClienteShell();
+    ClienteShellNavBridge.ocultarViajeEnCursoEnShell();
+    final String u =
+        (uid ?? FirebaseAuth.instance.currentUser?.uid ?? '').trim();
+    if (u.isNotEmpty) {
+      unawaited(RaiLocalReadCache.clearActiveTripId(u));
+      try {
+        await _limpiarViajeActivoFirestore(u);
+      } catch (e) {
+        print(
+          '[VIAJE_ACTIVO] completarSalidaHomeTrasCancelar limpiar uid: $e',
+        );
+      }
+      unawaited(
+        ViajesRepo.reconciliarEnlaceClienteTrasCancelacion(
+          uidCliente: u,
+          viajeId: id,
+        ),
+      );
+    }
+    cancelarForzarInicioClienteShellForzado();
     notificarRebuildShell();
   }
 
@@ -1607,11 +2251,14 @@ class ActiveTripService {
   static void reiniciarEstadoCreacionViajePruebas() {
     _clienteChequeoDuplicadoPedidoOkAt = null;
     _clienteCreandoViajeDepth = 0;
+    _clienteCreandoReservaProgramadaDepth = 0;
     _clienteFlujoSolicitudViajeDepth = 0;
     _clienteBlindajeEntradaCursoHastaMs = 0;
     _mantenerOverlayViajeHastaMs = 0;
     _viajeOperativoClienteConocido = '';
     _retomarClienteEnCurso = false;
+    _suprimirOverlayReservaLejanaEnHomeHastaMs = 0;
+    _suprimirOverlayReservaLejanaViajeId = '';
   }
 
   /// Simula `crearViajePendiente` + sembrado sin Firebase (solo unit tests).

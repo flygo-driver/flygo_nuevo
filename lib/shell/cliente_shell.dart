@@ -23,6 +23,7 @@ import 'package:flygo_nuevo/widgets/bola_post_factura_isolation_listener.dart';
 import 'package:flygo_nuevo/widgets/bola_cancelacion_listener.dart';
 import 'package:flygo_nuevo/widgets/bola_post_factura_listener.dart';
 import 'package:flygo_nuevo/utils/bola_ahorro_pool_isolation.dart';
+import 'package:flygo_nuevo/servicios/cliente_modo_viaje_policy.dart';
 import 'package:flygo_nuevo/utils/viaje_pool_taxista_gate.dart';
 import 'package:flygo_nuevo/widgets/cliente_fidelidad_milestone_listener.dart';
 import 'package:flygo_nuevo/widgets/cliente_post_viaje_listener.dart';
@@ -301,6 +302,15 @@ class _ClienteShellScaffoldState extends State<_ClienteShellScaffold> {
 
       _shellRebuildListener = () {
         if (!mounted) return;
+        if (ActiveTripService.suprimeOverlayReservaLejanaEnHome) {
+          if (_viajeActivoShell != false) {
+            print(
+              '[VIAJE_ACTIVO] cliente_shell rebuild tick → reserva lejana home',
+            );
+            setState(() => _viajeActivoShell = false);
+          }
+          return;
+        }
         if (ActiveTripService.clientePostViajeEnHome) {
           if (_viajeActivoShell != false) {
             print('[VIAJE_ACTIVO] cliente_shell rebuild tick → post-viaje home');
@@ -309,7 +319,8 @@ class _ClienteShellScaffoldState extends State<_ClienteShellScaffold> {
           return;
         }
         if (!ActiveTripService.clienteSuprimirOverlayViajeActivo ||
-            ActiveTripService.clienteCreandoViaje ||
+            (ActiveTripService.clienteCreandoViaje &&
+                !ActiveTripService.clienteCreandoReservaProgramada) ||
             ActiveTripService.clienteBlindajeEntradaViajeEnCurso) {
           final String vid =
               ActiveTripService.viajeOperativoClienteConocido;
@@ -318,7 +329,10 @@ class _ClienteShellScaffoldState extends State<_ClienteShellScaffold> {
             final Map<String, dynamic>? peek =
                 ActiveTripService.peekResumenViajeCliente(vid);
             final bool reservaLejana = peek != null &&
-                ViajePoolTaxistaGate.esReservaProgramadaLejana(peek);
+                ClienteModoViajePolicy.esReservaEspera(
+                  viajeDoc: peek,
+                  uidCliente: uid,
+                );
             if (!reservaLejana) {
               if (!ActiveTripService.debeMantenerOverlayViajeEnShell) {
                 ActiveTripService.mantenerOverlayViajeEnShell(
@@ -344,7 +358,7 @@ class _ClienteShellScaffoldState extends State<_ClienteShellScaffold> {
       ActiveTripService.shellRebuildTick.addListener(_shellRebuildListener!);
 
       _viajeActivoSub =
-          ActiveTripService.streamTieneViajeActivo(uid).listen((bool ok) {
+          ActiveTripService.streamDeberiaMostrarOverlayOperativo(uid).listen((bool ok) {
         if (!mounted) return;
         if (ActiveTripService.retomarClienteEnCurso &&
             _viajeActivoShell == true) {
@@ -512,7 +526,10 @@ class _ClienteShellScaffoldState extends State<_ClienteShellScaffold> {
           } else {
           final Map<String, dynamic> d =
               docQuery.data() ?? <String, dynamic>{};
-          if (ViajePoolTaxistaGate.esReservaProgramadaLejana(d)) {
+          if (ClienteModoViajePolicy.esReservaEspera(
+            viajeDoc: d,
+            uidCliente: uid,
+          )) {
             mostrarViaje = false;
             ActiveTripService.liberarReservaProgramadaLejanaEnHome(
               viajeId: docQuery.id,
@@ -569,7 +586,10 @@ class _ClienteShellScaffoldState extends State<_ClienteShellScaffold> {
                 }
               } catch (_) {}
               if (dActivo != null &&
-                  ViajePoolTaxistaGate.esReservaProgramadaLejana(dActivo)) {
+                  ClienteModoViajePolicy.esReservaEspera(
+                    viajeDoc: dActivo,
+                    uidCliente: uid,
+                  )) {
                 mostrarViaje = false;
                 ActiveTripService.liberarReservaProgramadaLejanaEnHome(
                   viajeId: activoId,
@@ -630,7 +650,10 @@ class _ClienteShellScaffoldState extends State<_ClienteShellScaffold> {
             if (vSnap.exists) dCache = vSnap.data();
           } catch (_) {}
           if (dCache != null &&
-              ViajePoolTaxistaGate.esReservaProgramadaLejana(dCache)) {
+              ClienteModoViajePolicy.esReservaEspera(
+                viajeDoc: dCache,
+                uidCliente: uid,
+              )) {
             ActiveTripService.liberarReservaProgramadaLejanaEnHome(
               viajeId: cachedId,
             );
@@ -662,8 +685,9 @@ class _ClienteShellScaffoldState extends State<_ClienteShellScaffold> {
         } else if (!mostrarViaje &&
             docQuery != null &&
             docQuery.exists &&
-            !ViajePoolTaxistaGate.esReservaProgramadaLejana(
-              docQuery.data() ?? <String, dynamic>{},
+            !ClienteModoViajePolicy.esReservaEspera(
+              viajeDoc: docQuery.data() ?? <String, dynamic>{},
+              uidCliente: uid,
             ) &&
             ActiveTripService.viajeDocCuentaComoSeguimientoParaUsuario(
               docQuery.data() ?? <String, dynamic>{},
@@ -832,8 +856,10 @@ class _ClienteShellScaffoldState extends State<_ClienteShellScaffold> {
         ActiveTripService.viajeOperativoClienteConocido.trim().isEmpty;
     final bool overlayForzado = !forzarInicio &&
         !suprimirOverlaySolicitud &&
+        !ActiveTripService.suprimeOverlayReservaLejanaEnHome &&
         (ActiveTripService.debeMantenerOverlayViajeEnShell ||
-            ActiveTripService.clienteCreandoViaje ||
+            (ActiveTripService.clienteCreandoViaje &&
+                !ActiveTripService.clienteCreandoReservaProgramada) ||
             ActiveTripService.clienteBlindajeEntradaViajeEnCurso);
     if (_viajeActivoShell == null && !overlayForzado && !forzarInicio) {
       return Scaffold(
@@ -854,6 +880,7 @@ class _ClienteShellScaffoldState extends State<_ClienteShellScaffold> {
     // Tras confirmar: [debeMantenerOverlayViajeEnShell] gana aunque el tab
     // aún no haya hecho pop de ProgramarViaje (evita quedarse en cotización).
     final bool full = !forzarInicio &&
+        !ActiveTripService.suprimeOverlayReservaLejanaEnHome &&
         (overlayForzado ||
             (!suprimirOverlaySolicitud && _viajeActivoShell == true));
     if (full) {

@@ -1782,9 +1782,18 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
       _mensajeCarga = 'Verificando…';
     });
 
+    final DateTime nowUtc = DateTime.now().toUtc();
+    final DateTime fechaProgramadaChequeoUtc =
+        _esAhora ? nowUtc : _fechaHora.toUtc();
+    final bool nuevoPedidoEsInmediato = _esAhora ||
+        TripPublishWindows.esProgramadoRecogidaCasiInmediata(
+          fechaProgramadaChequeoUtc,
+          nowUtc,
+        );
+
     if (await ActiveTripService.clienteViajeActivoImpideNuevoPedido(
       u.uid,
-      nuevoEsAhora: _esAhora,
+      nuevoEsAhora: nuevoPedidoEsInmediato,
       soloEnlaceRapido: true,
     )) {
       if (mounted) {
@@ -1798,7 +1807,7 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
       }
       await ActiveTripService.retomarViajeOperativoClienteTrasBloqueoCreacion(
         u.uid,
-        nuevoEsAhora: _esAhora,
+        nuevoEsAhora: nuevoPedidoEsInmediato,
       );
       return;
     }
@@ -1815,6 +1824,19 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
         });
       }
       return;
+    }
+
+    final DateTime nowUtcFlags = DateTime.now().toUtc();
+    final DateTime fechaHoraFlags =
+        _esAhora ? nowUtcFlags : _fechaHora.toUtc();
+    final bool viajeInmediatoFlags =
+        TripPublishWindows.esProgramadoRecogidaCasiInmediata(
+      fechaHoraFlags,
+      nowUtcFlags,
+    );
+    final bool viajeOverlayInmediatoFlags = _esAhora || viajeInmediatoFlags;
+    if (!viajeOverlayInmediatoFlags) {
+      ActiveTripService.marcarClienteCreandoReservaProgramada();
     }
 
     ActiveTripService.marcarClienteCreandoViaje();
@@ -2003,27 +2025,18 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
         _snack('✅ Viaje creado — #${id.substring(0, 6)}');
       }
 
-      if (viajeOverlayInmediato || viajeInmediato) {
-        if (ClienteEntradaViajeCursoCoordinator.debeSembrarTrasCrear(
-          viajeOverlayInmediato: viajeOverlayInmediato,
-          viajeInmediato: viajeInmediato,
-        )) {
-          ClienteEntradaViajeCursoCoordinator.sembrarTrasCrearViaje(id);
-        }
-      } else {
-        ActiveTripService.liberarReservaProgramadaLejanaEnHome(
-          viajeId: id,
-          docHint: <String, dynamic>{
-            'programado': true,
-            'esAhora': false,
-            'activo': false,
-            'estado': 'pendiente',
-            'fechaHora': fs.Timestamp.fromDate(fechaHoraViaje),
-            'publishAt': fs.Timestamp.fromDate(publishAtArg!),
-            'acceptAfter': fs.Timestamp.fromDate(acceptAfterArg!),
-          },
-        );
-      }
+      final Map<String, dynamic>? docHintTrasCrear =
+          (viajeOverlayInmediato || viajeInmediato)
+              ? null
+              : <String, dynamic>{
+                  'programado': true,
+                  'esAhora': false,
+                  'activo': false,
+                  'estado': 'pendiente',
+                  'fechaHora': fs.Timestamp.fromDate(fechaHoraViaje),
+                  'publishAt': fs.Timestamp.fromDate(publishAtArg!),
+                  'acceptAfter': fs.Timestamp.fromDate(acceptAfterArg!),
+                };
       if (viajeOverlayInmediato || viajeInmediato) {
         if (mounted) setState(() => _cargando = false);
       }
@@ -2036,6 +2049,7 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
         tipoServicio: tipoSrv,
         preNav: nav.tab,
         preNavRaiz: nav.raiz,
+        docHintTrasCrear: docHintTrasCrear,
       );
     } on ClienteVerificacionIdentidadRequeridaException catch (e) {
       if (mounted) _snack(e.message);
@@ -2048,7 +2062,7 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
         if (e.message == kMsgClienteYaTieneViajeActivo) {
           await ActiveTripService.retomarViajeOperativoClienteTrasBloqueoCreacion(
             u.uid,
-            nuevoEsAhora: _esAhora,
+            nuevoEsAhora: nuevoPedidoEsInmediato,
           );
           if (!ActiveTripService.clienteDebeOmitirSnackViajeActivoDuplicado()) {
             _snack(kMsgClienteYaTieneViajeActivo);
@@ -2060,6 +2074,7 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
     } catch (e) {
       if (mounted) await CrearViajeErrores.manejarEnUi(context, e);
     } finally {
+      ActiveTripService.desmarcarClienteCreandoReservaProgramada();
       ActiveTripService.desmarcarClienteCreandoViaje();
       if (mounted && !navegoFuera) {
         setState(() => _cargando = false);

@@ -19,6 +19,25 @@ void main() {
     'aceptado': true,
   };
 
+  group('ClientePantallaViajeActivo — reserva programada', () {
+    test('reserva pendiente sin conductor no abre viaje en curso', () {
+      final Map<String, dynamic> reserva = <String, dynamic>{
+        'programado': true,
+        'esAhora': false,
+        'activo': true,
+        'estado': 'pendiente',
+        'uidCliente': 'uid_reserva',
+      };
+      expect(
+        ClientePantallaViajeActivo.destinoShellParaViajeData(
+          reserva,
+          uidCliente: 'uid_reserva',
+        ),
+        ClienteShellViajeActivoDestino.ocultarReservaLejana,
+      );
+    });
+  });
+
   group('ClientePantallaViajeActivo — turismo espera ↔ en curso', () {
     test('viajeTurismoEsperandoChofer elige rama esperaTurismo', () {
       expect(

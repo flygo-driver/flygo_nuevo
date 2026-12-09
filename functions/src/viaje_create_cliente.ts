@@ -6,6 +6,12 @@ import { FieldValue, GeoPoint, Timestamp, getFirestore } from "firebase-admin/fi
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 import { aplicarPromoNegocioAliadoEnTrip } from "./negocio_aliado_promo.js";
 import { ensurePinAbordajeClienteEnUsuario } from "./cliente_pin_seguridad.js";
+import {
+  clienteViajeExistenteBloqueaNuevoPedido,
+  esTerminal,
+  patchUsuarioTrasCrearViajeCliente,
+  trimOrEmpty,
+} from "./viaje_cliente_duplicado.js";
 
 const db = () => getFirestore();
 
@@ -14,20 +20,6 @@ type AnyMap = Record<string, unknown>;
 const MSG_YA_ACTIVO =
   "Ya tienes un viaje activo. Abre tu viaje en curso o espera a que termine antes de pedir otro.";
 
-const TERMINAL = new Set(["completado", "finalizado", "cancelado", "rechazado"]);
-const ACTIVOS = new Set([
-  "aceptado",
-  "en_camino_pickup",
-  "encamino_pickup",
-  "a_bordo",
-  "abordo",
-  "en_curso",
-  "encurso",
-]);
-
-function trimOrEmpty(v: unknown): string {
-  return (v ?? "").toString().trim();
-}
 
 function onlyDigits(value: unknown): string {
   return trimOrEmpty(value).replace(/\D/g, "");
@@ -145,10 +137,6 @@ function assertClienteAptoParaCrearViaje(userData: AnyMap): void {
   }
 }
 
-function esTerminal(estado: string): boolean {
-  return TERMINAL.has(estado.trim().toLowerCase());
-}
-
 function tsToMs(v: unknown): number | null {
   if (v instanceof Timestamp) return v.toMillis();
   if (typeof v === "number" && Number.isFinite(v)) return v;
@@ -157,80 +145,6 @@ function tsToMs(v: unknown): number | null {
     return Number.isNaN(ms) ? null : ms;
   }
   return null;
-}
-
-function ventanaPublicacionYAceptacionOk(vd: AnyMap): boolean {
-  const now = Date.now();
-  const acceptMs = tsToMs(vd.acceptAfter);
-  const publishMs = tsToMs(vd.publishAt);
-  if (acceptMs != null && now < acceptMs) return false;
-  if (vd.programado === true && publishMs == null) return false;
-  if (publishMs != null && now < publishMs) return false;
-  return true;
-}
-
-function esReservaProgramadaLejana(vd: AnyMap): boolean {
-  if (vd.programado !== true) return false;
-  if (vd.esAhora === true) return false;
-  if (vd.activo === true) return false;
-  return !ventanaPublicacionYAceptacionOk(vd);
-}
-
-function viajeOperativoCliente(vd: AnyMap): boolean {
-  const st = trimOrEmpty(vd.estado).toLowerCase();
-  if (vd.completado === true || esTerminal(st)) return false;
-  if (ACTIVOS.has(st)) return true;
-  if (vd.activo === true) return true;
-  if (
-    (st === "pendiente" || st === "pendiente_pago" || st === "pendiente_admin") &&
-    (vd.esAhora === true || ventanaPublicacionYAceptacionOk(vd))
-  ) {
-    return true;
-  }
-  return false;
-}
-
-function clienteViajeExistenteBloqueaNuevoPedido(
-  vd: AnyMap,
-  uid: string,
-  nuevoEsAhora: boolean,
-): boolean {
-  const cid = trimOrEmpty(vd.uidCliente) || trimOrEmpty(vd.clienteId);
-  if (cid !== uid) return false;
-  if (esReservaProgramadaLejana(vd)) return !nuevoEsAhora;
-  const st = trimOrEmpty(vd.estado).toLowerCase();
-  if (vd.completado === true || esTerminal(st)) return false;
-  return true;
-}
-
-function patchUsuarioTrasCrearViajeCliente(args: {
-  uid: string;
-  nuevoViajeId: string;
-  nuevoEsAhora: boolean;
-  userData: AnyMap | undefined;
-  viajeActivoDoc: AnyMap | null;
-}): { viajeActivoId: string; siguienteViajeId: string } {
-  const sigPrev = trimOrEmpty(args.userData?.siguienteViajeId);
-  const vidPrev = trimOrEmpty(args.userData?.viajeActivoId);
-  let viajeActivoId = args.nuevoViajeId;
-  let siguienteViajeId = sigPrev;
-
-  if (vidPrev && args.viajeActivoDoc) {
-    const vd = args.viajeActivoDoc;
-    if (esReservaProgramadaLejana(vd)) {
-      if (args.nuevoEsAhora) {
-        if (!sigPrev) siguienteViajeId = vidPrev;
-        viajeActivoId = args.nuevoViajeId;
-      } else {
-        viajeActivoId = args.nuevoViajeId;
-      }
-    } else if (!args.nuevoEsAhora && viajeOperativoCliente(vd)) {
-      viajeActivoId = vidPrev;
-      siguienteViajeId = args.nuevoViajeId;
-    }
-  }
-
-  return { viajeActivoId, siguienteViajeId };
 }
 
 function parseTimestamp(v: unknown, label: string): Timestamp {
@@ -571,7 +485,7 @@ export const crearViajePendienteCliente = onCall(async (request) => {
 
       tx.set(viajeRef, tripFinal);
       const userPatch = patchUsuarioTrasCrearViajeCliente({
-        uid,
+        uidCliente: uid,
         nuevoViajeId: viajeId,
         nuevoEsAhora,
         userData,

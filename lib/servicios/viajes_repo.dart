@@ -3803,17 +3803,26 @@ class ViajesRepo {
       final String vid =
           (userSnap.data()?['viajeActivoId'] ?? '').toString().trim();
       if (vid.isEmpty) return null;
+      if (ActiveTripService.viajeClienteDescartadoEnSesion(vid)) return null;
       if (await viajeQueryMatchEsFantasmaParaCliente(vid)) return null;
       final DocumentSnapshot<Map<String, dynamic>> vSnap = await _col
           .doc(vid)
           .get(const GetOptions(source: Source.serverAndCache));
       if (!vSnap.exists) return null;
       final Map<String, dynamic> d = vSnap.data() ?? <String, dynamic>{};
-      if (!ViajePoolTaxistaGate.clienteViajeExistenteBloqueaNuevoPedido(
-        d,
-        uid,
-        nuevoEsAhora: nuevoEsAhora,
-      )) {
+      if (nuevoEsAhora &&
+          !ViajePoolTaxistaGate.viajeEnFirestoreBloqueaPedidoInstantaneo(
+            d,
+            uid,
+          )) {
+        return null;
+      }
+      if (!nuevoEsAhora &&
+          !ViajePoolTaxistaGate.clienteViajeExistenteBloqueaNuevoPedido(
+            d,
+            uid,
+            nuevoEsAhora: false,
+          )) {
         return null;
       }
       return vSnap;
@@ -3866,6 +3875,9 @@ class ViajesRepo {
               .limit(3)
               .get(const GetOptions(source: Source.server));
           for (final DocumentSnapshot<Map<String, dynamic>> doc in q.docs) {
+            if (ActiveTripService.viajeClienteDescartadoEnSesion(doc.id)) {
+              continue;
+            }
             final Map<String, dynamic> d = doc.data() ?? <String, dynamic>{};
             if (await viajeQueryMatchEsFantasmaParaCliente(doc.id)) continue;
             if (!ViajePoolTaxistaGate.clienteViajeExistenteBloqueaNuevoPedido(
@@ -4010,6 +4022,13 @@ class ViajesRepo {
                   doc.data() ?? <String, dynamic>{};
               if (!_usuarioParticipaViajeDoc(qd, u)) continue;
               if (ViajePoolTaxistaGate.esReservaProgramadaLejana(qd)) continue;
+              if ((field == 'uidCliente' || field == 'clienteId') &&
+                  ViajePoolTaxistaGate.reservaProgramadaNoBloqueaViajeAhora(
+                    qd,
+                    u,
+                  )) {
+                continue;
+              }
               if (await viajeQueryMatchEsFantasmaParaCliente(doc.id)) {
                 print(
                   '[VIAJE_ACTIVO] getViajeActivoParaUsuario skip fantasma query id=${doc.id}',
@@ -4607,6 +4626,65 @@ class ViajesRepo {
       uidCliente: uidCliente,
       motivo: motivo,
     ).timeout(const Duration(seconds: 20));
+  }
+
+  /// Best-effort tras cancelar: enlaces obsoletos no deben bloquear un pedido nuevo.
+  static Future<void> reconciliarEnlaceClienteTrasCancelacion({
+    required String uidCliente,
+    required String viajeId,
+  }) async {
+    final String u = uidCliente.trim();
+    final String vid = viajeId.trim();
+    if (u.isEmpty) return;
+    try {
+      final DocumentSnapshot<Map<String, dynamic>> userSnap =
+          await _db.collection('usuarios').doc(u).get();
+      final Map<String, dynamic> ud = userSnap.data() ?? <String, dynamic>{};
+      final String activo = (ud['viajeActivoId'] ?? '').toString().trim();
+      final String sig = (ud['siguienteViajeId'] ?? '').toString().trim();
+      final Map<String, dynamic> patch = <String, dynamic>{};
+      if (vid.isNotEmpty) {
+        if (activo == vid) patch['viajeActivoId'] = '';
+        if (sig == vid) patch['siguienteViajeId'] = '';
+      }
+      if (activo.isNotEmpty && !patch.containsKey('viajeActivoId')) {
+        if (ActiveTripService.viajeClienteDescartadoEnSesion(activo)) {
+          patch['viajeActivoId'] = '';
+        } else {
+          try {
+            final DocumentSnapshot<Map<String, dynamic>> vSnap =
+                await _col.doc(activo).get();
+            if (!vSnap.exists) {
+              patch['viajeActivoId'] = '';
+            } else {
+              final Map<String, dynamic> d =
+                  vSnap.data() ?? <String, dynamic>{};
+              final bool bloqueaAhora =
+                  ViajePoolTaxistaGate.clienteViajeExistenteBloqueaNuevoPedido(
+                d,
+                u,
+                nuevoEsAhora: true,
+              );
+              final bool bloqueaProgramado =
+                  ViajePoolTaxistaGate.clienteViajeExistenteBloqueaNuevoPedido(
+                d,
+                u,
+                nuevoEsAhora: false,
+              );
+              if (!bloqueaAhora && !bloqueaProgramado) {
+                patch['viajeActivoId'] = '';
+              }
+            }
+          } catch (_) {}
+        }
+      }
+      if (patch.isEmpty) return;
+      patch['updatedAt'] = FieldValue.serverTimestamp();
+      patch['actualizadoEn'] = FieldValue.serverTimestamp();
+      await _db.collection('usuarios').doc(u).set(patch, SetOptions(merge: true));
+    } catch (e) {
+      _viajesRepoDebugLog('reconciliarEnlaceClienteTrasCancelacion: $e');
+    }
   }
 
   static Future<void> _limpiarRefsClienteTrasCancelar(

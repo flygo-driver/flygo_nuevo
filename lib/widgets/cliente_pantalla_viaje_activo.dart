@@ -7,7 +7,7 @@ import 'package:flygo_nuevo/pantallas/cliente/espera_asignacion_turismo.dart';
 import 'package:flygo_nuevo/pantallas/cliente/viaje_en_curso_cliente.dart';
 import 'package:flygo_nuevo/servicios/active_trip_service.dart';
 import 'package:flygo_nuevo/servicios/asignacion_turismo_repo.dart';
-import 'package:flygo_nuevo/utils/viaje_pool_taxista_gate.dart';
+import 'package:flygo_nuevo/servicios/cliente_modo_viaje_policy.dart';
 /// Rama del shell cliente según el documento del viaje activo.
 enum ClienteShellViajeActivoDestino {
   ocultarReservaLejana,
@@ -27,15 +27,24 @@ class ClientePantallaViajeActivo extends StatelessWidget {
 
   @visibleForTesting
   static ClienteShellViajeActivoDestino destinoShellParaViajeData(
-    Map<String, dynamic> data,
-  ) {
-    if (ViajePoolTaxistaGate.esReservaProgramadaLejana(data)) {
-      return ClienteShellViajeActivoDestino.ocultarReservaLejana;
+    Map<String, dynamic> data, {
+    String? uidCliente,
+  }) {
+    final ClienteModoPantalla modo = ClienteModoViajePolicy.resolver(
+      viajeDoc: data,
+      uidCliente: uidCliente,
+      intencion: ClienteModoViajeIntencion.streamOverlay,
+    );
+    switch (modo) {
+      case ClienteModoPantalla.reservaEspera:
+      case ClienteModoPantalla.homeLibre:
+      case ClienteModoPantalla.postViaje:
+        return ClienteShellViajeActivoDestino.ocultarReservaLejana;
+      case ClienteModoPantalla.turismoEspera:
+        return ClienteShellViajeActivoDestino.esperaTurismo;
+      case ClienteModoPantalla.operativoEnCurso:
+        return ClienteShellViajeActivoDestino.enCurso;
     }
-    if (debeMostrarEsperaTurismo(data)) {
-      return ClienteShellViajeActivoDestino.esperaTurismo;
-    }
-    return ClienteShellViajeActivoDestino.enCurso;
   }
 
   /// Misma selección que el [StreamBuilder] del shell (`liteForTests` evita Firebase en tests).
@@ -104,6 +113,24 @@ class ClientePantallaViajeActivo extends StatelessWidget {
           );
         }
 
+        final Map<String, dynamic>? peekBootstrap =
+            ActiveTripService.peekResumenViajeCliente(viajeId);
+        if (peekBootstrap != null &&
+            destinoShellParaViajeData(peekBootstrap, uidCliente: uid) ==
+                ClienteShellViajeActivoDestino.ocultarReservaLejana) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            ActiveTripService.liberarReservaProgramadaLejanaEnHome(
+              viajeId: viajeId,
+              docHint: peekBootstrap,
+              salidaReservaExplicita: true,
+            );
+            ActiveTripService.notificarRebuildShell();
+          });
+          return const SizedBox(
+            key: Key('cliente_shell_ocultar_reserva_lejana_peek'),
+          );
+        }
+
         return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
           stream: FirebaseFirestore.instance
               .collection('viajes')
@@ -114,17 +141,26 @@ class ClientePantallaViajeActivo extends StatelessWidget {
             AsyncSnapshot<DocumentSnapshot<Map<String, dynamic>>> viajeSnap,
           ) {
             if (!viajeSnap.hasData || !viajeSnap.data!.exists) {
+              if (peekBootstrap != null &&
+                  destinoShellParaViajeData(peekBootstrap, uidCliente: uid) ==
+                      ClienteShellViajeActivoDestino.ocultarReservaLejana) {
+                return const SizedBox(
+                  key: Key('cliente_shell_ocultar_reserva_lejana_loading'),
+                );
+              }
               return ViajeEnCursoCliente(
                 key: viajeEnCursoKey,
                 delegarEsperaTurismoAlRouter: true,
               );
             }
             final Map<String, dynamic> data = viajeSnap.data!.data()!;
-            if (destinoShellParaViajeData(data) ==
+            if (destinoShellParaViajeData(data, uidCliente: uid) ==
                 ClienteShellViajeActivoDestino.ocultarReservaLejana) {
               WidgetsBinding.instance.addPostFrameCallback((_) {
                 ActiveTripService.liberarReservaProgramadaLejanaEnHome(
                   viajeId: viajeId,
+                  docHint: data,
+                  salidaReservaExplicita: true,
                 );
                 ActiveTripService.notificarRebuildShell();
               });

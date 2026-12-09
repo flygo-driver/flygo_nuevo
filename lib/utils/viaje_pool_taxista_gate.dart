@@ -3,6 +3,7 @@ import 'package:flygo_nuevo/servicios/asignacion_turismo_repo.dart';
 import 'package:flygo_nuevo/servicios/corporativo_taxista_service.dart';
 import 'package:flygo_nuevo/utils/calculos/estados.dart';
 import 'package:flygo_nuevo/modelo/tarifas_tramos_config.dart';
+import 'package:flygo_nuevo/servicios/cliente_modo_viaje_policy.dart';
 import 'package:flygo_nuevo/utils/trip_publish_windows.dart';
 import 'package:flygo_nuevo/utils/vehiculo_solicitado_pool.dart';
 
@@ -135,8 +136,8 @@ class ViajePoolTaxistaGate {
 
   /// Reserva futura cuyo pool aún no abrió (~45 min antes de recogida).
   static bool esReservaProgramadaLejana(Map<String, dynamic> data) {
-    if (data['programado'] != true) return false;
-    if (data['esAhora'] == true) return false;
+    if (!_docMarcadoProgramado(data)) return false;
+    if (_docEsPedidoAhora(data)) return false;
     if (data['activo'] == true) return false;
     return !ventanaPublicacionYAceptacionOk(data);
   }
@@ -144,6 +145,80 @@ class ViajePoolTaxistaGate {
   /// Cliente con reserva futura: pantalla de confirmación, no overlay de viaje.
   static bool clienteDebeVerConfirmacionProgramado(Map<String, dynamic> data) =>
       esReservaProgramadaLejana(data);
+
+  /// Tras crear: reserva / pool cerrado → [ViajeProgramadoConfirmacion], no mapa en curso.
+  static bool clienteDocIndicaConfirmacionReservaNoOverlay(
+    Map<String, dynamic> data, [
+    String? uidCliente,
+  ]) =>
+      ClienteModoViajePolicy.esReservaEspera(
+        viajeDoc: data,
+        uidCliente: uidCliente,
+      );
+
+  /// Turismo en espera, reserva programada, cola futura: no es «viaje en curso».
+  static bool colaClienteNoCompiteConPedidoAhora(
+    Map<String, dynamic> data,
+    String uid,
+  ) {
+    if (!_usuarioEsClienteEnDoc(data, uid)) return false;
+    if (reservaProgramadaNoBloqueaViajeAhora(data, uid)) return true;
+    if (tipoServicioViajeNormalizado(data) == 'turismo' &&
+        AsignacionTurismoRepo.viajeTurismoEsperandoChofer(data)) {
+      return true;
+    }
+    return esReservaProgramadaLejana(data);
+  }
+
+  /// Reserva en [Reservas] / confirmación programada: sin conductor asignado ni
+  /// fase en ruta. No compite con un pedido nuevo al instante (`nuevoEsAhora`).
+  static bool reservaProgramadaNoBloqueaViajeAhora(
+    Map<String, dynamic> data,
+    String uid,
+  ) {
+    if (!_usuarioEsClienteEnDoc(data, uid)) return false;
+    if (_docEsPedidoAhora(data)) return false;
+
+    final String st =
+        EstadosViaje.normalizar((data['estado'] ?? '').toString());
+    if (data['completado'] == true || EstadosViaje.esTerminal(st)) {
+      return false;
+    }
+    if (data['rechazado'] == true) return false;
+    if (EstadosViaje.activos.contains(st)) return false;
+
+    final String taxistaId = (data['uidTaxista'] ?? data['taxistaId'] ?? '')
+        .toString()
+        .trim();
+    if (taxistaId.isNotEmpty) return false;
+    if (data['aceptado'] == true) return false;
+
+    if (_docMarcadoProgramado(data)) {
+      return true;
+    }
+
+  final DateTime pickup = fechaHoraDeViaje(data);
+    if (pickup.isAfter(
+      DateTime.now().add(
+        const Duration(minutes: TripPublishWindows.ahoraThresholdMinutes),
+      ),
+    )) {
+      return true;
+    }
+    return false;
+  }
+
+  static bool viajeEnFirestoreBloqueaPedidoInstantaneo(
+    Map<String, dynamic> data,
+    String uid,
+  ) {
+    if (colaClienteNoCompiteConPedidoAhora(data, uid)) return false;
+    return clienteViajeExistenteBloqueaNuevoPedido(
+      data,
+      uid,
+      nuevoEsAhora: true,
+    );
+  }
 
   /// ¿Un viaje ya existente impide crear otro pedido del cliente?
   static bool clienteViajeExistenteBloqueaNuevoPedido(
@@ -158,6 +233,20 @@ class ViajePoolTaxistaGate {
       return false;
     }
     if (data['rechazado'] == true) return false;
+    if (nuevoEsAhora && colaClienteNoCompiteConPedidoAhora(data, uid)) {
+      return false;
+    }
+    if (nuevoEsAhora &&
+        _docMarcadoProgramado(data) &&
+        !_docEsPedidoAhora(data) &&
+        !EstadosViaje.activos.contains(st)) {
+      final String taxistaId = (data['uidTaxista'] ?? data['taxistaId'] ?? '')
+          .toString()
+          .trim();
+      if (taxistaId.isEmpty && data['aceptado'] != true) {
+        return false;
+      }
+    }
     if (data['activo'] == false && !esReservaProgramadaLejana(data)) {
       return false;
     }
@@ -193,7 +282,10 @@ class ViajePoolTaxistaGate {
     String siguienteViajeId = sigPrev;
 
     if (vidPrev.isNotEmpty && viajeActivoDoc != null) {
-      if (esReservaProgramadaLejana(viajeActivoDoc)) {
+      final bool reservaPrevNoBloqueaAhora =
+          reservaProgramadaNoBloqueaViajeAhora(viajeActivoDoc, uidCliente);
+      if (esReservaProgramadaLejana(viajeActivoDoc) ||
+          (nuevoEsAhora && reservaPrevNoBloqueaAhora)) {
         if (nuevoEsAhora) {
           if (sigPrev.isEmpty) {
             siguienteViajeId = vidPrev;
@@ -451,6 +543,22 @@ class ViajePoolTaxistaGate {
         (data['clienteId'] ?? '').toString().trim() == u;
   }
 
+  static bool _docMarcadoProgramado(Map<String, dynamic> data) {
+    final dynamic p = data['programado'];
+    if (p == true) return true;
+    if (p == 1) return true;
+    final String s = (p ?? '').toString().trim().toLowerCase();
+    return s == 'true' || s == '1';
+  }
+
+  static bool _docEsPedidoAhora(Map<String, dynamic> data) {
+    final dynamic a = data['esAhora'];
+    if (a == true) return true;
+    if (a == 1) return true;
+    final String s = (a ?? '').toString().trim().toLowerCase();
+    return s == 'true' || s == '1';
+  }
+
   static bool _usuarioEsTaxistaEnDoc(Map<String, dynamic> data, String uid) {
     final String u = uid.trim();
     return (data['uidTaxista'] ?? '').toString().trim() == u ||
@@ -503,6 +611,11 @@ class ViajePoolTaxistaGate {
         data['activo'] != true &&
         data['esAhora'] != true &&
         !ventanaPublicacionYAceptacionOk(data)) {
+      return false;
+    }
+
+    if (esCliente &&
+        reservaProgramadaNoBloqueaViajeAhora(data, uid)) {
       return false;
     }
 

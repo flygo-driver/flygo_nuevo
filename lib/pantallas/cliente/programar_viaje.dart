@@ -2561,10 +2561,21 @@ class _ProgramarViajeState extends State<ProgramarViaje>
       return;
     }
 
+    final DateTime fechaProgramadaChequeoUtc =
+        (widget.modoAhora && tipoServicio != 'turismo')
+            ? DateTime.now().toUtc()
+            : fechaHora.toUtc();
+    final bool nuevoPedidoEsInmediato = widget.modoAhora ||
+        (tipoServicio != 'turismo' &&
+            TripPublishWindows.esProgramadoRecogidaCasiInmediata(
+              fechaProgramadaChequeoUtc,
+              DateTime.now().toUtc(),
+            ));
+
     ClienteConfirmViajePerf.marca('antes_chequeo_activo');
     if (await ActiveTripService.clienteViajeActivoImpideNuevoPedido(
       u.uid,
-      nuevoEsAhora: widget.modoAhora,
+      nuevoEsAhora: nuevoPedidoEsInmediato,
       // Enlace + sesión; la transacción de crear viaje hace query si hace falta.
       soloEnlaceRapido: true,
     )) {
@@ -2577,7 +2588,7 @@ class _ProgramarViajeState extends State<ProgramarViaje>
       }
       await ActiveTripService.retomarViajeOperativoClienteTrasBloqueoCreacion(
         u.uid,
-        nuevoEsAhora: widget.modoAhora,
+        nuevoEsAhora: nuevoPedidoEsInmediato,
       );
       return;
     }
@@ -2591,6 +2602,22 @@ class _ProgramarViajeState extends State<ProgramarViaje>
       ClienteConfirmViajePerf.cerrar(nota: 'bloqueo_tarjeta');
       _salirDeConfirmacionCreando();
       return;
+    }
+
+    final DateTime nowUtcFlags = DateTime.now().toUtc();
+    final DateTime fechaProgramadaFlagsUtc =
+        (widget.modoAhora && tipoServicio != 'turismo')
+            ? nowUtcFlags
+            : fechaHora.toUtc();
+    final bool viajeInmediatoFlags =
+        TripPublishWindows.esProgramadoRecogidaCasiInmediata(
+      fechaProgramadaFlagsUtc,
+      nowUtcFlags,
+    );
+    final bool viajeOverlayInmediatoFlags =
+        widget.modoAhora || viajeInmediatoFlags;
+    if (!viajeOverlayInmediatoFlags) {
+      ActiveTripService.marcarClienteCreandoReservaProgramada();
     }
 
     ActiveTripService.marcarClienteCreandoViaje();
@@ -2781,27 +2808,18 @@ class _ProgramarViajeState extends State<ProgramarViaje>
           _mensajeCreandoViaje = 'Listo — abriendo tu viaje…';
         });
       }
-      if (viajeOverlayInmediato || viajeInmediato) {
-        if (ClienteEntradaViajeCursoCoordinator.debeSembrarTrasCrear(
-          viajeOverlayInmediato: viajeOverlayInmediato,
-          viajeInmediato: viajeInmediato,
-        )) {
-          ClienteEntradaViajeCursoCoordinator.sembrarTrasCrearViaje(id);
-        }
-      } else {
-        ActiveTripService.liberarReservaProgramadaLejanaEnHome(
-          viajeId: id,
-          docHint: <String, dynamic>{
-            'programado': true,
-            'esAhora': false,
-            'activo': false,
-            'estado': 'pendiente',
-            'fechaHora': fs.Timestamp.fromDate(fechaProgramadaUtc),
-            'publishAt': fs.Timestamp.fromDate(publishAt),
-            'acceptAfter': fs.Timestamp.fromDate(acceptAfter),
-          },
-        );
-      }
+      final Map<String, dynamic>? docHintTrasCrear =
+          (viajeOverlayInmediato || viajeInmediato)
+              ? null
+              : <String, dynamic>{
+                  'programado': true,
+                  'esAhora': false,
+                  'activo': false,
+                  'estado': 'pendiente',
+                  'fechaHora': fs.Timestamp.fromDate(fechaProgramadaUtc),
+                  'publishAt': fs.Timestamp.fromDate(publishAt),
+                  'acceptAfter': fs.Timestamp.fromDate(acceptAfter),
+                };
       if (viajeOverlayInmediato || viajeInmediato) {
         if (mounted) {
           setState(() {
@@ -2819,6 +2837,7 @@ class _ProgramarViajeState extends State<ProgramarViaje>
         tipoServicio: tipoServicio,
         preNav: nav.tab,
         preNavRaiz: nav.raiz,
+        docHintTrasCrear: docHintTrasCrear,
       );
       ClienteConfirmViajePerf.marca('navegacion_fin');
       ClienteConfirmViajePerf.cerrar(nota: 'ok');
@@ -2842,7 +2861,7 @@ class _ProgramarViajeState extends State<ProgramarViaje>
       if (e.message == kMsgClienteYaTieneViajeActivo) {
         await ActiveTripService.retomarViajeOperativoClienteTrasBloqueoCreacion(
           u.uid,
-          nuevoEsAhora: widget.modoAhora,
+          nuevoEsAhora: nuevoPedidoEsInmediato,
         );
         if (!ActiveTripService.clienteDebeOmitirSnackViajeActivoDuplicado()) {
           messenger.showSnackBar(
@@ -2855,6 +2874,7 @@ class _ProgramarViajeState extends State<ProgramarViaje>
     } catch (e) {
       await CrearViajeErrores.manejarEnUi(context, e);
     } finally {
+      ActiveTripService.desmarcarClienteCreandoReservaProgramada();
       ActiveTripService.desmarcarClienteCreandoViaje();
       if (!viajeCreadoYNavegado) {
         ClienteConfirmViajePerf.cerrar(nota: 'interrumpido');

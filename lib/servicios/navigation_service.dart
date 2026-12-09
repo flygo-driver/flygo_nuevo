@@ -485,7 +485,11 @@ class NavigationService {
 
     if (!viajeInmediato) {
       // Reserva futura: confirmación en tab, sin banner ni overlay de viaje activo.
-      ActiveTripService.liberarReservaProgramadaLejanaEnHome(viajeId: viajeId);
+      ActiveTripService.liberarReservaProgramadaLejanaEnHome(
+        viajeId: viajeId,
+        salidaReservaExplicita: true,
+      );
+      ClienteShellNavBridge.ocultarViajeEnCursoEnShell();
       await clearAndGoPage(
         preNav: preNav ?? raiz,
         page: ViajeProgramadoConfirmacion(
@@ -496,6 +500,7 @@ class NavigationService {
       return;
     }
 
+    ActiveTripService.cancelarSupresionOverlayReservaLejanaEnHome();
     ActiveTripService.liberarReservaProgramadaLejanaEnHome();
     ActiveTripService.prepararOverlayViajeOperativoCliente(viajeId);
 
@@ -846,6 +851,11 @@ class NavigationService {
         if (!nav.canPop()) {
           final BuildContext? navCtx = nav.context;
           if (_contextoTieneClienteShell(navCtx)) {
+            if (forzarLimpiarViajeActivo) {
+              ActiveTripService.cerrarBlindajeEntradaViajeEnCurso();
+              ClienteShellNavBridge.ocultarViajeEnCursoEnShell();
+              ActiveTripService.cancelarMantenimientoOverlayViaje(forzar: true);
+            }
             ActiveTripService.notificarRebuildShell();
             print(
               '[VIAJE_ACTIVO] irAlInicioCliente → shell en raíz, rebuild sin remontar',
@@ -935,14 +945,35 @@ class NavigationService {
   static Future<void> salirReservaProgramadaAlInicioCliente({
     String? viajeId,
     bool forzarLimpiarViajeActivo = false,
+    Map<String, dynamic>? docHint,
     BuildContext? context,
   }) async {
     final String vid = (viajeId ?? '').trim();
 
+    Map<String, dynamic>? hint = docHint;
+    if (vid.isNotEmpty && (hint == null || hint.isEmpty)) {
+      hint = ActiveTripService.peekResumenViajeCliente(vid);
+    }
+    if (vid.isNotEmpty && (hint == null || hint.isEmpty)) {
+      try {
+        final DocumentSnapshot<Map<String, dynamic>> snap =
+            await FirebaseFirestore.instance.collection('viajes').doc(vid).get();
+        if (snap.exists) {
+          hint = snap.data() ?? <String, dynamic>{};
+        }
+      } catch (_) {}
+    }
+
     if (forzarLimpiarViajeActivo) {
       ActiveTripService.forzarInicioClienteShell();
+      ClienteShellNavBridge.ocultarViajeEnCursoEnShell();
     } else {
-      ActiveTripService.liberarReservaProgramadaLejanaEnHome(viajeId: vid);
+      ActiveTripService.liberarReservaProgramadaLejanaEnHome(
+        viajeId: vid,
+        docHint: hint,
+        salidaReservaExplicita: true,
+      );
+      ClienteShellNavBridge.ocultarViajeEnCursoEnShell();
     }
 
     final String? uid = FirebaseAuth.instance.currentUser?.uid;
@@ -951,6 +982,7 @@ class NavigationService {
         uid: uid,
         viajeId: vid.isNotEmpty ? vid : null,
         forzarLimpieza: forzarLimpiarViajeActivo,
+        salidaReservaProgramada: true,
       );
       if (forzarLimpiarViajeActivo) {
         await _limpiarViajeActivoClienteEnServidor(uid.trim());
@@ -1183,7 +1215,11 @@ class NavigationService {
     required String viajeId,
     Map<String, dynamic>? docHint,
   }) async {
-    ActiveTripService.liberarReservaProgramadaLejanaEnHome(viajeId: viajeId);
+    ActiveTripService.liberarReservaProgramadaLejanaEnHome(
+      viajeId: viajeId,
+      docHint: docHint,
+      salidaReservaExplicita: true,
+    );
     if (docHint != null && docHint.isNotEmpty) {
       ActiveTripService.sembrarBootstrapViajeCliente(viajeId, docHint);
     }

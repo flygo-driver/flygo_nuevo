@@ -33,6 +33,11 @@ class ClienteShellNavBridge {
     _setViajeActivoShell?.call(true);
   }
 
+  /// Fuerza home con tabs (reserva programada lejana, volver al inicio).
+  static void ocultarViajeEnCursoEnShell() {
+    _setViajeActivoShell?.call(false);
+  }
+
   /// Cierra rutas apiladas en cada tab (p. ej. «Conductores en ruta»).
   static void popAllTabRoutes() => _popAllTabRoutes?.call();
 

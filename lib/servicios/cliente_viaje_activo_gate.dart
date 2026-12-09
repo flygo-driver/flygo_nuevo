@@ -16,15 +16,57 @@ abstract final class ClienteViajeActivoGate {
   ClienteViajeActivoGate._();
 
   /// Tras «Volver a RAI» / pausa temporal en home (no sustituye viaje operativo en servidor).
-  static bool get debeBloquearFlujosNuevoViaje =>
-      ActiveTripService.debeForzarInicioClienteShell;
+  static bool get debeBloquearFlujosNuevoViaje {
+    if (!ActiveTripService.debeForzarInicioClienteShell) return false;
+    if (ActiveTripService.flujoPostViajeClienteActivo) return false;
+    final String vid =
+        ActiveTripService.viajeOperativoClienteConocido.trim();
+    if (vid.isEmpty ||
+        ActiveTripService.viajeClienteDescartadoEnSesion(vid)) {
+      return false;
+    }
+    if (_conocidoEnSesionEsSoloReservaProgramada()) return false;
+    return true;
+  }
+
+  static bool _conocidoEnSesionEsSoloReservaProgramada() {
+  final String uid;
+    try {
+      uid = (FirebaseAuth.instance.currentUser?.uid ?? '').trim();
+    } catch (_) {
+      return false;
+    }
+    if (uid.isEmpty) return false;
+    final String conocido =
+        ActiveTripService.viajeOperativoClienteConocido.trim();
+    if (conocido.isEmpty ||
+        ActiveTripService.viajeClienteDescartadoEnSesion(conocido)) {
+      return false;
+    }
+    final Map<String, dynamic>? peek =
+        ActiveTripService.peekResumenViajeCliente(conocido);
+    if (peek == null) return false;
+    return ViajePoolTaxistaGate.colaClienteNoCompiteConPedidoAhora(peek, uid);
+  }
 
   static bool _sesionIndicaViajeOperativo() {
-    if (ActiveTripService.clienteShellMantenerEntradaViajePeseAStreamInactivo()) {
+    final String conocido =
+        ActiveTripService.viajeOperativoClienteConocido.trim();
+    if (conocido.isNotEmpty &&
+        ActiveTripService.viajeClienteDescartadoEnSesion(conocido)) {
+      return false;
+    }
+    if (_conocidoEnSesionEsSoloReservaProgramada()) {
+      return ActiveTripService.clienteCreandoViaje;
+    }
+    if (ActiveTripService.clienteCreandoViaje ||
+        ActiveTripService.clienteBlindajeEntradaViajeEnCurso ||
+        ActiveTripService.retomarClienteEnCurso) {
       return true;
     }
     if (ActiveTripService.debeMantenerOverlayViajeEnShell &&
-        ActiveTripService.viajeOperativoClienteConocido.trim().isNotEmpty) {
+        conocido.isNotEmpty &&
+        !ActiveTripService.viajeClienteDescartadoEnSesion(conocido)) {
       return true;
     }
     return false;
@@ -117,12 +159,49 @@ abstract final class ClienteViajeActivoGate {
     final String? uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid == null || uid.trim().isEmpty) return true;
 
-    if (_sesionIndicaViajeOperativo()) {
-      ClienteProgramarEntradaPerf.marca('gate_sesion_operativo');
-      await ActiveTripService.retomarViajeOperativoClienteTrasBloqueoCreacion(
+    await ActiveTripService.reconciliarSesionClienteAntesDeNuevoPedido(uid);
+    await ActiveTripService.liberarSesionClienteSiViajeEnColaReserva(uid);
+    await ActiveTripService.coherentizarSesionClienteConFirestoreParaNuevoViaje(
+      uid,
+    );
+
+    if (ActiveTripService.clienteCreandoViaje) {
+      final bool impideMientrasCreando =
+          await ActiveTripService.clienteViajeActivoImpideNuevoPedido(
         uid,
+        nuevoEsAhora: true,
+        soloEnlaceRapido: true,
       );
-      return false;
+      if (!impideMientrasCreando) {
+        ActiveTripService.restablecerClienteCreandoViaje();
+        ActiveTripService.limpiarBanderasSesionViajeCliente();
+      } else {
+        ClienteProgramarEntradaPerf.marca('gate_creando_viaje');
+        if (!context.mounted) return false;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Estamos confirmando tu viaje. Esperá un momento o retomalo '
+              'desde el mapa.',
+            ),
+            duration: Duration(seconds: 4),
+          ),
+        );
+        return false;
+      }
+    }
+
+    ClienteProgramarEntradaPerf.marca('gate_antes_firestore');
+    final bool impide =
+        await ActiveTripService.clienteViajeActivoImpideNuevoPedido(
+      uid,
+      nuevoEsAhora: true,
+      soloEnlaceRapido: true,
+    );
+    ClienteProgramarEntradaPerf.marca('gate_despues_firestore');
+    if (!impide) {
+      ActiveTripService.limpiarBanderasSesionViajeCliente();
+      return true;
     }
 
     if (debeBloquearFlujosNuevoViaje) {
@@ -155,23 +234,22 @@ abstract final class ClienteViajeActivoGate {
       return false;
     }
 
-    ClienteProgramarEntradaPerf.marca('gate_antes_firestore');
-    final bool impide =
-        await ActiveTripService.clienteViajeActivoImpideNuevoPedido(
+    if (!context.mounted) return false;
+    await ActiveTripService.retomarViajeOperativoClienteTrasBloqueoCreacion(
       uid,
-      nuevoEsAhora: true,
-      soloEnlaceRapido: true,
     );
-    ClienteProgramarEntradaPerf.marca('gate_despues_firestore');
-    if (!impide) return true;
-
     if (!context.mounted) return false;
     if (!ActiveTripService.clienteDebeOmitirSnackViajeActivoDuplicado()) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text(kMsgClienteYaTieneViajeActivo)),
+        const SnackBar(
+          content: Text(
+            'Tenés un viaje en curso. Retomalo desde el mapa o cancélalo '
+            'antes de pedir otro.',
+          ),
+          duration: Duration(seconds: 4),
+        ),
       );
     }
-    await ActiveTripService.retomarViajeOperativoClienteTrasBloqueoCreacion(uid);
     return false;
   }
 }
