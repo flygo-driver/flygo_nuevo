@@ -127,3 +127,68 @@ export const enviarMensajeOperacionesAdm = onCall(
     return { ok: true, mensajeId: ref.id };
   },
 );
+
+async function esAdminOperaciones(uid: string): Promise<boolean> {
+  const snap = await db().collection("usuarios").doc(uid).get();
+  const data = (snap.data() ?? {}) as AnyMap;
+  const rol = trimOrEmpty(data.rol).toLowerCase();
+  if (rol === "admin" || rol === "administrador") return true;
+  if (data.isAdmin === true || data.admin === true) return true;
+  const rSnap = await db().collection("roles").doc(uid).get();
+  const rRol = trimOrEmpty(rSnap.data()?.rol).toLowerCase();
+  return rRol === "admin" || rRol === "administrador";
+}
+
+const MAX_RESPUESTA_CHARS = 700;
+
+/** Operaciones / admin responde al cliente (push vía trigger onDocumentUpdated). */
+export const responderMensajeOperacionesAdm = onCall(
+  { region: "us-central1" },
+  async (request) => {
+    const uid = trimOrEmpty(request.auth?.uid);
+    if (!uid) {
+      throw new HttpsError("unauthenticated", "Inicia sesión como administrador.");
+    }
+    if (!(await esAdminOperaciones(uid))) {
+      throw new HttpsError("permission-denied", "Solo operaciones puede responder.");
+    }
+
+    const payload = (request.data ?? {}) as AnyMap;
+    const mensajeId = trimOrEmpty(payload.mensajeId);
+    const respuesta = trimOrEmpty(payload.respuesta);
+    const nombreAdmin =
+      trimOrEmpty(payload.nombreAdmin) ||
+      trimOrEmpty(request.auth?.token?.name) ||
+      "Operaciones RAI";
+
+    if (!mensajeId) {
+      throw new HttpsError("invalid-argument", "Mensaje inválido.");
+    }
+    if (!respuesta) {
+      throw new HttpsError("invalid-argument", "Escribe una respuesta.");
+    }
+    if (respuesta.length > MAX_RESPUESTA_CHARS) {
+      throw new HttpsError(
+        "invalid-argument",
+        `Máximo ${MAX_RESPUESTA_CHARS} caracteres.`,
+      );
+    }
+
+    const ref = db().collection("operaciones_mensajes_adm").doc(mensajeId);
+    const snap = await ref.get();
+    if (!snap.exists) {
+      throw new HttpsError("not-found", "El mensaje ya no existe.");
+    }
+
+    await ref.update({
+      respuesta,
+      respuestaEn: FieldValue.serverTimestamp(),
+      respondidoPor: uid,
+      respondidoPorNombre: nombreAdmin,
+      leidoPorAdm: true,
+      leidoEn: FieldValue.serverTimestamp(),
+    });
+
+    return { ok: true, mensajeId };
+  },
+);

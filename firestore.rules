@@ -886,12 +886,24 @@ service cloud.firestore {
           "updatedAt",
           "actualizadoEn"
         ]);
+      // Elegir / cambiar tipo de servicio (onboarding) o reabrir elección («Cambiar»).
+      allow update: if isOwner(uid) &&
+        resource.data.rol == "taxista" &&
+        changedOnly([
+          "conductorTipoServicioPendiente",
+          "tipoServicio", "perfilOperador", "soloGiras",
+          "registroTaxistaCompleto", "registroOrganizadorGirasCompleto",
+          "docsEstado", "estadoDocumentos", "documentosCompletos",
+          "puedeRecibirViajes", "disponible",
+          "updatedAt", "actualizadoEn"
+        ]);
       // Completar registro conductor (Google / onboarding): datos + vehículo + estado docs inicial.
       allow update: if isOwner(uid) &&
         resource.data.rol == "taxista" &&
         changedOnly([
           "nombre", "telefono", "fotoUrl", "email", "proveedor",
           "registroTaxistaCompleto",
+          "conductorTipoServicioPendiente",
           "tipoServicio", "tipoVehiculo", "vehiculoTipo", "tipoVehiculoLabel",
           "placa", "marca", "modelo", "color", "anio", "vehiculoAnio",
           "vehiculoModelo", "vehiculoColor", "vehiculoMarca",

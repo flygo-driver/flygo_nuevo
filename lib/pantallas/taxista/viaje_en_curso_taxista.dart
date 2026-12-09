@@ -123,6 +123,8 @@ const double kDebugMinDistance = 0.01; // ~10 m
 /// Radio máximo para habilitar el botón **Finalizar** (Geolocator vs pin de destino).
 const double kFinalizarRadioMetros = 50;
 
+enum _CargaViajeErrorModo { poolNormal, turismo, multiparada, motor }
+
 class ViajeEnCursoTaxista extends StatefulWidget {
   const ViajeEnCursoTaxista({super.key});
   @override
@@ -255,6 +257,8 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
   Timer? _cargaViajeRescueTimer;
   Timer? _cargaViajeTickTimer;
   bool _cargaViajeExpirada = false;
+  int _cargaViajeExtraRondasMultiparada = 0;
+  _CargaViajeErrorModo _cargaErrorModo = _CargaViajeErrorModo.poolNormal;
   String? _corporativoAunNoHoraMsg;
   String? _chatAseguradoParaViajeId;
 
@@ -346,7 +350,8 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
             await FirebaseFirestore.instance.collection('viajes').doc(vid).get();
         if (!vs.exists) continue;
         final Map<String, dynamic> d = vs.data() ?? <String, dynamic>{};
-        if (ViajesRepo.viajeVisibleEnCursoTaxista(d, uid)) {
+        if (ViajesRepo.viajeVisibleEnCursoTaxista(d, uid) ||
+            _docListoParaSembrarEnCursoTaxista(d, uid)) {
           if (!mounted) return;
           setState(() => _cachedViaje = Viaje.fromMap(vs.id, d));
           return;
@@ -841,49 +846,66 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
     });
   }
 
-  /// Al volver de Waze/Maps: confirma con ✓ el leg pendiente que ya se abrió.
+  /// Al volver de Waze/Maps: confirma con ✓ cada leg pendiente que ya quedó abierto.
   Future<void> _autoConfirmarLegMultiparadaPendienteTrasResume(Viaje v) async {
     if (_actionBusy || !_esMultiparada(v) || v.completado) return;
-    final int total = _legsNavegacionMultiparada(v).length;
-    if (total <= 0) return;
-    final Set<int> visitados =
-        multiparadaLegsVisitadosDesdeViaje(v, totalLegs: total);
-    final Set<int> abiertos =
-        multiparadaLegsAbiertosDesdeViaje(v, totalLegs: total);
+    Viaje actual = v;
     final List<({double lat, double lon, String label, bool esFinal})> legs =
-        _legsNavegacionMultiparada(v);
+        _legsNavegacionMultiparada(actual);
 
-    Future<void> confirmarSiAbierto(int i) async {
-      if (visitados.contains(i)) return;
-      final bool navAbierta =
-          abiertos.contains(i) || _multiLegNavAbiertaIndices.contains(i);
-      if (!navAbierta) return;
-      final bool eraFinal = i < legs.length && legs[i].esFinal;
-      await _confirmarLegMultiparadaTaxista(v, i);
-      if (!mounted) return;
-      final Viaje? actual = _cachedViaje ?? v;
-      if (actual != null &&
-          (eraFinal || _multiparadaRutaCompleta(actual)) &&
-          !actual.completado) {
+    for (int guard = 0; guard < legs.length + 2; guard++) {
+      if (!mounted || _actionBusy) return;
+      final int total = _legsNavegacionMultiparada(actual).length;
+      if (total <= 0) return;
+      if (_multiparadaRutaCompleta(actual)) {
         unawaited(_forzarFacturaMultiparadaTrasUltimoDestino(actual));
-      }
-    }
-
-    if (_multiUltimoLegNavIdx != null) {
-      final int i = _multiUltimoLegNavIdx!;
-      if (i >= 0 && i < total) {
-        await confirmarSiAbierto(i);
         return;
       }
-    }
 
-    for (var i = 0; i < total; i++) {
-      if (visitados.contains(i)) continue;
-      final bool navAbierta =
-          abiertos.contains(i) || _multiLegNavAbiertaIndices.contains(i);
-      if (!navAbierta) continue;
-      await confirmarSiAbierto(i);
-      return;
+      final Set<int> visitados = multiparadaLegsVisitadosDesdeViaje(
+        actual,
+        totalLegs: total,
+      );
+      final Set<int> abiertos = multiparadaLegsAbiertosDesdeViaje(
+        actual,
+        totalLegs: total,
+      );
+
+      int? pendienteConfirmar;
+      if (_multiUltimoLegNavIdx != null &&
+          _multiUltimoLegNavIdx! >= 0 &&
+          _multiUltimoLegNavIdx! < total) {
+        final int i = _multiUltimoLegNavIdx!;
+        if (!visitados.contains(i) &&
+            (abiertos.contains(i) ||
+                _multiLegNavAbiertaIndices.contains(i))) {
+          pendienteConfirmar = i;
+        }
+      }
+      pendienteConfirmar ??= () {
+        for (var i = 0; i < total; i++) {
+          if (visitados.contains(i)) continue;
+          if (abiertos.contains(i) ||
+              _multiLegNavAbiertaIndices.contains(i)) {
+            return i;
+          }
+        }
+        return null;
+      }();
+
+      if (pendienteConfirmar == null) return;
+
+      final int i = pendienteConfirmar;
+      final bool eraFinal = i < legs.length && legs[i].esFinal;
+      await _confirmarLegMultiparadaTaxista(actual, i);
+      if (!mounted) return;
+      actual = _cachedViaje ?? actual;
+      if (eraFinal || _multiparadaRutaCompleta(actual)) {
+        if (!actual.completado) {
+          unawaited(_forzarFacturaMultiparadaTrasUltimoDestino(actual));
+        }
+        return;
+      }
     }
   }
 
@@ -924,15 +946,33 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
     if (_actionBusy) return;
     if (!_esMultiparada(v) || v.completado) return;
 
-    if (!_puedeCobrarMultiparada(v)) {
+    Viaje operativo = v;
+    if (!_puedeCobrarMultiparada(operativo)) {
+      if (_multiparadaTieneParadasPendientesConNav(operativo)) {
+        await _autoConfirmarLegMultiparadaPendienteTrasResume(operativo);
+        operativo = _cachedViaje ?? operativo;
+      }
+      if (_permitePruebaSinRecorrido(operativo)) {
+        operativo =
+            await _completarParadasMultiparadaPendientesModoSim(operativo);
+        if (mounted) {
+          setState(() {
+            _cachedViaje = operativo;
+            _aplicarProgresoMultiparadaDesdeViaje(operativo);
+          });
+        }
+      }
+    }
+
+    if (!_puedeCobrarMultiparada(operativo)) {
       _tripFlowSnack(
-        _multiparadaAntiFraudeMensaje(v),
+        _multiparadaAntiFraudeMensaje(operativo),
         backgroundColor: Colors.orange,
       );
       return;
     }
 
-    unawaited(_forzarFacturaMultiparadaTrasUltimoDestino(v));
+    unawaited(_forzarFacturaMultiparadaTrasUltimoDestino(operativo));
   }
 
   bool _esViajeCorporativo(Viaje v) =>
@@ -943,6 +983,77 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
 
   bool _docEsViajeTurismo(Map<String, dynamic> d) =>
       AsignacionTurismoRepo.esDocumentoViajeTurismo(d);
+
+  static bool _docEsMultiparada(Map<String, dynamic> d) {
+    if ((d['categoria'] ?? '').toString().trim().toLowerCase() == 'multi') {
+      return true;
+    }
+    final dynamic legs = d['multiparadaLegsTotal'];
+    if (legs is num && legs > 1) return true;
+    final wp = d['waypoints'];
+    if (wp is List && wp.isNotEmpty) return true;
+    return false;
+  }
+
+  /// Pool/multiparada: sembrar en caché aunque `estado` tarde tras el claim.
+  static bool _docListoParaSembrarEnCursoTaxista(
+    Map<String, dynamic> d,
+    String uid,
+  ) {
+    if (ViajesRepo.viajeVisibleEnCursoTaxista(d, uid)) return true;
+    if (AsignacionTurismoRepo.esDocumentoViajeTurismo(d)) return false;
+    if (CorporativoTaxistaService.esViajeCorporativoAsignado(d, uid)) {
+      return false;
+    }
+    final String uidTx =
+        (d['uidTaxista'] ?? d['taxistaId'] ?? '').toString().trim();
+    if (uidTx != uid) return false;
+    if (d['completado'] == true) return false;
+    final String st =
+        EstadosViaje.normalizar((d['estado'] ?? '').toString());
+    if (EstadosViaje.esTerminal(st)) return false;
+    return d['aceptado'] == true || d['activo'] == true;
+  }
+
+  static _CargaViajeErrorModo _modoErrorDesdeDocViaje(Map<String, dynamic> d) {
+    // Multiparada nunca comparte UX de pool turístico (icono playa / copy).
+    if (_docEsMultiparada(d)) {
+      return _CargaViajeErrorModo.multiparada;
+    }
+    if (AsignacionTurismoRepo.esDocumentoViajeTurismo(d)) {
+      return _CargaViajeErrorModo.turismo;
+    }
+    final String tipo =
+        (d['tipoServicio'] ?? '').toString().trim().toLowerCase();
+    if (tipo == 'motor') return _CargaViajeErrorModo.motor;
+    return _CargaViajeErrorModo.poolNormal;
+  }
+
+  Future<_CargaViajeErrorModo> _modoErrorCargaViajeActivo(String uid) async {
+    try {
+      final DocumentSnapshot<Map<String, dynamic>> us =
+          await FirebaseFirestore.instance
+              .collection('usuarios')
+              .doc(uid)
+              .get(const GetOptions(source: Source.server));
+      final Map<String, dynamic> u = us.data() ?? <String, dynamic>{};
+      for (final dynamic raw in <dynamic>[
+        u['viajeActivoId'],
+        u['siguienteViajeId'],
+      ]) {
+        final String vid = (raw ?? '').toString().trim();
+        if (vid.isEmpty) continue;
+        final DocumentSnapshot<Map<String, dynamic>> vs =
+            await FirebaseFirestore.instance
+                .collection('viajes')
+                .doc(vid)
+                .get(const GetOptions(source: Source.server));
+        if (!vs.exists) continue;
+        return _modoErrorDesdeDocViaje(vs.data() ?? <String, dynamic>{});
+      }
+    } catch (_) {}
+    return _CargaViajeErrorModo.poolNormal;
+  }
 
   bool _docEsViajeCorporativo(Map<String, dynamic> d, String uidTaxista) =>
       CorporativoTaxistaService.esViajeCorporativoAsignado(d, uidTaxista);
@@ -973,6 +1084,8 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
     setState(() {
       _cachedViaje = viaje;
       _cargaViajeExpirada = false;
+      _cargaViajeExtraRondasMultiparada = 0;
+      _cargaErrorModo = _CargaViajeErrorModo.poolNormal;
       _corporativoAunNoHoraMsg = null;
     });
     _syncEsperaCargaViaje(false);
@@ -1175,10 +1288,9 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
     return _navegacionDestinoIniciada;
   }
 
-  /// Pruebas corporativas (SIM CASA): registra paradas pendientes antes de finalizar.
-  Future<Viaje> _completarParadasCorporativoPendientes(Viaje v) async {
-    if (!_permitePruebaSinRecorrido(v)) return v;
-    if (!_esViajeCorporativo(v) || !_esMultiparada(v)) return v;
+  /// SIM CASA / prueba en casa: marca nav + confirma cada leg pendiente en servidor.
+  Future<Viaje> _completarParadasMultiparadaPendientesModoSim(Viaje v) async {
+    if (!_permitePruebaSinRecorrido(v) || !_esMultiparada(v)) return v;
     Viaje actual = v;
     for (int guard = 0; guard < 24; guard++) {
       _aplicarProgresoMultiparadaDesdeViaje(actual);
@@ -1198,9 +1310,34 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
         }
       }
 
+      final Set<int> visitados = multiparadaLegsVisitadosDesdeViaje(
+        actual,
+        totalLegs: total,
+      );
+      final Set<int> abiertos = multiparadaLegsAbiertosDesdeViaje(
+        actual,
+        totalLegs: total,
+      );
+      int? legPendiente;
+      for (var i = 0; i < total; i++) {
+        if (!visitados.contains(i)) {
+          legPendiente = i;
+          break;
+        }
+      }
+      if (legPendiente == null) return actual;
+      final int legIndex = legPendiente;
+      if (!abiertos.contains(legIndex) &&
+          !_multiLegNavAbiertaIndices.contains(legIndex)) {
+        await ViajesRepo.marcarMultiparadaNavAbierta(
+          viajeId: actual.id,
+          legIndex: legIndex,
+        );
+      }
       final (double, double)? ping = _taxistaPosCola.value;
       await ViajesRepo.registrarLegMultiparadaCompletada(
         viajeId: actual.id,
+        legIndex: legIndex,
         latConfirmacion: ping?.$1,
         lonConfirmacion: ping?.$2,
       );
@@ -1210,6 +1347,7 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
       actual = Viaje.fromMap(actual.id, snap.data() ?? <String, dynamic>{});
       if (mounted) {
         setState(() {
+          _multiLegNavAbiertaIndices.remove(legIndex);
           _aplicarProgresoMultiparadaDesdeViaje(actual);
           _cachedViaje = actual;
         });
@@ -1329,23 +1467,35 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
         if (legIndex != null) {
           _marcarNavegacionDestinoLista(v);
         }
-        setState(() {
-          if (legIndex == null) {
-            _origenMultiNavAbierto = true;
-          } else {
-            _multiLegNavAbiertaIndices.add(legIndex);
-            _multiUltimoLegNavIdx = legIndex;
-          }
-        });
         try {
           await ViajesRepo.marcarMultiparadaNavAbierta(
             viajeId: v.id,
             legIndex: legIndex,
           );
+          setState(() {
+            if (legIndex == null) {
+              _origenMultiNavAbierto = true;
+            } else {
+              _multiLegNavAbiertaIndices.add(legIndex);
+              _multiUltimoLegNavIdx = legIndex;
+            }
+          });
+          if (_permitePruebaSinRecorrido(v) && legIndex != null) {
+            final Viaje viajeNav = v;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted) return;
+              unawaited(
+                _autoConfirmarLegMultiparadaPendienteTrasResume(
+                  _cachedViaje ?? viajeNav,
+                ),
+              );
+            });
+          }
         } catch (e) {
           if (mounted) {
             _tripFlowSnack(
-              'No se pudo registrar la navegación: $e',
+              'No se pudo registrar la navegación: $e. '
+              'Iniciá la ruta (código verificado) y probá de nuevo.',
               backgroundColor: Colors.orange,
             );
           }
@@ -2118,24 +2268,35 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
               .collection('usuarios')
               .doc(uid)
               .get(const GetOptions(source: Source.server));
-      final String vid =
-          (us.data()?['viajeActivoId'] ?? '').toString().trim();
-      if (vid.isEmpty || !mounted) return;
-      final DocumentSnapshot<Map<String, dynamic>> vs =
-          await FirebaseFirestore.instance
-              .collection('viajes')
-              .doc(vid)
-              .get(const GetOptions(source: Source.server));
-      if (!vs.exists || !mounted) return;
-      final Map<String, dynamic> d = vs.data() ?? <String, dynamic>{};
-      if (!ViajesRepo.viajeVisibleEnCursoTaxista(d, uid)) return;
-      setState(() {
-        _cachedViaje = Viaje.fromMap(vs.id, d);
-        _cargaViajeExpirada = false;
-        _corporativoAunNoHoraMsg = null;
-      });
-      ActiveTripService.registrarViajeOperativoTaxista(vs.id);
-      _syncEsperaCargaViaje(false);
+      final Map<String, dynamic> u = us.data() ?? <String, dynamic>{};
+      for (final dynamic raw in <dynamic>[
+        u['viajeActivoId'],
+        u['siguienteViajeId'],
+      ]) {
+        final String vid = (raw ?? '').toString().trim();
+        if (vid.isEmpty) continue;
+        final DocumentSnapshot<Map<String, dynamic>> vs =
+            await FirebaseFirestore.instance
+                .collection('viajes')
+                .doc(vid)
+                .get(const GetOptions(source: Source.server));
+        if (!vs.exists || !mounted) continue;
+        final Map<String, dynamic> d = vs.data() ?? <String, dynamic>{};
+        if (AsignacionTurismoRepo.esDocumentoViajeTurismo(d)) {
+          if (!ViajesRepo.viajeVisibleEnCursoTaxista(d, uid)) continue;
+        } else if (!_docListoParaSembrarEnCursoTaxista(d, uid)) {
+          continue;
+        }
+        setState(() {
+          _cachedViaje = Viaje.fromMap(vs.id, d);
+          _cargaViajeExpirada = false;
+          _cargaViajeExtraRondasMultiparada = 0;
+          _corporativoAunNoHoraMsg = null;
+        });
+        ActiveTripService.registrarViajeOperativoTaxista(vs.id);
+        _syncEsperaCargaViaje(false);
+        return;
+      }
     } catch (e) {
       debugPrint('[VIAJE_ACTIVO] sembrar viaje activo: $e');
     }
@@ -4248,6 +4409,19 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
     });
   }
 
+  void _rearmarTimeoutCargaViaje() {
+    _cargaViajeTimer?.cancel();
+    _cargaViajeTimer = null;
+    _cargaViajeRescueTimer?.cancel();
+    _cargaViajeRescueTimer = null;
+    _cargaViajeRescueTimer = Timer(const Duration(seconds: 2), () {
+      unawaited(_intentarRescateViajeAtascado());
+    });
+    _cargaViajeTimer = Timer(const Duration(seconds: 10), () {
+      unawaited(_manejarTimeoutCargaViaje());
+    });
+  }
+
   Future<void> _manejarTimeoutCargaViaje() async {
     if (!mounted) return;
     if (_cachedViaje != null) return;
@@ -4256,11 +4430,26 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
     final String? uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid == null || uid.isEmpty) return;
 
+    final _CargaViajeErrorModo modoError =
+        await _modoErrorCargaViajeActivo(uid);
+
+    // Multiparada: más tiempo y rescate antes de cualquier panel de error.
+    if (modoError == _CargaViajeErrorModo.multiparada &&
+        _cargaViajeExtraRondasMultiparada < 3) {
+      _cargaViajeExtraRondasMultiparada++;
+      await _sembrarViajeActivoDesdeServidor();
+      if (!mounted || _cachedViaje != null) return;
+      _rearmarTimeoutCargaViaje();
+      unawaited(_intentarRescateViajeAtascado());
+      return;
+    }
+
     // Turismo: nunca revertir promoción corporativa ni mostrar «Aún no es hora».
-    if (await _viajeActivoEsTurismo(uid)) {
+    if (modoError == _CargaViajeErrorModo.turismo) {
       if (!mounted) return;
       setState(() {
         _cargaViajeExpirada = true;
+        _cargaErrorModo = modoError;
         _corporativoAunNoHoraMsg = null;
       });
       return;
@@ -4270,6 +4459,7 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
     if (!mounted) return;
     setState(() {
       _cargaViajeExpirada = true;
+      _cargaErrorModo = modoError;
       _corporativoAunNoHoraMsg = msg;
     });
     if (msg == null) return;
@@ -4398,7 +4588,7 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
             return;
           }
         }
-        if (!ViajesRepo.viajeVisibleEnCursoTaxista(d, uid)) continue;
+        if (!_docListoParaSembrarEnCursoTaxista(d, uid)) continue;
         if (!mounted) return;
         _aplicarViajeRescatadoEnCache(Viaje.fromMap(vs.id, d));
         return;
@@ -4413,12 +4603,15 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
       if (_corporativoAunNoHoraMsg != null) {
         return _panelCorporativoAunNoEsHora(_corporativoAunNoHoraMsg!);
       }
-      return _panelErrorCargaTurismoOPool();
+      if (_cargaErrorModo == _CargaViajeErrorModo.turismo) {
+        return _panelErrorCargaTurismo();
+      }
+      return _panelErrorCargaPool();
     }
-    return _widgetEntrandoViajeTurismoOPool();
+    return _widgetCargandoViajeEnCurso();
   }
 
-  Widget _widgetEntrandoViajeTurismoOPool() {
+  Widget _widgetCargandoViajeEnCurso() {
     return ValueListenableBuilder<int>(
       valueListenable: _cargaViajeSegundosN,
       builder: (context, seg, _) {
@@ -4539,7 +4732,44 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
     );
   }
 
-  Widget _panelErrorCargaTurismoOPool() {
+  Widget _panelErrorCargaTurismo() {
+    return _panelErrorCargaViajeBase(
+      icon: Icons.beach_access,
+      iconColor: Colors.purpleAccent,
+      detalle:
+          'Tocá «Reintentar» o volvé a Servicios → Pool turístico.',
+      alReintentar: () {
+        setState(() {
+          _cargaViajeExpirada = false;
+          _corporativoAunNoHoraMsg = null;
+          _cargaErrorModo = _CargaViajeErrorModo.turismo;
+        });
+      },
+    );
+  }
+
+  Widget _panelErrorCargaPool() {
+    return _panelErrorCargaViajeBase(
+      icon: Icons.local_taxi,
+      iconColor: Colors.greenAccent,
+      detalle: 'Tocá «Reintentar» o volvé a Servicios → Pool de viajes.',
+      alReintentar: () {
+        setState(() {
+          _cargaViajeExpirada = false;
+          _corporativoAunNoHoraMsg = null;
+          _cargaErrorModo = _CargaViajeErrorModo.poolNormal;
+          _cargaViajeExtraRondasMultiparada = 0;
+        });
+      },
+    );
+  }
+
+  Widget _panelErrorCargaViajeBase({
+    required IconData icon,
+    required Color iconColor,
+    required String detalle,
+    required VoidCallback alReintentar,
+  }) {
     return ColoredBox(
       color: const Color(0xFF0A0A0A),
       child: SafeArea(
@@ -4549,11 +4779,7 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Icon(
-                  Icons.beach_access,
-                  color: Colors.purpleAccent,
-                  size: 48,
-                ),
+                Icon(icon, color: iconColor, size: 48),
                 const SizedBox(height: 16),
                 const Text(
                   'No pudimos cargar el viaje',
@@ -4565,11 +4791,11 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
                   ),
                 ),
                 const SizedBox(height: 10),
-                const Text(
+                Text(
                   'El viaje fue aceptado pero los datos tardaron en llegar. '
-                  'Tocá «Reintentar» o volvé a Servicios → Pool turístico.',
+                  '$detalle',
                   textAlign: TextAlign.center,
-                  style: TextStyle(
+                  style: const TextStyle(
                     color: Colors.white70,
                     height: 1.4,
                     fontSize: 14,
@@ -4580,10 +4806,7 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
                   width: double.infinity,
                   child: FilledButton.icon(
                     onPressed: () {
-                      setState(() {
-                        _cargaViajeExpirada = false;
-                        _corporativoAunNoHoraMsg = null;
-                      });
+                      alReintentar();
                       _syncEsperaCargaViaje(true);
                       unawaited(_sembrarViajeActivoDesdeServidor());
                       unawaited(_intentarRescateViajeAtascado());
@@ -5381,12 +5604,11 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
         print('[FINALIZAR] auto multiparada refresh/en_curso $e $st');
       }
     }
-    if (_esViajeCorporativo(v) &&
-        v.codigoVerificado &&
-        _esMultiparada(v) &&
+    if (_esMultiparada(v) &&
         !_multiparadaRutaCompleta(v) &&
-        _permitePruebaSinRecorrido(v)) {
-      viajeOperativo = await _completarParadasCorporativoPendientes(v);
+        _permitePruebaSinRecorrido(v) &&
+        v.codigoVerificado) {
+      viajeOperativo = await _completarParadasMultiparadaPendientesModoSim(v);
       if (mounted) {
         setState(() => _cachedViaje = viajeOperativo);
       }
@@ -6267,21 +6489,27 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
     IconData icon;
     String label;
 
-    switch (v.tipoServicio) {
-      case 'motor':
-        color = Colors.orange;
-        icon = Icons.two_wheeler;
-        label = '🛵 MOTOR';
-        break;
-      case 'turismo':
-        color = Colors.purple;
-        icon = Icons.beach_access;
-        label = '🏝️ TURISMO';
-        break;
-      default:
-        color = Colors.greenAccent;
-        icon = Icons.directions_car;
-        label = '🚗 NORMAL';
+    if (_esMultiparada(v)) {
+      color = const Color(0xFF5EEAD4);
+      icon = Icons.alt_route;
+      label = 'MULTIPARADA';
+    } else {
+      switch (v.tipoServicio) {
+        case 'motor':
+          color = Colors.orange;
+          icon = Icons.two_wheeler;
+          label = '🛵 MOTOR';
+          break;
+        case 'turismo':
+          color = Colors.purple;
+          icon = Icons.beach_access;
+          label = '🏝️ TURISMO';
+          break;
+        default:
+          color = Colors.greenAccent;
+          icon = Icons.directions_car;
+          label = '🚗 NORMAL';
+      }
     }
 
     return Container(

@@ -57,14 +57,25 @@ class OperacionesMensajesAdmRepo {
     String origenPantalla = 'espera_conductor',
   }) async {
     try {
-      await _enviarMensajeClienteDirecto(
+      await _enviarMensajeClienteCallable(
         viajeId: viajeId,
         mensaje: mensaje,
         origenPantalla: origenPantalla,
       );
-    } on FirebaseException catch (e) {
-      if (e.code != 'permission-denied') rethrow;
-      await _enviarMensajeClienteCallable(
+    } on FirebaseFunctionsException catch (e) {
+      if (e.code == 'not-found' || e.code == 'unimplemented') {
+        await _enviarMensajeClienteDirecto(
+          viajeId: viajeId,
+          mensaje: mensaje,
+          origenPantalla: origenPantalla,
+        );
+        return;
+      }
+      rethrow;
+    } on StateError {
+      rethrow;
+    } catch (_) {
+      await _enviarMensajeClienteDirecto(
         viajeId: viajeId,
         mensaje: mensaje,
         origenPantalla: origenPantalla,
@@ -236,14 +247,50 @@ class OperacionesMensajesAdmRepo {
       throw ArgumentError('Máximo $maxRespuestaChars caracteres.');
     }
 
-    await _db.collection(coleccionMensajes).doc(id).update(<String, dynamic>{
-      'respuesta': texto,
-      'respuestaEn': FieldValue.serverTimestamp(),
-      'respondidoPor': user.uid,
-      'respondidoPorNombre':
-          (nombreAdmin ?? user.displayName ?? 'Operaciones RAI').trim(),
-      'leidoPorAdm': true,
-      'leidoEn': FieldValue.serverTimestamp(),
-    });
+    try {
+      await _db.collection(coleccionMensajes).doc(id).update(<String, dynamic>{
+        'respuesta': texto,
+        'respuestaEn': FieldValue.serverTimestamp(),
+        'respondidoPor': user.uid,
+        'respondidoPorNombre':
+            (nombreAdmin ?? user.displayName ?? 'Operaciones RAI').trim(),
+        'leidoPorAdm': true,
+        'leidoEn': FieldValue.serverTimestamp(),
+      });
+    } on FirebaseException catch (e) {
+      if (e.code != 'permission-denied') rethrow;
+      await _responderComoAdmCallable(
+        mensajeId: id,
+        respuesta: texto,
+        nombreAdmin: nombreAdmin,
+      );
+    }
+  }
+
+  static Future<void> _responderComoAdmCallable({
+    required String mensajeId,
+    required String respuesta,
+    String? nombreAdmin,
+  }) async {
+    final callable = FirebaseFunctions.instanceFor(region: 'us-central1')
+        .httpsCallable('responderMensajeOperacionesAdm');
+    try {
+      await callable.call(<String, dynamic>{
+        'mensajeId': mensajeId.trim(),
+        'respuesta': respuesta.trim(),
+        if (nombreAdmin != null && nombreAdmin.trim().isNotEmpty)
+          'nombreAdmin': nombreAdmin.trim(),
+      });
+    } on FirebaseFunctionsException catch (e) {
+      if (e.code == 'not-found') {
+        throw StateError(
+          'El servicio de respuesta no está activo. Despliega las Cloud Functions '
+          'o responde tras actualizar reglas de Firestore.',
+        );
+      }
+      final String msg = (e.message ?? '').trim();
+      if (msg.isNotEmpty) throw StateError(msg);
+      rethrow;
+    }
   }
 }

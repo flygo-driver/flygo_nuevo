@@ -86,9 +86,11 @@ class AdminDrawer extends StatelessWidget {
         // el gesto no se pelee con un Column fijo encima.
         return DraggableScrollableSheet(
           expand: false,
-          initialChildSize: 0.55,
-          minChildSize: 0.22,
-          maxChildSize: 0.96,
+          initialChildSize: 0.94,
+          minChildSize: 0.4,
+          maxChildSize: 0.98,
+          snap: true,
+          snapSizes: const <double>[0.55, 0.94],
           shouldCloseOnMinExtent: true,
           builder: (ctx, scrollCtrl) {
             return Material(

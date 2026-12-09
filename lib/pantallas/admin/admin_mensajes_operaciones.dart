@@ -118,7 +118,19 @@ class _AdminMensajesOperacionesPageState
       body: Column(
         children: <Widget>[
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+            child: Text(
+              'El cliente ve tu respuesta en la app (espera conductor / turismo). '
+              'También recibe aviso push si tiene notificaciones activas.',
+              style: TextStyle(
+                color: AdminUi.muted(context),
+                fontSize: 12.5,
+                height: 1.35,
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
             child: Row(
               children: <Widget>[
                 ChoiceChip(

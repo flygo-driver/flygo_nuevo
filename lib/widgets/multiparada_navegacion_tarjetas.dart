@@ -343,13 +343,19 @@ class MultiparadaNavegacionTarjeta extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final esperandoConfirmacion = model.destacarConfirmacionEfectivo;
-    final yaAbierta = model.visitado || model.navegadoEnSesion;
+    // Rayita / atenuado solo cuando el servidor confirmó la parada (✓).
+    // Waze/Maps abierto sin ✓ sigue visible como pendiente de confirmar.
+    final yaAbierta = model.visitado;
+    final mapsAbiertoSinConfirmar =
+        !model.visitado && model.navegadoEnSesion;
     final acento = model.acento;
     final colorBorde = esperandoConfirmacion
         ? const Color(0xFFEAB308).withValues(alpha: 0.75)
         : yaAbierta
             ? Colors.white24
-            : acento.withValues(alpha: 0.5);
+            : mapsAbiertoSinConfirmar
+                ? const Color(0xFFEAB308).withValues(alpha: 0.55)
+                : acento.withValues(alpha: 0.5);
     final colorNombre = esperandoConfirmacion
         ? Colors.white
         : yaAbierta
@@ -378,7 +384,9 @@ class MultiparadaNavegacionTarjeta extends StatelessWidget {
             ? const Color(0xFF1A1508)
             : yaAbierta
                 ? const Color(0xFF0D1117)
-                : RaiDsColors.bg,
+                : mapsAbiertoSinConfirmar
+                    ? const Color(0xFF1A1508)
+                    : RaiDsColors.bg,
         borderRadius: BorderRadius.circular(16),
         child: Stack(
           children: <Widget>[

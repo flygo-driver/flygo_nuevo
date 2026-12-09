@@ -182,16 +182,19 @@ class _CompletarRegistroTaxistaState extends State<CompletarRegistroTaxista> {
         },
         SetOptions(merge: true),
       );
-      if (!mounted) return;
-      Navigator.of(context).pushAndRemoveUntil(
-        MaterialPageRoute<void>(
-          builder: (_) => const OnboardingTipoServicioConductor(),
-        ),
-        (route) => false,
-      );
-    } catch (_) {
-      _snack('No se pudo abrir el cambio de tipo. Reintenta.');
-    }
+    } on FirebaseException catch (e) {
+      if (e.code != 'permission-denied') {
+        _snack('No se pudo preparar el cambio: ${e.message ?? e.code}');
+        return;
+      }
+    } catch (_) {}
+    if (!mounted) return;
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute<void>(
+        builder: (_) => const OnboardingTipoServicioConductor(),
+      ),
+      (route) => false,
+    );
   }
 
   Future<void> _guardar() async {

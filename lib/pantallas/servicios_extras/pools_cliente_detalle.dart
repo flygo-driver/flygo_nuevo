@@ -43,6 +43,8 @@ class _PoolsClienteDetalleState extends State<PoolsClienteDetalle>
   int _seats = 1;
   String _metodo = 'transferencia'; // transferencia | efectivo | tarjeta
   bool _saving = false;
+  bool _cargandoPagoTarjetaAzul = false;
+  String _cargandoPagoTarjetaAzulMensaje = '';
   String? _cancelandoReservaId;
   bool _yaCerroPorCancelacionGira = false;
   late final AnimationController _marqueeCtrl;
@@ -190,6 +192,83 @@ Reserva en RAI Driver: giras, excursiones y viajes en grupo por cupos.
     );
   }
 
+  void _setOverlayCargaTarjetaAzul(bool activo, {String? mensaje}) {
+    if (!mounted) return;
+    setState(() {
+      _cargandoPagoTarjetaAzul = activo;
+      if (mensaje != null && mensaje.trim().isNotEmpty) {
+        _cargandoPagoTarjetaAzulMensaje = mensaje.trim();
+      } else if (!activo) {
+        _cargandoPagoTarjetaAzulMensaje = '';
+      }
+    });
+  }
+
+  Widget _overlayCargaTarjetaAzulGira() {
+    return AbsorbPointer(
+      absorbing: true,
+      child: ColoredBox(
+        color: Colors.black.withValues(alpha: 0.72),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 320),
+            child: Material(
+              color: _kGiraPanel,
+              elevation: 12,
+              borderRadius: BorderRadius.circular(16),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const SizedBox(
+                      width: 40,
+                      height: 40,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 3,
+                        color: Color(0xFF4ADE80),
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    const Icon(
+                      Icons.credit_card,
+                      color: Color(0xFF4ADE80),
+                      size: 36,
+                    ),
+                    const SizedBox(height: 14),
+                    Text(
+                      _cargandoPagoTarjetaAzulMensaje.isNotEmpty
+                          ? _cargandoPagoTarjetaAzulMensaje
+                          : 'Preparando pago con tarjeta…',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        height: 1.4,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    const Text(
+                      'No cierres la app. En unos segundos abrimos AZUL para que '
+                      'ingreses los datos de tu tarjeta.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: Color(0xFF9CA3AF),
+                        fontSize: 13,
+                        height: 1.35,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _metodoTile({
     required String value,
     required String title,
@@ -319,7 +398,9 @@ Reserva en RAI Driver: giras, excursiones y viajes en grupo por cupos.
           ),
         ),
       ),
-      child: Scaffold(
+      child: Stack(
+        children: [
+          Scaffold(
       backgroundColor: _kGiraFondo,
       appBar: AppBar(
         backgroundColor: _kGiraFondo,
@@ -948,6 +1029,18 @@ Reserva en RAI Driver: giras, excursiones y viajes en grupo por cupos.
                             '(${_seats == 1 ? '1 asiento' : '$_seats asientos'} × '
                             'RD\$ ${precioTotalPorSeat.toStringAsFixed(0)}) con AZUL',
                       ),
+                      if (_metodo == 'tarjeta' && !_cargandoPagoTarjetaAzul) ...[
+                        const SizedBox(height: 8),
+                        const Text(
+                          'Al elegir tarjeta abriremos el pago seguro AZUL. '
+                          'Verás una pantalla de carga antes de entrar.',
+                          style: TextStyle(
+                            color: Color(0xFF9CA3AF),
+                            fontSize: 12,
+                            height: 1.35,
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 10),
                     ],
                     _metodoTile(
@@ -1146,6 +1239,10 @@ Reserva en RAI Driver: giras, excursiones y viajes en grupo por cupos.
         },
       ),
     ),
+          if (_cargandoPagoTarjetaAzul)
+            Positioned.fill(child: _overlayCargaTarjetaAzulGira()),
+        ],
+      ),
     );
   }
 
@@ -1173,13 +1270,30 @@ Reserva en RAI Driver: giras, excursiones y viajes en grupo por cupos.
       return;
     }
 
+    final bool esPagoTarjeta = metodo == 'tarjeta';
     setState(() => _saving = true);
+    if (esPagoTarjeta) {
+      _setOverlayCargaTarjetaAzul(
+        true,
+        mensaje: 'Reservando tu asiento…',
+      );
+    }
     try {
       final verificado =
           await ClienteVerificacionIdentidadService.ensureVerificadoOMostrar(
         context,
       );
-      if (!verificado || !mounted) return;
+      if (!verificado || !mounted) {
+        if (esPagoTarjeta) _setOverlayCargaTarjetaAzul(false);
+        return;
+      }
+
+      if (esPagoTarjeta) {
+        _setOverlayCargaTarjetaAzul(
+          true,
+          mensaje: 'Ahora vas a pagar con tu tarjeta.\nPreparando todo…',
+        );
+      }
 
       final result = await PoolRepo.reservarCupos(
         poolId: widget.poolId,
@@ -1223,7 +1337,12 @@ Reserva en RAI Driver: giras, excursiones y viajes en grupo por cupos.
     } catch (e) {
       _snack('❌ $e');
     } finally {
-      if (mounted) setState(() => _saving = false);
+      if (mounted) {
+        setState(() => _saving = false);
+        if (esPagoTarjeta && _cargandoPagoTarjetaAzul) {
+          _setOverlayCargaTarjetaAzul(false);
+        }
+      }
     }
   }
 
@@ -1231,6 +1350,10 @@ Reserva en RAI Driver: giras, excursiones y viajes en grupo por cupos.
     required String poolId,
     required String reservaId,
   }) async {
+    _setOverlayCargaTarjetaAzul(
+      true,
+      mensaje: 'Conectando con AZUL…',
+    );
     try {
       final session = await AzulPoolReservaService.createSession(
         poolId: poolId,
@@ -1238,20 +1361,24 @@ Reserva en RAI Driver: giras, excursiones y viajes en grupo por cupos.
       );
       if (!mounted) return;
       if (session.omitido) {
+        _setOverlayCargaTarjetaAzul(false);
         _snack('Pago con tarjeta no está habilitado.');
         return;
       }
       if (session.notConfigured) {
+        _setOverlayCargaTarjetaAzul(false);
         _snack(session.message ?? 'AZUL no configurado.');
         return;
       }
       if (session.alreadyPaid) {
+        _setOverlayCargaTarjetaAzul(false);
         _snack('Este asiento ya está pagado.');
         Navigator.pop(context, true);
         return;
       }
       final url = session.paymentLaunchUrl ?? '';
       if (url.isEmpty) {
+        _setOverlayCargaTarjetaAzul(false);
         _snack('No se pudo abrir el pago con tarjeta.');
         return;
       }
@@ -1259,7 +1386,12 @@ Reserva en RAI Driver: giras, excursiones y viajes en grupo por cupos.
         poolId: poolId,
         reservaId: reservaId,
       );
+      _setOverlayCargaTarjetaAzul(
+        true,
+        mensaje: 'Abriendo pantalla segura de pago…',
+      );
       final opened = await AzulPoolReservaService.abrirLaunchUrl(url);
+      _setOverlayCargaTarjetaAzul(false);
       if (!opened) {
         _snack('No se pudo abrir el navegador de pago.');
         return;
@@ -1269,6 +1401,7 @@ Reserva en RAI Driver: giras, excursiones y viajes en grupo por cupos.
       );
       if (mounted) Navigator.pop(context, true);
     } catch (e) {
+      _setOverlayCargaTarjetaAzul(false);
       _snack('❌ $e');
     }
   }
