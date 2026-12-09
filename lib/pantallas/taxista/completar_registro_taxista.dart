@@ -111,6 +111,20 @@ class _CompletarRegistroTaxistaState extends State<CompletarRegistroTaxista> {
         }
         return;
       }
+      if (ConductorTipoServicioState.necesitaElegirTipoServicio(d)) {
+        if (mounted) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            Navigator.of(context).pushAndRemoveUntil(
+              MaterialPageRoute<void>(
+                builder: (_) => const OnboardingTipoServicioConductor(),
+              ),
+              (route) => false,
+            );
+          });
+        }
+        return;
+      }
       _nombre.text = (d['nombre'] ?? u.displayName ?? '').toString().trim();
       _telefono.text = (d['telefono'] ?? '').toString();
       _placa.text = (d['placa'] ?? '').toString();

@@ -21,6 +21,7 @@ import 'package:flygo_nuevo/servicios/app_flavor_rol_guard.dart';
 import 'package:flygo_nuevo/servicios/cliente_cuenta_real_policy.dart';
 import 'package:flygo_nuevo/servicios/pagos_taxista_repo.dart';
 import 'package:flygo_nuevo/servicios/viajes_repo.dart';
+import 'package:flygo_nuevo/servicios/taxista_operacion_gate.dart';
 import 'package:flygo_nuevo/servicios/taxista_registro_perfil_data.dart';
 import 'package:flygo_nuevo/servicios/pool_timbre_session_guard.dart';
 import 'package:flygo_nuevo/servicios/rai_modo_sesion_service.dart';
@@ -163,6 +164,8 @@ class _RaiTaxistaAccessGateState extends State<RaiTaxistaAccessGate> {
   String? _uid;
   bool _resolviendoAcceso = true;
   bool _puedeTrabajar = false;
+  Map<String, dynamic>? _usuarioData;
+  Map<String, dynamic>? _billeteraData;
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _subUsuario;
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _subBilletera;
   Timer? _debounceAcceso;
@@ -198,12 +201,32 @@ class _RaiTaxistaAccessGateState extends State<RaiTaxistaAccessGate> {
         .collection('usuarios')
         .doc(uid)
         .snapshots()
-        .listen((_) => schedule());
+        .listen((snap) {
+      _usuarioData = snap.data();
+      schedule();
+    });
     _subBilletera = FirebaseFirestore.instance
         .collection('billeteras_taxista')
         .doc(uid)
         .snapshots()
-        .listen((_) => schedule());
+        .listen((snap) {
+      _billeteraData = snap.data();
+      schedule();
+    });
+  }
+
+  /// Onboarding (docs/contrato) y 1.er viaje gratis: no pantalla de bloqueo prepago.
+  bool _exentoBloqueoPrepagoOperativo() {
+    final Map<String, dynamic>? u = _usuarioData;
+    if (u == null) return true;
+    if (!taxistaContratoFirmado(u)) return true;
+    if (!taxistaAprobadoParaOperarPool(u)) return true;
+    final bool primerGratisHecho =
+        PagosTaxistaRepo.primerViajeComisionGratisConsumido(_billeteraData);
+    final double pend =
+        PagosTaxistaRepo.comisionPendienteDesdeBilletera(_billeteraData);
+    if (!primerGratisHecho && pend <= 1e-6) return true;
+    return false;
   }
 
   static Future<bool> _resolverAcceso(String? uid) async {
@@ -255,7 +278,7 @@ class _RaiTaxistaAccessGateState extends State<RaiTaxistaAccessGate> {
       return RaiIdentitySplash.scaffold();
     }
 
-    if (!_puedeTrabajar) {
+    if (!_puedeTrabajar && !_exentoBloqueoPrepagoOperativo()) {
       return const BloqueadoPorPagos();
     }
 
@@ -482,10 +505,11 @@ class _RaiUsuarioIdentityGateState extends State<RaiUsuarioIdentityGate> {
                   return TermsPolicyScreen(
                     requireAcceptance: true,
                     onAccepted: () {
-                      setState(() {
-                        _legalFuture =
-                            LegalAcceptanceService.hasAccepted(widget.user.uid);
-                      });
+                      if (!context.mounted) return;
+                      Navigator.of(context).pushNamedAndRemoveUntil(
+                        '/auth_check',
+                        (Route<dynamic> route) => false,
+                      );
                     },
                   );
                 }

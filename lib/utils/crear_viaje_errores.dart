@@ -16,6 +16,12 @@ abstract final class CrearViajeErrores {
 
   /// Snackbar genérico o hoja con factura + soporte si es tarjeta pendiente.
   static Future<void> manejarEnUi(BuildContext context, Object error) async {
+    if (ClienteVerificacionIdentidadService.errorIndicaSelfieRequerida(error)) {
+      await ClienteVerificacionIdentidadService.guiarSelfieTrasBloqueoConfirmacion(
+        context,
+      );
+      return;
+    }
     if (esBloqueoTarjetaPendiente(error)) {
       await ClienteTarjetaPendienteSheet.mostrar(context);
       return;

@@ -2851,8 +2851,12 @@ class _ProgramarViajeState extends State<ProgramarViaje>
       messenger.showSnackBar(
         SnackBar(content: Text("✅ Viaje $accion — #${id.substring(0, 6)}")),
       );
-    } on ClienteVerificacionIdentidadRequeridaException catch (e) {
-      messenger.showSnackBar(SnackBar(content: Text(e.message)));
+    } on ClienteVerificacionIdentidadRequeridaException catch (_) {
+      if (mounted) {
+        await ClienteVerificacionIdentidadService.guiarSelfieTrasBloqueoConfirmacion(
+          context,
+        );
+      }
     } on FirebaseFunctionsException catch (e) {
       await CrearViajeErrores.manejarEnUi(context, e);
     } on fs.FirebaseException catch (e) {

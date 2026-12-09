@@ -341,6 +341,32 @@ abstract final class ClienteVerificacionIdentidadService {
     if (!debeVerificarAhora(data)) return;
     throw ClienteVerificacionIdentidadRequeridaException(mensajeRequerida);
   }
+
+  static bool errorIndicaSelfieRequerida(Object error) {
+    if (error is ClienteVerificacionIdentidadRequeridaException) return true;
+    if (error is FirebaseException) {
+      final String msg = (error.message ?? '').toLowerCase();
+      if (msg.contains('selfie')) return true;
+      if (msg.contains('confirma que eres')) return true;
+    }
+    return false;
+  }
+
+  /// Tras fallar confirmar (repo o CF): abre cámara si falta selfie vigente.
+  static Future<void> guiarSelfieTrasBloqueoConfirmacion(
+    BuildContext context,
+  ) async {
+    if (!context.mounted) return;
+    final bool ok = await ensureVerificadoOMostrar(context);
+    if (!context.mounted) return;
+    if (ok) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Listo. Toca «Confirmar viaje» otra vez.'),
+        ),
+      );
+    }
+  }
 }
 
 class ClienteVerificacionIdentidadRequeridaException implements Exception {

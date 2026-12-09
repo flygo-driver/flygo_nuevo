@@ -714,6 +714,16 @@ class _ExpedienteChoferCard extends StatelessWidget {
                             fontSize: 12,
                           ),
                         ),
+                      Text(
+                        AdminExpedienteChoferUtils.vehiculoResumen(data),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: AdminUi.secondary(context),
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
                     ],
                   ),
                 ),

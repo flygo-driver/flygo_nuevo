@@ -138,6 +138,7 @@ abstract final class TaxistaRegistroPerfilData {
       'nombre': nombre.trim(),
       'telefono': telefono.trim(),
       'rol': 'taxista',
+      'conductorTipoServicioPendiente': false,
       'registroTaxistaCompleto': true,
       'disponible': false,
       'docsEstado': 'pendiente',

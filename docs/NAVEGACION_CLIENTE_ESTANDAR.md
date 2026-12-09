@@ -2,6 +2,8 @@
 
 Referencia para QA en dispositivo y para extender el kit sin romper viaje en curso.
 
+**Sign-off producción (refactor `cf065ad`):** auditoría forense, matriz fiscal intacta y checklist Motorola → [`AUDITORIA_NAVEGACION_PRODUCCION.md`](AUDITORIA_NAVEGACION_PRODUCCION.md).
+
 ## Piezas del kit (`lib/widgets/cliente/`)
 
 | Widget | Rol |
@@ -55,4 +57,5 @@ Ver `REGLAS_PROYECTO.md` §5 y `.cursor/rules/navegacion-diseno-cliente-congelad
 - Tras `crearViajePendiente`: `ClienteEntradaViajeCursoCoordinator.completarTrasCrearViaje` (o `sembrarTrasCrearViaje` + navegación equivalente). **No** recalcular ventanas en el coordinador; pasar `viajeOverlayInmediato` / `viajeInmediato` desde la pantalla.
 - El shell no debe bajar overlay si `clienteCreandoViaje` o blindaje de entrada están activos.
 - En Firestore: confirmar debe dejar `usuarios/{uid}.viajeActivoId` = el nuevo `viajes/{id}` (o `siguienteViajeId` si ya hay uno operativo). Si solo existe el doc en `viajes/` sin vínculo en `usuarios`, el stream tarda y la app usa sembrado + blindaje; `ViajesRepo.asegurarVinculoViajeActivoCliente` reintenta el enlace.
-- Regresión: `flutter test test/navegacion_viaje_test.dart`.
+- Regresión: `flutter test test/navegacion_viaje_test.dart test/cliente_modo_viaje_policy_test.dart test/trip_publish_windows_test.dart`.
+- Política única: `lib/servicios/cliente_modo_viaje_policy.dart`; funnel confirmar: `lib/servicios/cliente_entrada_viaje_curso_coordinator.dart` (**único** `sembrarTrasCrearViaje` desde UI).

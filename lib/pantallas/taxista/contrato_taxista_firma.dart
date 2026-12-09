@@ -93,6 +93,7 @@ class _ContratoTaxistaFirmaState extends State<ContratoTaxistaFirma> {
         'updatedAt': FieldValue.serverTimestamp(),
         'actualizadoEn': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
+      await user.getIdToken(true);
 
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(

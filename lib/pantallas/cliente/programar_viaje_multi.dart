@@ -2051,8 +2051,12 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
         preNavRaiz: nav.raiz,
         docHintTrasCrear: docHintTrasCrear,
       );
-    } on ClienteVerificacionIdentidadRequeridaException catch (e) {
-      if (mounted) _snack(e.message);
+    } on ClienteVerificacionIdentidadRequeridaException catch (_) {
+      if (mounted) {
+        await ClienteVerificacionIdentidadService.guiarSelfieTrasBloqueoConfirmacion(
+          context,
+        );
+      }
     } on FirebaseFunctionsException catch (e) {
       if (mounted) await CrearViajeErrores.manejarEnUi(context, e);
     } on fs.FirebaseException catch (e) {
