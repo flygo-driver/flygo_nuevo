@@ -18,6 +18,8 @@ class RecargaComisionTaxista {
   final String? azulOrderId;
   final String? encf;
   final String? urlPdf;
+  /// Concepto único en transferencia (RAI-R-…); conciliación admin.
+  final String referenciaDeposito;
 
   const RecargaComisionTaxista({
     required this.id,
@@ -36,6 +38,7 @@ class RecargaComisionTaxista {
     this.azulOrderId,
     this.encf,
     this.urlPdf,
+    this.referenciaDeposito = '',
   });
 
   static RecargaComisionTaxista fromDoc(
@@ -60,6 +63,7 @@ class RecargaComisionTaxista {
       azulOrderId: m['azulOrderId']?.toString(),
       encf: m['encf']?.toString(),
       urlPdf: (m['urlPdf'] ?? m['documentStampUrl'])?.toString(),
+      referenciaDeposito: (m['referenciaDeposito'] ?? '').toString(),
     );
   }
 

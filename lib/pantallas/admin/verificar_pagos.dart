@@ -446,7 +446,8 @@ class _VerificarPagosState extends State<VerificarPagos> {
           '• Se acredita ${formatter.format(r.montoDeclaradoRd)} al saldo prepago de comisión en la billetera.\n'
           '• Si cumple el mínimo (RD\$${PagosTaxistaRepo.minSaldoPrepagoComisionRd.toStringAsFixed(0)}) '
           'y no hay bloqueo legacy, el taxista puede tomar viajes y pools.\n\n'
-          'Taxista: ${r.nombreTaxista}',
+          'Taxista: ${r.nombreTaxista}'
+          '${r.referenciaDeposito.trim().isNotEmpty ? '\nReferencia banco: ${r.referenciaDeposito.trim()}' : ''}',
           style: TextStyle(color: AdminUi.secondary(ctx)),
         ),
         actions: [
@@ -1131,10 +1132,10 @@ class _VerificarPagosState extends State<VerificarPagos> {
             child: Padding(
               padding: const EdgeInsets.all(12),
               child: Text(
-                'Desbloqueo prepago (efectivo): aprobá aquí el comprobante de Mis pagos. '
-                'La comisión RAI de viajes en efectivo solo se cobra por recarga — '
-                'sin escape a liquidación semanal. No confundir con «Comisiones semanales» '
-                '(neto transferencia/tarjeta al taxista).',
+                'Desbloqueo prepago (efectivo): aprobá el bauche o confirmá la conciliación '
+                'bancaria si el extracto ya mostró la referencia RAI-R-…. '
+                'La comisión en efectivo solo se cobra por recarga. '
+                'No confundir con «Comisiones semanales» (neto al taxista).',
                 style: TextStyle(
                   color: AdminUi.onCard(context),
                   fontSize: 13,
@@ -1187,7 +1188,9 @@ class _VerificarPagosState extends State<VerificarPagos> {
                   final q = _buscarRecarga.trim().toLowerCase();
                   if (q.isNotEmpty) {
                     final match = r.nombreTaxista.toLowerCase().contains(q) ||
-                        r.uidTaxista.toLowerCase().contains(q);
+                        r.uidTaxista.toLowerCase().contains(q) ||
+                        r.referenciaDeposito.toLowerCase().contains(q) ||
+                        r.id.toLowerCase().contains(q);
                     if (!match) return false;
                   }
                   if (_filtroEstadoRecarga != 'todos' &&
@@ -1243,7 +1246,7 @@ class _VerificarPagosState extends State<VerificarPagos> {
                             setState(() => _buscarRecarga = v.trim()),
                         style: TextStyle(color: AdminUi.onCard(context)),
                         decoration: InputDecoration(
-                          hintText: 'Buscar recarga por taxista o UID',
+                          hintText: 'Taxista, UID, referencia RAI-R-… o id',
                           hintStyle: TextStyle(
                               color: AdminUi.secondary(context)
                                   .withValues(alpha: 0.8)),
@@ -1362,6 +1365,18 @@ class _VerificarPagosState extends State<VerificarPagos> {
                                     ),
                                   ],
                                 ),
+                                if (r.referenciaDeposito.trim().isNotEmpty) ...[
+                                  const SizedBox(height: 4),
+                                  SelectableText(
+                                    'Ref. depósito: ${r.referenciaDeposito.trim()}',
+                                    style: TextStyle(
+                                      color: AdminUi.onCard(context),
+                                      fontWeight: FontWeight.w800,
+                                      fontSize: 14,
+                                      letterSpacing: 0.4,
+                                    ),
+                                  ),
+                                ],
                                 const SizedBox(height: 6),
                                 Text(
                                   'Declarado: ${formatter.format(r.montoDeclaradoRd)} · '
@@ -2854,6 +2869,9 @@ class _VerificarPagosState extends State<VerificarPagos> {
                   final tipoConc =
                       (c['tipo'] ?? 'viaje_entrada').toString();
                   final esPool = tipoConc == 'pool_reserva_entrada';
+                  final esRecargaPrepago =
+                      tipoConc == 'recarga_prepago_entrada';
+                  final recargaId = (c['recargaId'] ?? '').toString();
                   final movId = (c['movimientoBancoId'] ?? '').toString();
                   final diff = c['diferenciaCents'];
                   final reglas = (c['matchReglas'] as List?)
@@ -2893,7 +2911,9 @@ class _VerificarPagosState extends State<VerificarPagos> {
                           Text(
                             esPool
                                 ? 'Gira pool #${_shortDocId(poolId)} · Reserva #${_shortDocId(reservaId)} · Mov. ${_shortDocId(movId)}'
-                                : 'Viaje #${_shortDocId(viajeId)} · Mov. ${_shortDocId(movId)}',
+                                : esRecargaPrepago
+                                    ? 'Recarga prepago #${_shortDocId(recargaId)} · Mov. ${_shortDocId(movId)}'
+                                    : 'Viaje #${_shortDocId(viajeId)} · Mov. ${_shortDocId(movId)}',
                             style: TextStyle(
                               color: AdminUi.secondary(context),
                               fontSize: 12,

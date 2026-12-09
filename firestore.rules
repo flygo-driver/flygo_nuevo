@@ -1507,10 +1507,12 @@ service cloud.firestore {
         request.resource.data.montoDeclaradoRd > 0 &&
         request.resource.data.comisionPendienteAlEnviar is number &&
         request.resource.data.saldoPrepagoAlEnviar is number &&
+        request.resource.data.referenciaDeposito is string &&
+        request.resource.data.referenciaDeposito.matches('RAI-R-[A-Z0-9]{1,8}-[0-9A-F]{2}') &&
         hasKeys(request.resource.data, [
           "uidTaxista", "nombreTaxista", "comisionPendienteAlEnviar",
           "saldoPrepagoAlEnviar",
-          "montoDeclaradoRd", "comprobanteUrl", "metodoPago", "estado",
+          "montoDeclaradoRd", "referenciaDeposito", "comprobanteUrl", "metodoPago", "estado",
           "createdAt", "updatedAt"
         ]);
       allow update, delete: if false;

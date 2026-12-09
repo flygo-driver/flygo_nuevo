@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flygo_nuevo/config/plataforma_economia.dart';
 import '../modelo/pago_taxista.dart';
 import '../modelo/recarga_comision_taxista.dart';
+import '../utils/recarga_prepago_referencia.dart';
 import 'pool_repo.dart';
 import 'package:flygo_nuevo/servicios/comision_prepago_config_service.dart';
 import 'finance_config_service.dart';
@@ -609,6 +610,9 @@ class PagosTaxistaRepo {
   static CollectionReference<Map<String, dynamic>> get _recargasCol =>
       _db.collection('recargas_comision_taxista');
 
+  /// Id Firestore reservado antes de transferir (referencia RAI-R-… ligada a este id).
+  static String nuevoIdRecargaComision() => _recargasCol.doc().id;
+
   /// Tope de cola en vivo para ADM (evita listeners sobre todo el historial).
   static const int limiteRecargasColaAdmin = 200;
 
@@ -667,6 +671,8 @@ class PagosTaxistaRepo {
     required String nombreTaxista,
     required double montoDeclaradoRd,
     required String comprobanteUrl,
+    required String recargaId,
+    required String referenciaDeposito,
     double? montoElegidoRd,
     String? paqueteRecarga,
     String metodoPago = 'transferencia',
@@ -679,6 +685,18 @@ class PagosTaxistaRepo {
     if (url.isEmpty) throw Exception('Debes subir el comprobante');
     if (montoDeclaradoRd <= 0) {
       throw Exception('Indica el monto que transferiste');
+    }
+    final rid = recargaId.trim();
+    if (rid.isEmpty) {
+      throw Exception('Sesión de recarga inválida. Vuelve a indicar el monto.');
+    }
+    final ref = RecargaPrepagoReferencia.normalizar(referenciaDeposito);
+    if (!RecargaPrepagoReferencia.esFormatoValido(ref)) {
+      throw Exception('Referencia de depósito inválida');
+    }
+    final refEsperada = RecargaPrepagoReferencia.generar(rid);
+    if (ref != refEsperada) {
+      throw Exception('La referencia no corresponde a esta solicitud');
     }
     final abierta = await _recargasCol
         .where('uidTaxista', isEqualTo: uid)
@@ -706,7 +724,7 @@ class PagosTaxistaRepo {
       'reservadoGiras=$resG disponibleOperar=$disp comisionPendiente=$pend '
       'montoDeclaradoRd=$montoDeclaradoRd',
     );
-    await _recargasCol.add({
+    await _recargasCol.doc(rid).set({
       'uidTaxista': uid,
       'nombreTaxista':
           nombreTaxista.trim().isEmpty ? 'Taxista' : nombreTaxista.trim(),
@@ -717,6 +735,7 @@ class PagosTaxistaRepo {
         'montoElegidoRd': double.parse(montoElegidoRd.toStringAsFixed(2)),
       if ((paqueteRecarga ?? '').trim().isNotEmpty)
         'paqueteRecarga': paqueteRecarga!.trim(),
+      'referenciaDeposito': ref,
       'comprobanteUrl': url,
       'metodoPago':
           metodoPago.trim().isEmpty ? 'transferencia' : metodoPago.trim(),

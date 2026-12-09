@@ -84,6 +84,8 @@ class TaxistaHistorialRecargasScreen extends StatelessWidget {
                             const SizedBox(height: 4),
                             Text('Fecha: $fecha'),
                             Text('Estado: ${r.estadoLegible}'),
+                            if (r.referenciaDeposito.trim().isNotEmpty)
+                              Text('Referencia: ${r.referenciaDeposito.trim()}'),
                             if ((r.metodoPago).isNotEmpty)
                               Text('Método: ${r.metodoPago}'),
                             if ((r.notaAdmin ?? '').trim().isNotEmpty) ...[

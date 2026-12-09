@@ -643,6 +643,14 @@
       ]
     },
     {
+      "collectionGroup": "recargas_comision_taxista",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "referenciaDeposito", "order": "ASCENDING" },
+        { "fieldPath": "estado", "order": "ASCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "reservas",
       "queryScope": "COLLECTION_GROUP",
       "fields": [

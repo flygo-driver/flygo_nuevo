@@ -16,7 +16,8 @@ type AnyMap = Record<string, unknown>;
 
 const db = () => getFirestore();
 
-const RAI_V_PATTERN = /RAI-V-[A-Z0-9]{1,8}-[0-9A-F]{2}/;
+/** RAI-V viaje, RAI-P gira, RAI-R recarga prepago taxista. */
+const RAI_RECAUDO_PATTERN = /RAI-(?:V|P|R)-[A-Z0-9]{1,8}-[0-9A-F]{2}/;
 
 function normalizeRole(raw: unknown): string {
   const r = String(raw ?? "").trim().toLowerCase();
@@ -44,7 +45,7 @@ export function normalizarReferenciaExtracto(raw: unknown): string {
   const text = String(raw ?? "").trim().toUpperCase();
   if (!text) return "";
   const compact = text.replace(/\s+/g, "");
-  const m = compact.match(RAI_V_PATTERN);
+  const m = compact.match(RAI_RECAUDO_PATTERN);
   if (m) return m[0];
   return compact.slice(0, 64);
 }

@@ -7,6 +7,7 @@ import {
 } from "../lib/conciliacion.js";
 import { generarReferenciaRecaudoViaje } from "../lib/viaje_referencia.js";
 import { generarReferenciaRecaudoPool } from "../lib/pool_referencia.js";
+import { generarReferenciaRecargaPrepago } from "../lib/recarga_prepago_referencia.js";
 
 test("precioCentsViaje prefiere precio_cents", () => {
   assert.equal(precioCentsViaje({ precio_cents: 125000, precio: 1 }), 125000);
@@ -47,6 +48,18 @@ test("evaluarMatchConciliacionViaje rechaza ref distinta", () => {
     montoViajeCents: 50000,
   });
   assert.equal(r.ok, false);
+});
+
+test("evaluarMatchConciliacionViaje acepta ref RAI-R recarga prepago", () => {
+  const ref = generarReferenciaRecargaPrepago("recarga_doc_xyz");
+  const r = evaluarMatchConciliacionViaje({
+    referenciaMovimiento: ref,
+    montoMovimientoCents: 20000,
+    referenciaViaje: ref,
+    montoViajeCents: 20000,
+  });
+  assert.equal(r.ok, true);
+  assert.ok(r.matchReglas.includes("ref_exacta"));
 });
 
 test("debeAutoConfirmarPoolConciliacion solo RAI-P monto exacto con flags", () => {

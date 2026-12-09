@@ -15,7 +15,7 @@ export type AcreditarRecargaPrepagoInput = {
   actorUid: string;
   notaAdmin?: string;
   estadosPermitidos: string[];
-  metodoVerificacion: "admin" | "azul_tarjeta";
+  metodoVerificacion: "admin" | "azul_tarjeta" | "conciliacion_banco";
   pagoAzulId?: string;
   azulOrderId?: string;
 };

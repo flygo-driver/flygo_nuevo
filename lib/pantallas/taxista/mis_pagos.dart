@@ -26,6 +26,8 @@ import '../../widgets/cuenta_open_ask_deposito_panel.dart';
 import '../../widgets/rai_offline_banner.dart';
 import '../../widgets/rai_recarga_tarjeta_panel.dart';
 import '../../widgets/taxista_credito_rai_monedero.dart';
+import '../../widgets/taxista_recarga_referencia_deposito_card.dart';
+import '../../utils/recarga_prepago_referencia.dart';
 import 'taxista_historial_recargas_screen.dart';
 
 Widget _pasoRecarga(
@@ -1162,7 +1164,7 @@ class _MisPagosState extends State<MisPagos> {
                   RaiOfflineBanner(uid: user?.uid),
                   const Padding(
                     padding: EdgeInsets.fromLTRB(16, 12, 16, 0),
-                    child: CuentaOpenAskDepositoPanel(),
+                    child: const CuentaOpenAskDepositoPanel(mostrarNota: true),
                   ),
                   _AvisoPerfilBancarioTransferencia(uid: user!.uid),
                   Padding(
@@ -1266,6 +1268,32 @@ class _PanelRecargaComisionEfectivoState
   double? _montoElegidoRd;
   double? _lastSaldoPrepagoCached;
   String? _recargaAzulPendienteId;
+  String? _recargaDocIdSesion;
+  String? _referenciaDepositoSesion;
+
+  double? _montoTransferenciaActual() {
+    final raw = _montoCtrl.text.trim().replaceAll(',', '.');
+    if (raw.isEmpty) return null;
+    final monto = double.tryParse(raw);
+    if (monto == null || monto <= 0) return null;
+    return monto;
+  }
+
+  /// Genera id + referencia RAI-R-… cuando hay monto válido (antes de transferir).
+  void _asegurarReferenciaDepositoSesion() {
+    if (_montoTransferenciaActual() == null) return;
+    if (_recargaDocIdSesion != null && (_referenciaDepositoSesion ?? '').isNotEmpty) {
+      return;
+    }
+    final id = PagosTaxistaRepo.nuevoIdRecargaComision();
+    _recargaDocIdSesion = id;
+    _referenciaDepositoSesion = RecargaPrepagoReferencia.generar(id);
+  }
+
+  void _limpiarSesionReferenciaRecarga() {
+    _recargaDocIdSesion = null;
+    _referenciaDepositoSesion = null;
+  }
 
   @override
   void initState() {
@@ -1483,6 +1511,19 @@ class _PanelRecargaComisionEfectivoState
       );
       return;
     }
+    _asegurarReferenciaDepositoSesion();
+    final recargaId = (_recargaDocIdSesion ?? '').trim();
+    final referencia = RecargaPrepagoReferencia.normalizar(_referenciaDepositoSesion);
+    if (recargaId.isEmpty || referencia.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Indicá el monto primero para generar tu referencia de depósito.',
+          ),
+        ),
+      );
+      return;
+    }
     final nombre = widget.user.displayName ?? widget.user.email ?? 'Taxista';
     setState(() => _enviando = true);
     try {
@@ -1492,6 +1533,8 @@ class _PanelRecargaComisionEfectivoState
         uidTaxista: widget.user.uid,
         nombreTaxista: nombre,
         montoDeclaradoRd: monto,
+        recargaId: recargaId,
+        referenciaDeposito: referencia,
         montoElegidoRd: _montoElegidoRd,
         paqueteRecarga: _montoElegidoRd != null
             ? 'preset_${_montoElegidoRd!.toStringAsFixed(0)}'
@@ -1505,11 +1548,13 @@ class _PanelRecargaComisionEfectivoState
       setState(() {
         _comprobanteUrl = null;
         _montoElegidoRd = null;
+        _limpiarSesionReferenciaRecarga();
       });
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+        SnackBar(
           content: Text(
-            'Solicitud enviada con tu foto. El admin revisará el comprobante y, si coincide, acreditará tu saldo.',
+            'Solicitud $referencia enviada. El admin conciliará monto + bauche '
+            'con el extracto bancario y acreditará tu prepago.',
           ),
           backgroundColor: Colors.green,
         ),
@@ -1694,6 +1739,15 @@ class _PanelRecargaComisionEfectivoState
                         ],
                       ),
                     ),
+                    if (enRevision &&
+                        !enRevisionTarjetaAzul &&
+                        (recargaAbierta?.referenciaDeposito ?? '').trim().isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      TaxistaRecargaReferenciaDepositoCard(
+                        referencia: recargaAbierta!.referenciaDeposito,
+                        compacto: true,
+                      ),
+                    ],
                   ] else ...[
                     const SizedBox(height: 12),
                     Text(
@@ -1716,27 +1770,27 @@ class _PanelRecargaComisionEfectivoState
                     _pasoRecarga(
                       cs,
                       numero: 1,
-                      titulo: 'Transferir al banco',
+                      titulo: 'Indicar el monto',
                       detalle:
-                          'Usá la cuenta Open ASK de arriba (Banco Popular). '
-                          'Guardá el comprobante que te da el banco o una captura clara.',
+                          'Escribí o elegí el monto que vas a transferir. '
+                          'La app generará tu referencia única RAI-R-…',
                     ),
                     const SizedBox(height: 8),
                     _pasoRecarga(
                       cs,
                       numero: 2,
-                      titulo: 'Indicar el monto',
+                      titulo: 'Transferir con referencia',
                       detalle:
-                          'Escribí exactamente lo que transferiste (o tocá un monto sugerido).',
+                          'Copiá la referencia, transferí a la cuenta Open ASK de arriba '
+                          'y pegá la referencia en el concepto del banco.',
                     ),
                     const SizedBox(height: 8),
                     _pasoRecarga(
                       cs,
                       numero: 3,
-                      titulo: 'Adjuntar el bauche y enviar',
+                      titulo: 'Adjuntar bauche y enviar',
                       detalle:
-                          'Tocá “Adjuntar foto del bauche”: ahí elegís galería o cámara. '
-                          'Revisá la vista previa y pulsá Enviar solicitud.',
+                          'Subí la foto del comprobante y enviá la solicitud a administración RAI.',
                     ),
                     const SizedBox(height: 12),
                     Container(
@@ -1787,6 +1841,8 @@ class _PanelRecargaComisionEfectivoState
                             setState(() {
                               _montoElegidoRd = m;
                               _montoCtrl.text = m.toStringAsFixed(0);
+                              _limpiarSesionReferenciaRecarga();
+                              _asegurarReferenciaDepositoSesion();
                             });
                           },
                         );
@@ -1808,10 +1864,13 @@ class _PanelRecargaComisionEfectivoState
                       onChanged: (v) {
                         final raw = v.trim().replaceAll(',', '.');
                         final parsed = double.tryParse(raw);
-                        if (parsed == null) {
-                          if (_montoElegidoRd != null) {
-                            setState(() => _montoElegidoRd = null);
-                          }
+                        if (parsed == null || parsed <= 0) {
+                          setState(() {
+                            if (_montoElegidoRd != null) {
+                              _montoElegidoRd = null;
+                            }
+                            _limpiarSesionReferenciaRecarga();
+                          });
                           return;
                         }
                         final match = _montosSugeridos.firstWhere(
@@ -1819,17 +1878,28 @@ class _PanelRecargaComisionEfectivoState
                           orElse: () => -1,
                         );
                         final next = match > 0 ? match : null;
-                        if (_montoElegidoRd != next) {
-                          setState(() => _montoElegidoRd = next);
-                        }
+                        setState(() {
+                          if (_montoElegidoRd != next) {
+                            _montoElegidoRd = next;
+                          }
+                          _asegurarReferenciaDepositoSesion();
+                        });
                       },
                     ),
+                    if ((_referenciaDepositoSesion ?? '').isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      TaxistaRecargaReferenciaDepositoCard(
+                        referencia: _referenciaDepositoSesion!,
+                      ),
+                    ],
                     const SizedBox(height: 10),
                     SizedBox(
                       width: double.infinity,
                       child: FilledButton.tonalIcon(
-                        onPressed:
-                            _subiendo ? null : _elegirOrigenYSubirComprobante,
+                        onPressed: (_subiendo ||
+                                (_referenciaDepositoSesion ?? '').isEmpty)
+                            ? null
+                            : _elegirOrigenYSubirComprobante,
                         icon: _subiendo
                             ? SizedBox(
                                 width: 18,

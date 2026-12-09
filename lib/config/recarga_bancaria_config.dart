@@ -25,7 +25,8 @@ class RecargaBancariaConfig {
 
   static const String notaRecarga =
       'Depósito a Open ASK Service SRL (RAI). Cuenta corriente Banco Popular. '
-      'En concepto indique su nombre de conductor o la referencia que aparece en Mis pagos.';
+      'En concepto de la transferencia pegue la referencia RAI-R-… que genera la app '
+      'en Mis pagos (una por solicitud).';
 
   /// Resumen corto para UI de giras / reservas cliente.
   static const String resumenCuentaCliente =

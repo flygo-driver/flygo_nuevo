@@ -20,8 +20,11 @@ import {
   precioCentsPoolReserva,
 } from "./pool_finance.js";
 import { esReferenciaRecaudoPoolValida } from "./pool_referencia.js";
+import { esReferenciaRecargaPrepagoValida } from "./recarga_prepago_referencia.js";
 import { esReferenciaRecaudoValida } from "./viaje_referencia.js";
 import { calcularTarifaFinal } from "./facturacion/calculadora_costos.js";
+import { acreditarRecargaPrepagoEnTx } from "./recarga_prepago_credit.js";
+import { completarServiciosTrasRecargaAcreditada } from "./recarga_admin.js";
 
 type AnyMap = Record<string, unknown>;
 
@@ -133,10 +136,18 @@ export function evaluarMatchConciliacionReferencia(input: MatchConciliacionInput
   const refV = normalizarReferenciaExtracto(input.referenciaViaje);
   const matchReglas: string[] = [];
 
-  if (!esReferenciaRecaudoValida(refM) && !esReferenciaRecaudoPoolValida(refM)) {
+  if (
+    !esReferenciaRecaudoValida(refM) &&
+    !esReferenciaRecaudoPoolValida(refM) &&
+    !esReferenciaRecargaPrepagoValida(refM)
+  ) {
     return { ok: false, matchReglas, diferenciaCents: 0, matchScore: 0 };
   }
-  if (!esReferenciaRecaudoValida(refV) && !esReferenciaRecaudoPoolValida(refV)) {
+  if (
+    !esReferenciaRecaudoValida(refV) &&
+    !esReferenciaRecaudoPoolValida(refV) &&
+    !esReferenciaRecargaPrepagoValida(refV)
+  ) {
     return { ok: false, matchReglas, diferenciaCents: 0, matchScore: 0 };
   }
   if (refM !== refV) {
@@ -170,7 +181,48 @@ export const evaluarMatchConciliacionViaje = evaluarMatchConciliacionReferencia;
 
 function esReferenciaRecaudoCualquieraValida(ref: string): boolean {
   const n = normalizarReferenciaExtracto(ref);
-  return esReferenciaRecaudoValida(n) || esReferenciaRecaudoPoolValida(n);
+  return (
+    esReferenciaRecaudoValida(n) ||
+    esReferenciaRecaudoPoolValida(n) ||
+    esReferenciaRecargaPrepagoValida(n)
+  );
+}
+
+function montoCentsRecargaPrepago(data: AnyMap): number {
+  const montoRaw = data.montoDeclaradoRd;
+  let monto = typeof montoRaw === "number" ? montoRaw : Number(montoRaw ?? 0);
+  if (!Number.isFinite(monto) || monto <= 0) {
+    const altRaw = data.montoElegidoRd;
+    const alt = typeof altRaw === "number" ? altRaw : Number(altRaw ?? 0);
+    if (Number.isFinite(alt) && alt > 0) monto = alt;
+  }
+  if (!Number.isFinite(monto) || monto <= 0) return 0;
+  return Math.round(monto * 100);
+}
+
+async function buscarRecargaPrepagoPorReferenciaDeposito(ref: string): Promise<{
+  id: string;
+  data: AnyMap;
+} | null> {
+  const refNorm = normalizarReferenciaExtracto(ref);
+  if (!esReferenciaRecargaPrepagoValida(refNorm)) return null;
+
+  const q = await db()
+    .collection("recargas_comision_taxista")
+    .where("referenciaDeposito", "==", refNorm)
+    .where("estado", "==", "pendiente_verificacion")
+    .limit(3)
+    .get();
+
+  if (q.empty) return null;
+  if (q.size > 1) {
+    logger.warn("[conciliacion] referenciaDeposito recarga ambigua", {
+      ref: refNorm,
+      count: q.size,
+    });
+  }
+  const doc = q.docs[0];
+  return { id: doc.id, data: (doc.data() ?? {}) as AnyMap };
 }
 
 async function buscarReservaPoolPorReferenciaRecaudo(ref: string): Promise<{
@@ -383,6 +435,68 @@ export async function procesarMovimientoBancoConciliacion(
     };
   }
 
+  if (esReferenciaRecargaPrepagoValida(refNorm)) {
+    const recarga = await buscarRecargaPrepagoPorReferenciaDeposito(refNorm);
+    if (!recarga) {
+      return { movId, accion: "sin_match", motivo: "recarga_prepago_no_encontrada" };
+    }
+    const rc = recarga.data;
+    const montoEsperadoCents = montoCentsRecargaPrepago(rc);
+    const evalRec = evaluarMatchConciliacionReferencia({
+      referenciaMovimiento: refM,
+      montoMovimientoCents: montoRealCents,
+      referenciaViaje: String(rc.referenciaDeposito ?? refNorm),
+      montoViajeCents: montoEsperadoCents,
+    });
+    if (!evalRec.ok) {
+      return { movId, accion: "omitido", motivo: "match_recarga_invalido" };
+    }
+
+    await concRef.set({
+      tipo: "recarga_prepago_entrada",
+      estado: "propuesta",
+      movimientoBancoId: movId,
+      recargaId: recarga.id,
+      uidTaxista: String(rc.uidTaxista ?? "").trim(),
+      referenciaDeposito: refNorm,
+      referenciaRecaudo: refNorm,
+      montoEsperadoCents,
+      montoRealCents,
+      diferenciaCents: evalRec.diferenciaCents,
+      matchScore: evalRec.matchScore,
+      matchReglas: evalRec.matchReglas,
+      resueltoPor: "system",
+      nota: evalRec.matchReglas.includes("monto_discrepancia")
+        ? "Discrepancia de monto recarga prepago: revisar antes de confirmar."
+        : "Prepago taxista: al confirmar se acredita billetera (equivale a aprobar recarga).",
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await movRef.set(
+      {
+        estadoConciliacion: evalRec.matchReglas.includes("monto_discrepancia")
+          ? "discrepancia"
+          : "parcial",
+        conciliacionId: concId,
+        recargaId: recarga.id,
+        updatedAt: now,
+      },
+      { merge: true },
+    );
+
+    return {
+      movId,
+      accion: "propuesta",
+      conciliacionId: concId,
+      tipo: "recarga_prepago_entrada",
+    };
+  }
+
+  if (!esReferenciaRecaudoValida(refNorm)) {
+    return { movId, accion: "omitido", motivo: "ref_no_reconocida" };
+  }
+
   const viaje = await buscarViajePorReferenciaRecaudo(refM);
   if (!viaje) {
     return { movId, accion: "sin_match", motivo: "viaje_no_encontrado" };
@@ -589,6 +703,41 @@ async function aplicarConciliacionConfirmadaTx(
     return;
   }
 
+  if (tipo === "recarga_prepago_entrada") {
+    const recargaId = String(c.recargaId ?? "").trim();
+    const uidTaxista = String(c.uidTaxista ?? "").trim();
+    if (!recargaId) {
+      throw new HttpsError("failed-precondition", "Conciliación recarga incompleta");
+    }
+
+    const credit = await acreditarRecargaPrepagoEnTx(tx, {
+      recargaId,
+      actorUid,
+      notaAdmin:
+        notaAdmin ||
+        String(c.nota ?? "") ||
+        `Conciliación extracto banco movimiento ${movId}`,
+      estadosPermitidos: ["pendiente_verificacion"],
+      metodoVerificacion: "conciliacion_banco",
+    });
+
+    tx.update(movRef, {
+      estadoConciliacion: "conciliado",
+      conciliacionId: conciliacionId,
+      recargaId,
+      updatedAt: now,
+    });
+    tx.update(concRef, {
+      estado: "confirmada",
+      resueltoPor: actorUid,
+      resueltoEn: now,
+      nota: notaAdmin || String(c.nota ?? ""),
+      uidTaxista: credit.uidTaxista || uidTaxista,
+      updatedAt: now,
+    });
+    return;
+  }
+
   const viajeId = String(c.viajeId ?? "").trim();
   if (!viajeId) {
     throw new HttpsError("failed-precondition", "Conciliación incompleta");
@@ -656,13 +805,29 @@ export const confirmarConciliacion = onCall(async (request) => {
   if (!conciliacionId) throw new HttpsError("invalid-argument", "Falta conciliacionId");
 
   const concPre = await db().collection("conciliaciones").doc(conciliacionId).get();
-  const tipoPre = String((concPre.data() as AnyMap | undefined)?.tipo ?? "viaje_entrada");
+  const concPreData = (concPre.data() ?? {}) as AnyMap;
+  const tipoPre = String(concPreData.tipo ?? "viaje_entrada");
   const pctRemotePool =
     tipoPre === "pool_reserva_entrada" ? await getComisionGiraPorcientoFromRemote() : 0;
 
   await db().runTransaction(async (tx) => {
     await aplicarConciliacionConfirmadaTx(tx, conciliacionId, actorUid, notaAdmin, pctRemotePool);
   });
+
+  if (tipoPre === "recarga_prepago_entrada") {
+    const recargaId = String(concPreData.recargaId ?? "").trim();
+    const uidTaxista = String(concPreData.uidTaxista ?? "").trim();
+    const montoCents = Math.trunc(Number(concPreData.montoEsperadoCents ?? 0));
+    const montoRd = montoCents > 0 ? montoCents / 100 : 0;
+    if (recargaId && uidTaxista) {
+      await completarServiciosTrasRecargaAcreditada({
+        recargaId,
+        uidTaxista,
+        montoRd,
+        notaAdmin: notaAdmin || String(concPreData.nota ?? ""),
+      });
+    }
+  }
 
   return { ok: true, conciliacionId, estado: "confirmada" };
 });
@@ -708,6 +873,7 @@ export const rechazarConciliacion = onCall(async (request) => {
         viajeId: FieldValue.delete(),
         poolId: FieldValue.delete(),
         reservaId: FieldValue.delete(),
+        recargaId: FieldValue.delete(),
         updatedAt: now,
       });
     }

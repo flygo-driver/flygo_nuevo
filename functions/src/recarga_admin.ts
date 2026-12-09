@@ -110,6 +110,47 @@ async function notificarTaxistaRecarga(args: {
 }
 
 /**
+ * Fiscal + bloqueo + push tras acreditar (approve manual, auto o conciliación banco).
+ */
+export async function completarServiciosTrasRecargaAcreditada(args: {
+  recargaId: string;
+  uidTaxista: string;
+  montoRd: number;
+  notaAdmin?: string;
+}): Promise<void> {
+  const uid = args.uidTaxista.trim();
+  const recargaId = args.recargaId.trim();
+  if (!uid || !recargaId) return;
+
+  await reconciliarBloqueoTaxista(uid);
+
+  const monto = Number(args.montoRd);
+  if (Number.isFinite(monto) && monto > 0) {
+    try {
+      await emitirFiscalRecargaPrepagoSiAplica({
+        recargaId,
+        uidTaxista: uid,
+        montoRd: monto,
+        metodoPago: "efectivo",
+      });
+    } catch (e) {
+      logger.error("[completarServiciosTrasRecargaAcreditada] fiscal", {
+        recargaId,
+        error: String(e),
+      });
+    }
+  }
+
+  await notificarTaxistaRecarga({
+    uidTaxista: uid,
+    recargaId,
+    aprobada: true,
+    montoRd: monto,
+    notaAdmin: args.notaAdmin,
+  });
+}
+
+/**
  * Reconciliar el bloqueo operativo es parte del resultado: si falla, el chofer
  * queda bloqueado con saldo acreditado, así que se registra y se reintenta una vez.
  */
@@ -182,6 +223,14 @@ async function procesarAprobacionRecargaComisionInterna(args: {
 
   const bloqueoReconciliado = await reconciliarBloqueoTaxista(uidTaxista);
 
+  let referenciaDeposito = "";
+  try {
+    const recMeta = await db().collection("recargas_comision_taxista").doc(recargaId).get();
+    referenciaDeposito = String((recMeta.data() as AnyMap | undefined)?.referenciaDeposito ?? "").trim();
+  } catch (_) {
+    /* no bloquea aprobación */
+  }
+
   logAdminAudit({
     action: args.autoAprobada ? "approve_recarga_comision_auto" : "approve_recarga_comision",
     actorUid,
@@ -197,6 +246,7 @@ async function procesarAprobacionRecargaComisionInterna(args: {
       bloqueoReconciliado,
       autoAprobada: args.autoAprobada === true,
       umbralAutoRd: RECARGA_AUTO_APROBACION_MAX_MONTO_RD,
+      ...(referenciaDeposito ? { referenciaDeposito } : {}),
     },
   });
 

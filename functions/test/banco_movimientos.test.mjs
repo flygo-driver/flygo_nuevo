@@ -13,6 +13,11 @@ test("normalizarReferenciaExtracto extrae RAI-V embebido", () => {
   assert.equal(ref, "RAI-V-ABC12345-7F");
 });
 
+test("normalizarReferenciaExtracto extrae RAI-R recarga prepago", () => {
+  const ref = normalizarReferenciaExtracto("Prepago RAI-R-DOC12345-A1 conductor");
+  assert.equal(ref, "RAI-R-DOC12345-A1");
+});
+
 test("montoCentsDesdeExtracto parsea RD", () => {
   assert.equal(montoCentsDesdeExtracto("1,250.50"), 125050);
   assert.equal(montoCentsDesdeExtracto(500), 50000);
