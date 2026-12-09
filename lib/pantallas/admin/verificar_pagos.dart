@@ -11,6 +11,7 @@ import '../../modelo/liquidacion_semanal.dart';
 import '../../modelo/recarga_comision_taxista.dart';
 import '../../config/plataforma_economia.dart';
 import '../../servicios/conciliacion_banco_repo.dart';
+import '../../servicios/conciliacion_upload_service.dart';
 import '../../servicios/liquidacion_semanal_repo.dart';
 import '../../servicios/pagos_taxista_repo.dart';
 import '../../servicios/viajes_repo.dart';
@@ -46,6 +47,8 @@ class _VerificarPagosState extends State<VerificarPagos> {
   String _buscar = '';
   int _rangoDias = 0; // 0 = todos
   bool _accionEnCurso = false;
+  double? _extractoCsvProgreso;
+  String _extractoCsvProgresoLabel = '';
   int _tabIndex = 0;
   String _filtroEstadoRecarga = 'todos';
   String _buscarRecarga = '';
@@ -2654,7 +2657,8 @@ class _VerificarPagosState extends State<VerificarPagos> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Text(
-                    'Pegá CSV con encabezados: fecha, monto, referencia, descripcion.',
+                    'Pegá CSV (coma o punto y coma). Encabezados: fecha, crédito o monto, '
+                    'referencia, descripcion/concepto. Se importan solo abonos.',
                     style: TextStyle(
                       color: AdminUi.secondary(ctx),
                       fontSize: 12.5,
@@ -2706,40 +2710,96 @@ class _VerificarPagosState extends State<VerificarPagos> {
       );
       if (ok != true || csvCtrl.text.trim().isEmpty) return;
       await _ejecutarAccionAdmin(() async {
-        final res = await ConciliacionBancoRepo.importarExtractoCsv(
+        await _importarExtractoCsvConUi(
           csv: csvCtrl.text,
           cuentaRaiUltimos4: cuentaCtrl.text,
-        );
-        if (!mounted) return;
-        var extra = '';
-        try {
-          final conc =
-              await ConciliacionBancoRepo.proponerAutomaticas(limit: 50);
-          if (conc['omitido'] != true) {
-            final confirmadas = conc['confirmadas'] ?? 0;
-            final propuestas = conc['propuestas'] ?? 0;
-            extra =
-                ' · Conciliación: $confirmadas giras auto-verificadas, $propuestas propuestas pendientes';
-          }
-        } catch (_) {
-          // El trigger CF también procesa movimientos nuevos.
-        }
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Import: ${res['creados'] ?? 0} creados, '
-              '${res['omitidos'] ?? 0} omitidos, '
-              '${res['invalidos'] ?? 0} inválidos$extra',
-            ),
-            backgroundColor: Colors.green,
-          ),
         );
       });
     } finally {
       csvCtrl.dispose();
       cuentaCtrl.dispose();
     }
+  }
+
+  void _actualizarProgresoExtracto(int done, int total, String label) {
+    if (!mounted) return;
+    final fraction = total <= 0 ? null : (done / total).clamp(0.0, 1.0);
+    setState(() {
+      _extractoCsvProgreso = fraction;
+      _extractoCsvProgresoLabel = label;
+    });
+  }
+
+  void _limpiarProgresoExtracto() {
+    if (!mounted) return;
+    setState(() {
+      _extractoCsvProgreso = null;
+      _extractoCsvProgresoLabel = '';
+    });
+  }
+
+  Future<void> _importarExtractoCsvConUi({
+    required String csv,
+    String cuentaRaiUltimos4 = '',
+  }) async {
+    _actualizarProgresoExtracto(0, 1, 'Preparando extracto…');
+    try {
+      final outcome = await ConciliacionUploadService.importarCsvTexto(
+        csv: csv,
+        cuentaRaiUltimos4: cuentaRaiUltimos4,
+        proponerAutomaticasDespues: true,
+        onProgress: _actualizarProgresoExtracto,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            ConciliacionUploadService.mensajeExitoSnackBar(outcome),
+          ),
+          backgroundColor: Colors.green,
+        ),
+      );
+    } on ConciliacionCsvParseException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.message), backgroundColor: Colors.red),
+      );
+    } finally {
+      _limpiarProgresoExtracto();
+    }
+  }
+
+  Future<void> _subirExtractoBancoArchivo() async {
+    if (_accionEnCurso) return;
+    final file = await ConciliacionUploadService.pickCsvFile();
+    if (file == null || !mounted) return;
+
+    await _ejecutarAccionAdmin(() async {
+      _actualizarProgresoExtracto(0, 1, 'Leyendo ${file.name}…');
+      try {
+        final outcome = await ConciliacionUploadService.importarDesdeArchivo(
+          file: file,
+          proponerAutomaticasDespues: true,
+          onProgress: _actualizarProgresoExtracto,
+        );
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              ConciliacionUploadService.mensajeExitoSnackBar(outcome),
+            ),
+            backgroundColor: Colors.green,
+          ),
+        );
+      } on ConciliacionCsvParseException catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.message), backgroundColor: Colors.red),
+        );
+      } finally {
+        _limpiarProgresoExtracto();
+      }
+    });
   }
 
   Widget _buildConciliacionesBanco() {
@@ -2773,6 +2833,16 @@ class _VerificarPagosState extends State<VerificarPagos> {
             runSpacing: 8,
             children: [
               FilledButton.icon(
+                onPressed: _accionEnCurso ? null : _subirExtractoBancoArchivo,
+                icon: const Icon(Icons.upload_file, size: 18),
+                label: const Text('Subir extracto bancario (CSV)'),
+              ),
+              OutlinedButton.icon(
+                onPressed: _accionEnCurso ? null : _mostrarDialogImportarExtracto,
+                icon: const Icon(Icons.content_paste, size: 18),
+                label: const Text('Pegar CSV'),
+              ),
+              OutlinedButton.icon(
                 onPressed: _accionEnCurso
                     ? null
                     : () => _ejecutarAccionAdmin(() async {
@@ -2805,14 +2875,34 @@ class _VerificarPagosState extends State<VerificarPagos> {
                 icon: const Icon(Icons.auto_fix_high, size: 18),
                 label: const Text('Proponer automáticas'),
               ),
-              OutlinedButton.icon(
-                onPressed: _accionEnCurso ? null : _mostrarDialogImportarExtracto,
-                icon: const Icon(Icons.upload_file, size: 18),
-                label: const Text('Importar CSV'),
-              ),
             ],
           ),
         ),
+        if (_extractoCsvProgreso != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                LinearProgressIndicator(
+                  value: _extractoCsvProgreso,
+                  minHeight: 6,
+                  borderRadius: BorderRadius.circular(4),
+                  color: AdminUi.progressAccent(context),
+                ),
+                if (_extractoCsvProgresoLabel.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    _extractoCsvProgresoLabel,
+                    style: TextStyle(
+                      color: AdminUi.secondary(context),
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
         const SizedBox(height: 8),
         Expanded(
           child: StreamBuilder<List<Map<String, dynamic>>>(

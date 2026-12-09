@@ -49,6 +49,21 @@ class ConciliacionBancoRepo {
     return Map<String, dynamic>.from(res.data as Map);
   }
 
+  /// Filas ya parseadas en cliente (p. ej. créditos filtrados del Popular).
+  static Future<Map<String, dynamic>> importarExtractoFilas({
+    required List<Map<String, dynamic>> filas,
+    String cuentaRaiUltimos4 = '',
+  }) async {
+    final res = await _fn.httpsCallable('importarExtractoPopular').call(
+      <String, dynamic>{
+        'filas': filas,
+        if (cuentaRaiUltimos4.trim().isNotEmpty)
+          'cuentaRaiUltimos4': cuentaRaiUltimos4.trim(),
+      },
+    );
+    return Map<String, dynamic>.from(res.data as Map);
+  }
+
   static Future<void> confirmar({
     required String conciliacionId,
     String notaAdmin = '',
