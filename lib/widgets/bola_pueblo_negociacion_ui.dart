@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../pantallas/comun/bola_pueblo_visual.dart';
+import '../servicios/bola_pueblo_repo.dart';
 
 /// Componentes visuales para ofertas y contraofertas Bola Ahorro.
 abstract final class BolaNegociacionUi {
@@ -90,7 +91,8 @@ abstract final class BolaNegociacionUi {
         if (minRd != null && maxRd != null && maxRd >= minRd) ...[
           const SizedBox(height: 6),
           Text(
-            'Permitido: RD\$${minRd.toStringAsFixed(0)} – RD\$${maxRd.toStringAsFixed(0)}',
+            'Sugerido: RD\$${minRd.toStringAsFixed(0)} – RD\$${maxRd.toStringAsFixed(0)} · '
+            'contraoferta hasta RD\$${BolaPuebloRepo.topeContraofertaFlexible(maxRd).toStringAsFixed(0)}',
             style: TextStyle(
               color: BolaPuebloTheme.accent,
               fontSize: 12,

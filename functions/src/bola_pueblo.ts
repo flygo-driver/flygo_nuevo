@@ -11,6 +11,7 @@ import {
   ejecutarAcuerdoBolaEnTransaccion,
   exigirMontoEnRangoBola,
   montoDentroDeRangoBola,
+  montoDentroDeRangoContraofertaBola,
   rechazarOtrasOfertasTrasAcuerdo,
   sincronizarViajeEspejoTrasAcuerdoBola,
   type AcuerdoBolaTxResult,
@@ -426,12 +427,18 @@ export const validarMontoOfertaBolaOnCreate = onDocumentCreated(
     const pub = pubSnap.data()! as AnyMap;
     const minRd = Number(pub.ofertaMinRd ?? 0);
     const maxRd = Number(pub.ofertaMaxRd ?? 0);
-    if (!montoDentroDeRangoBola(montoRd, minRd, maxRd)) {
+    const esContra =
+      ofData.esContraofertaCliente === true ||
+      ofData.esContraofertaConductor === true;
+    const valido = esContra
+      ? montoDentroDeRangoContraofertaBola(montoRd, minRd, maxRd)
+      : montoDentroDeRangoBola(montoRd, minRd, maxRd);
+    if (!valido) {
       console.warn(
         "[validarMontoOfertaBolaOnCreate] monto fuera de rango",
         bolaId,
         snap.id,
-        { montoRd, minRd, maxRd },
+        { montoRd, minRd, maxRd, esContra },
       );
       await snap.ref.delete();
     }

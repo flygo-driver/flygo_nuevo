@@ -702,9 +702,9 @@ class _BolaPuebloAPuebloPageState extends State<BolaPuebloAPuebloPage> {
                           ),
                           const SizedBox(height: 14),
                           Text(
-                            'No puedes participar en Bola Ahorro: tu saldo prepago de comisión '
-                            'en efectivo es insuficiente o tienes pagos / bloqueos pendientes en cuenta. '
-                            'Es la misma regla que el pool de viajes.',
+                            'Bola Ahorro pausada por saldo: tu prepago de comisión (efectivo) '
+                            'no alcanza o hay bloqueo administrativo. Cuando pagues o ADM desbloquee, '
+                            'vuelves a ofertar al instante — misma regla que el pool.',
                             textAlign: TextAlign.center,
                             style: TextStyle(
                               color: col.onMuted,

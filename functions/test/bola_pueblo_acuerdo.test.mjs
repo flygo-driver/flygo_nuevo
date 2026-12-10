@@ -4,6 +4,7 @@ import {
   esAcuerdoIdempotente,
   esRolTaxistaBola,
   montoDentroDeRangoBola,
+  montoDentroDeRangoContraofertaBola,
 } from "../lib/bola_pueblo_acuerdo_logic.js";
 
 test("montoDentroDeRangoBola acepta límites y rechaza fuera", () => {
@@ -13,6 +14,13 @@ test("montoDentroDeRangoBola acepta límites y rechaza fuera", () => {
   assert.equal(montoDentroDeRangoBola(79.99, 80, 120), false);
   assert.equal(montoDentroDeRangoBola(120.01, 80, 120), false);
   assert.equal(montoDentroDeRangoBola(50, 0, 0), true);
+});
+
+test("montoDentroDeRangoContraofertaBola permite hasta +25% sobre max", () => {
+  assert.equal(montoDentroDeRangoContraofertaBola(100, 80, 100), true);
+  assert.equal(montoDentroDeRangoContraofertaBola(125, 80, 100), true);
+  assert.equal(montoDentroDeRangoContraofertaBola(125.01, 80, 100), false);
+  assert.equal(montoDentroDeRangoContraofertaBola(79, 80, 100), false);
 });
 
 test("esAcuerdoIdempotente mismo actor y oferta", () => {

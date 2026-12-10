@@ -622,6 +622,70 @@ class BolaPuebloFormat {
 }
 
 class BolaPuebloDialogs {
+  /// Valida contraoferta (tope flexible) y pide confirmación si supera el máximo sugerido.
+  static Future<bool> validarContraofertaAntesDeEnviar(
+    BuildContext context, {
+    required double monto,
+    required double minRd,
+    required double maxRd,
+  }) async {
+    final msg = BolaPuebloRepo.validarMontoContraofertaBola(
+      monto,
+      minRd: minRd,
+      maxRd: maxRd,
+    );
+    if (msg != null) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          BolaPuebloTheme.snack(context, msg, error: true),
+        );
+      }
+      return false;
+    }
+    if (!BolaPuebloRepo.contraofertaSuperaTopeSugerido(monto, maxRd)) {
+      return true;
+    }
+    final flex = BolaPuebloRepo.topeContraofertaFlexible(maxRd);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) {
+        final c = BolaPuebloColors.of(ctx);
+        return AlertDialog(
+          backgroundColor: c.surfaceRaised,
+          title: Text(
+            'Por encima del promedio',
+            style: TextStyle(
+              color: c.onSurface,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          content: Text(
+            'Tu contraoferta RD\$${monto.toStringAsFixed(0)} supera el tope '
+            'sugerido RD\$${maxRd.toStringAsFixed(0)} (promedio del tablero).\n\n'
+            'Podés enviarla igual hasta RD\$${flex.toStringAsFixed(0)}. '
+            'La otra parte decidirá si acepta.',
+            style: TextStyle(
+              color: c.onMuted,
+              height: 1.4,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Ajustar monto'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Enviar igual'),
+            ),
+          ],
+        );
+      },
+    );
+    return ok == true;
+  }
+
   /// Tras acordar tarifa: pantalla estándar de viaje (PIN → iniciar → finalizar → factura)
   /// o tablero Bola si aún no hay espejo pool operativo.
   /// Tras acordar tarifa → pantalla estándar de viaje (PIN → iniciar → finalizar → factura)
@@ -1298,18 +1362,15 @@ class BolaPuebloDialogs {
         ofertaMaxRd != null &&
         ofertaMinRd > 0 &&
         ofertaMaxRd >= ofertaMinRd) {
-      final msgRango = BolaPuebloRepo.validarMontoEnRangoBola(
-        monto,
+      if (!context.mounted) return;
+      final puede =
+          await validarContraofertaAntesDeEnviar(
+        context,
+        monto: monto,
         minRd: ofertaMinRd,
         maxRd: ofertaMaxRd,
       );
-      if (msgRango != null) {
-        if (!context.mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          BolaPuebloTheme.snack(context, msgRango, error: true),
-        );
-        return;
-      }
+      if (!puede) return;
     }
     try {
       await BolaPuebloRepo.enviarContraofertaCliente(
@@ -1415,18 +1476,15 @@ class BolaPuebloDialogs {
         ofertaMaxRd != null &&
         ofertaMinRd > 0 &&
         ofertaMaxRd >= ofertaMinRd) {
-      final msgRango = BolaPuebloRepo.validarMontoEnRangoBola(
-        monto,
+      if (!context.mounted) return;
+      final puede =
+          await validarContraofertaAntesDeEnviar(
+        context,
+        monto: monto,
         minRd: ofertaMinRd,
         maxRd: ofertaMaxRd,
       );
-      if (msgRango != null) {
-        if (!context.mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          BolaPuebloTheme.snack(context, msgRango, error: true),
-        );
-        return;
-      }
+      if (!puede) return;
     }
     try {
       await BolaPuebloRepo.enviarContraofertaConductor(
@@ -1909,19 +1967,14 @@ class BolaPuebloDialogs {
               ofertaMaxRd != null &&
               ofertaMinRd > 0 &&
               ofertaMaxRd >= ofertaMinRd) {
-            final msgRango = BolaPuebloRepo.validarMontoEnRangoBola(
-              monto,
+            if (!parentContext.mounted) return;
+            final puede = await validarContraofertaAntesDeEnviar(
+              parentContext,
+              monto: monto,
               minRd: ofertaMinRd,
               maxRd: ofertaMaxRd,
             );
-            if (msgRango != null) {
-              if (parentContext.mounted) {
-                ScaffoldMessenger.of(parentContext).showSnackBar(
-                  BolaPuebloTheme.snack(parentContext, msgRango, error: true),
-                );
-              }
-              return;
-            }
+            if (!puede) return;
           }
           if (tipoPublicacion == 'pedido') {
             await BolaPuebloRepo.enviarContraofertaCliente(
@@ -3096,7 +3149,7 @@ class BolaTaxistaAcordadaFlowState extends State<BolaTaxistaAcordadaFlow>
                 ),
                 child: _resumenPasoProfesional(c),
               ),
-              const SizedBox(height: 18),
+              SizedBox(height: widget.embedEnDock ? 8 : 18),
               if (!_pasoNavegacionListo) ...[
                 FilledButton.icon(
                   style: BolaPuebloUi.filledPrimary.copyWith(
@@ -3323,20 +3376,27 @@ class BolaPuebloClienteMapsAcordada extends StatelessWidget {
       children: [
         SizedBox(
           width: double.infinity,
-          child: OutlinedButton.icon(
-            style: BolaPuebloUi.outlineAccent(context),
+          child: FilledButton.icon(
+            style: BolaPuebloUi.filledSecondary.copyWith(
+              minimumSize: const WidgetStatePropertyAll(
+                Size(double.infinity, 56),
+              ),
+            ),
             onPressed: origen.trim().isEmpty
                 ? null
                 : () => BolaPuebloNav.abrirSelectorNavegacionSoloRecogida(
-          context,
+                      context,
                       recogida: origen,
                       recogidaLat: origenLat,
                       recogidaLon: origenLon,
                     ),
-            icon: const Icon(Icons.navigation_rounded, size: 22),
+            icon: const Icon(Icons.navigation_rounded, size: 24),
             label: Text(
               tipo == 'oferta' ? 'Navegar al punto' : 'Ver punto de encuentro',
-              style: const TextStyle(fontWeight: FontWeight.w700),
+              style: const TextStyle(
+                fontWeight: FontWeight.w800,
+                fontSize: 16,
+              ),
             ),
           ),
         ),

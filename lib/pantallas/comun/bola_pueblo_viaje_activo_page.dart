@@ -418,7 +418,7 @@ class BolaPuebloViajeActivoPage extends StatelessWidget {
                 child: Column(
                   children: [
                   Expanded(
-                    flex: 44,
+                    flex: 42,
                     child: !mostrarTaxistaEnMapa
                         ? MapaTiempoReal(
                             esCliente: !esTaxistaRol,
@@ -470,7 +470,7 @@ class BolaPuebloViajeActivoPage extends StatelessWidget {
                           ),
                   ),
                   Expanded(
-                    flex: 56,
+                    flex: 58,
                     child: Container(
                       width: double.infinity,
                       decoration: BoxDecoration(
@@ -505,6 +505,9 @@ class BolaPuebloViajeActivoPage extends StatelessWidget {
                             ),
                             Expanded(
                               child: ListView(
+                                physics: const ClampingScrollPhysics(),
+                                keyboardDismissBehavior:
+                                    ScrollViewKeyboardDismissBehavior.onDrag,
                                 padding:
                                     const EdgeInsets.fromLTRB(18, 12, 18, 8),
                                 children: [
@@ -626,20 +629,6 @@ class BolaPuebloViajeActivoPage extends StatelessWidget {
                                       },
                                     ),
                                   ],
-                                  const SizedBox(height: 10),
-                                  if (soyClienteAsignado &&
-                                      (estado == 'acordada' ||
-                                          estado == 'en_curso'))
-                                    BolaClientePinEscudoBar(
-                                      codigoBola: codigoBola,
-                                      codigoVerificado: codigoVerificado,
-                                      viajeEspejoId: viajeEspejoId,
-                                      compact: estado == 'en_curso',
-                                    ),
-                                  if (soyClienteAsignado &&
-                                      (estado == 'acordada' ||
-                                          estado == 'en_curso'))
-                                    const SizedBox(height: 10),
                                   if (estado == 'acordada' ||
                                       estado == 'en_curso')
                                     Theme(
@@ -647,7 +636,7 @@ class BolaPuebloViajeActivoPage extends StatelessWidget {
                                           dividerColor: Colors.transparent),
                                       child: ExpansionTile(
                                         tilePadding: EdgeInsets.zero,
-                                        initiallyExpanded: estado == 'en_curso',
+                                        initiallyExpanded: true,
                                         title: Text(
                                           'Pago · RD\$${(montoAcordadoRd > 0 ? montoAcordadoRd : monto).toStringAsFixed(0)}',
                                           style: TextStyle(
@@ -1248,6 +1237,7 @@ class BolaPuebloViajeActivoPage extends StatelessWidget {
                               uidCliente: uidCliente,
                               viajeEspejoId: viajeEspejoId,
                               pickupConfirmadoTaxista: pickupConfirmadoTaxista,
+                              codigoBola: codigoBola,
                               codigoVerificado: codigoVerificado,
                               oLa: oLa,
                               oLo: oLo,
@@ -1615,6 +1605,7 @@ class _BolaViajeOperativoDock extends StatelessWidget {
     required this.uidCliente,
     required this.viajeEspejoId,
     required this.pickupConfirmadoTaxista,
+    required this.codigoBola,
     required this.codigoVerificado,
     required this.oLa,
     required this.oLo,
@@ -1640,6 +1631,7 @@ class _BolaViajeOperativoDock extends StatelessWidget {
   final String uidCliente;
   final String viajeEspejoId;
   final bool pickupConfirmadoTaxista;
+  final String codigoBola;
   final bool codigoVerificado;
   final double? oLa;
   final double? oLo;
@@ -1688,6 +1680,17 @@ class _BolaViajeOperativoDock extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (soyClienteAsignado &&
+                  (estado == 'acordada' || estado == 'en_curso'))
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: BolaClientePinEscudoBar(
+                    codigoBola: codigoBola,
+                    codigoVerificado: codigoVerificado,
+                    viajeEspejoId: viajeEspejoId,
+                    compact: estado == 'en_curso',
+                  ),
+                ),
               if (estado == 'en_curso' && partActivo)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),

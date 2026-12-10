@@ -54,6 +54,28 @@ export function montoDentroDeRangoBola(
   return montoRd >= minRd - 1e-6 && montoRd <= maxRd + 1e-6;
 }
 
+/** Contraoferta: hasta +25% sobre ofertaMaxRd (misma regla que cliente Flutter). */
+export const CONTRAOFERTA_FLEX_FACTOR_SOBRE_MAX = 1.25;
+
+export function topeContraofertaFlexible(maxRd: number): number {
+  if (!Number.isFinite(maxRd) || maxRd <= 0) return maxRd;
+  return Math.round(maxRd * CONTRAOFERTA_FLEX_FACTOR_SOBRE_MAX * 100) / 100;
+}
+
+export function montoDentroDeRangoContraofertaBola(
+  montoRd: number,
+  minRd: number,
+  maxRd: number,
+): boolean {
+  if (!Number.isFinite(montoRd) || montoRd <= 0) return false;
+  if (!Number.isFinite(minRd) || !Number.isFinite(maxRd)) return false;
+  if (minRd <= 0 && maxRd <= 0) return true;
+  if (minRd > 0 && montoRd < minRd - 1e-6) return false;
+  const flex = topeContraofertaFlexible(maxRd);
+  if (flex > 0 && montoRd > flex + 1e-6) return false;
+  return true;
+}
+
 export function exigirMontoEnRangoBola(montoRd: number, minRd: number, maxRd: number): void {
   if (!montoDentroDeRangoBola(montoRd, minRd, maxRd)) {
     throw new HttpsError(

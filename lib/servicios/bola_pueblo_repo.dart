@@ -31,6 +31,42 @@ class BolaPuebloRepo {
   static const double ofertaMaxFactorSobreNormal =
       1.10; // hasta 110% de tarifa normal.
 
+  /// Contraoferta: por encima del [ofertaMaxRd] sugerido hasta este factor (25%).
+  static const double contraofertaFlexibleFactorSobreMax = 1.25;
+
+  static double topeContraofertaFlexible(double maxRd) {
+    if (!maxRd.isFinite || maxRd <= 0) return maxRd;
+    return double.parse(
+      (maxRd * contraofertaFlexibleFactorSobreMax).toStringAsFixed(2),
+    );
+  }
+
+  /// Monto por encima del máximo sugerido del tablero pero aún permitido como contraoferta.
+  static bool contraofertaSuperaTopeSugerido(double montoRd, double maxRd) {
+    if (maxRd <= 0 || !montoRd.isFinite) return false;
+    return montoRd > maxRd + 1e-6;
+  }
+
+  /// null = válido. Contraofertas admiten hasta [topeContraofertaFlexible].
+  static String? validarMontoContraofertaBola(
+    double montoRd, {
+    required double minRd,
+    required double maxRd,
+  }) {
+    if (montoRd <= 0 || !montoRd.isFinite) {
+      return 'Indicá un monto válido.';
+    }
+    if (minRd > 0 && montoRd < minRd - 1e-6) {
+      return 'Está por debajo del mínimo (RD\$${minRd.toStringAsFixed(0)}).';
+    }
+    final flex = topeContraofertaFlexible(maxRd);
+    if (flex > 0 && montoRd > flex + 1e-6) {
+      return 'Supera el tope máximo de contraoferta '
+          '(RD\$${flex.toStringAsFixed(0)}).';
+    }
+    return null;
+  }
+
   /// null = válido. Mensaje corto para UI cuando el monto sale del rango bola.
   static String? validarMontoEnRangoBola(
     double montoRd, {
@@ -41,19 +77,6 @@ class BolaPuebloRepo {
     if (montoRd < minRd) return 'Está por debajo del promedio establecido.';
     if (montoRd > maxRd) return 'Está por encima del promedio establecido.';
     return null;
-  }
-
-  static void _exigirMontoEnRangoBola({
-    required double montoRd,
-    required double minRd,
-    required double maxRd,
-  }) {
-    final msg = validarMontoEnRangoBola(
-      montoRd,
-      minRd: minRd,
-      maxRd: maxRd,
-    );
-    if (msg != null) throw Exception(msg);
   }
 
   static const List<String> tipos = <String>['pedido', 'oferta'];
@@ -824,7 +847,13 @@ class BolaPuebloRepo {
     }
     final double minRd = ((pub['ofertaMinRd'] ?? 0) as num).toDouble();
     final double maxRd = ((pub['ofertaMaxRd'] ?? 0) as num).toDouble();
-    _exigirMontoEnRangoBola(montoRd: montoRd, minRd: minRd, maxRd: maxRd);
+    final msgContra = validarMontoContraofertaBola(
+      montoRd,
+      minRd: minRd,
+      maxRd: maxRd,
+    );
+    if (msgContra != null) throw Exception(msgContra);
+    final bool superaTope = contraofertaSuperaTopeSugerido(montoRd, maxRd);
 
     final String uidCli = clienteUid.trim();
     final String uidTx = taxistaUid.trim();
@@ -845,6 +874,7 @@ class BolaPuebloRepo {
       'mensaje': mensaje.trim(),
       'estado': 'pendiente',
       'esContraofertaCliente': true,
+      if (superaTope) 'superaTopeSugerido': true,
       'contraOfertaParaUid': uidTx,
       if (respondiendoOfertaId != null &&
           respondiendoOfertaId.trim().isNotEmpty)
@@ -882,7 +912,13 @@ class BolaPuebloRepo {
     }
     final double minRd = ((pub['ofertaMinRd'] ?? 0) as num).toDouble();
     final double maxRd = ((pub['ofertaMaxRd'] ?? 0) as num).toDouble();
-    _exigirMontoEnRangoBola(montoRd: montoRd, minRd: minRd, maxRd: maxRd);
+    final msgContra = validarMontoContraofertaBola(
+      montoRd,
+      minRd: minRd,
+      maxRd: maxRd,
+    );
+    if (msgContra != null) throw Exception(msgContra);
+    final bool superaTope = contraofertaSuperaTopeSugerido(montoRd, maxRd);
 
     final String uidTx = conductorUid.trim();
     final String uidCli = clienteUid.trim();
@@ -904,6 +940,7 @@ class BolaPuebloRepo {
       'mensaje': mensaje.trim(),
       'estado': 'pendiente',
       'esContraofertaConductor': true,
+      if (superaTope) 'superaTopeSugerido': true,
       'contraOfertaParaUid': uidCli,
       if (respondiendoOfertaId != null &&
           respondiendoOfertaId.trim().isNotEmpty)

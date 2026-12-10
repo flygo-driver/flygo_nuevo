@@ -14,7 +14,9 @@ List<double> bolaMontosChipSugeridos({
   required double minRd,
   required double maxRd,
   bool soloMayoresQueBase = true,
+  double? maxClampRd,
 }) {
+  final double topeChip = maxClampRd ?? maxRd;
   double redondear(double v) {
     if (v < 200) return (v / 10).round() * 10.0;
     if (v < 1000) return (v / 25).round() * 25.0;
@@ -27,8 +29,8 @@ List<double> bolaMontosChipSugeridos({
           redondear(base * 1.14),
           redondear(base * 1.20),
           redondear(base * 1.28),
-          redondear((minRd + maxRd) / 2),
-          maxRd,
+          redondear((minRd + topeChip) / 2),
+          topeChip,
         ]
       : [
           redondear(base * 0.92),
@@ -40,20 +42,20 @@ List<double> bolaMontosChipSugeridos({
 
   final List<double> out = <double>[];
   for (final raw in candidatos) {
-    final double v = raw.clamp(minRd, maxRd);
+    final double v = raw.clamp(minRd, topeChip);
     if (v <= 0) continue;
     if (soloMayoresQueBase && v <= base + 0.5) continue;
     if (out.any((e) => (e - v).abs() < 5)) continue;
     out.add(v);
     if (out.length >= 3) break;
   }
-  while (out.length < 3 && maxRd > base) {
+  while (out.length < 3 && topeChip > base) {
     final double extra = redondear(
-      base + (out.length + 1) * ((maxRd - base) / 4),
-    ).clamp(minRd, maxRd);
+      base + (out.length + 1) * ((topeChip - base) / 4),
+    ).clamp(minRd, topeChip);
     if (!out.any((e) => (e - extra).abs() < 5)) out.add(extra);
     if (out.length >= 3) break;
-    if (extra >= maxRd - 1) break;
+    if (extra >= topeChip - 1) break;
   }
   return out.take(3).toList();
 }
@@ -423,7 +425,9 @@ abstract final class BolaPuebloOfertaRapidaSheet {
             decoration: InputDecoration(
               prefixText: 'RD\$ ',
               hintText: minRd > 0 && maxRd >= minRd
-                  ? '${minRd.toStringAsFixed(0)} – ${maxRd.toStringAsFixed(0)}'
+                  ? '${minRd.toStringAsFixed(0)} – '
+                      '${BolaPuebloRepo.topeContraofertaFlexible(maxRd).toStringAsFixed(0)} '
+                      '(sugerido ≤ ${maxRd.toStringAsFixed(0)})'
                   : null,
             ),
           ),
@@ -930,11 +934,17 @@ class _PanelOfertaDuenoState extends State<_PanelOfertaDueno> {
 
   @override
   Widget build(BuildContext context) {
+    final double maxSugerido =
+        widget.maxRd > 0 ? widget.maxRd : _monto * 1.5;
+  final double maxFlex = widget.maxRd > 0
+        ? BolaPuebloRepo.topeContraofertaFlexible(widget.maxRd)
+        : maxSugerido;
     final chips = widget.puedeContraofertar && widget.onContraofertar != null
         ? bolaMontosChipSugeridos(
             base: _monto,
             minRd: widget.minRd > 0 ? widget.minRd : _monto * 0.7,
-            maxRd: widget.maxRd > 0 ? widget.maxRd : _monto * 1.5,
+            maxRd: maxSugerido,
+            maxClampRd: maxFlex,
             soloMayoresQueBase: false,
           )
         : <double>[];
