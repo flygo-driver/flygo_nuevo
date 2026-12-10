@@ -1414,9 +1414,16 @@ class ViajesRepo {
     }
 
     final String? bolaTrim = bolaPuebloId?.trim();
-    if (bolaTrim != null && bolaTrim.isNotEmpty) {
+    final bool esEspejoNegociacionBola =
+        bolaTrim != null && bolaTrim.isNotEmpty;
+    if (esEspejoNegociacionBola) {
       data['bolaPuebloId'] = bolaTrim;
       data['bolaNegociacionAbierta'] = true;
+      // No activar pool/taxi hasta acordar tarifa en Bola (CF pone activo + aceptado).
+      data['activo'] = false;
+      data['esAhora'] = false;
+      data['programado'] = false;
+      data['aceptado'] = false;
     }
 
     ClienteConfirmViajePerf.marca('repo_pre_persist');
@@ -3461,13 +3468,16 @@ class ViajesRepo {
           patchViaje['estado'] = EstadosViaje.aceptado;
           patchViaje['aceptado'] = true;
         }
-        final String codigoViaje =
-            (vd['codigoVerificacion'] ?? vd['codigo_verificacion'] ?? '')
-                .toString()
-                .trim();
-        final String codigoBola =
-            (bd['codigoVerificacionBola'] ?? '').toString().trim();
-        if (codigoViaje.isEmpty && codigoBola.isNotEmpty) {
+        final String codigoViaje = (vd['codigoVerificacion'] ??
+                vd['codigo_verificacion'] ??
+                '')
+            .toString()
+            .replaceAll(RegExp(r'\D'), '');
+        final String codigoBola = (bd['codigoVerificacionBola'] ?? '')
+            .toString()
+            .replaceAll(RegExp(r'\D'), '');
+        if (codigoBola.length == 6 &&
+            (codigoViaje.length != 6 || codigoViaje != codigoBola)) {
           patchViaje['codigoVerificacion'] = codigoBola;
           patchViaje['codigoVerificado'] = false;
         }

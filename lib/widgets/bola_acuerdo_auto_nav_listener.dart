@@ -1,11 +1,12 @@
 // Tras pasar de abierta → acordada/en_curso, abre Mi viaje Bola (shell aislado del pool).
 import 'dart:async';
 
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
 import 'package:flygo_nuevo/app_flavor.dart';
-import 'package:flygo_nuevo/pantallas/comun/bola_pueblo_actions.dart';
+import 'package:flygo_nuevo/servicios/bola_entrada_viaje_coordinator.dart';
 import 'package:flygo_nuevo/servicios/bola_pueblo_repo.dart';
 import 'package:flygo_nuevo/utils/bola_ahorro_pool_isolation.dart';
 
@@ -71,10 +72,21 @@ class _BolaAcuerdoAutoNavListenerState
       }
       unawaited(() async {
         try {
-          await BolaPuebloDialogs.abrirModoViajeBolaPorId(
-            context: context,
+          final User? u = FirebaseAuth.instance.currentUser;
+          final String uid = (u?.uid ?? '').trim();
+          if (uid.isEmpty) return;
+          final DocumentSnapshot<Map<String, dynamic>> bolaSnap =
+              await FirebaseFirestore.instance
+                  .collection('bolas_pueblo')
+                  .doc(id)
+                  .get();
+          final Map<String, dynamic> bd =
+              bolaSnap.data() ?? <String, dynamic>{};
+          await BolaEntradaViajeCoordinator.navegarPorBolaId(
             bolaId: id,
+            context: context,
             desdeAccionUsuario: true,
+            bolaDocHint: bd,
           );
         } finally {
           if (mounted) _navEnCurso = false;

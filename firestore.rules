@@ -199,6 +199,20 @@ service cloud.firestore {
             request.resource.data.createdByRol == "driver"));
     }
 
+    /// Oferta estándar: min–max. Contraoferta: hasta +25% sobre ofertaMaxRd (paridad app/CF).
+    function bolaOfertaMontoEnRango(bolaId) {
+      let pub = get(/databases/$(database)/documents/bolas_pueblo/$(bolaId)).data;
+      let minRd = pub.ofertaMinRd;
+      let maxRd = pub.ofertaMaxRd;
+      let m = request.resource.data.montoRd;
+      let esContra = request.resource.data.esContraofertaCliente == true ||
+        request.resource.data.esContraofertaConductor == true;
+      return m is number &&
+        m > 0 &&
+        m >= minRd &&
+        (m <= maxRd || (esContra && m <= maxRd * 1.25));
+    }
+
     /// Cierre contable y estado finalizada solo vía Admin SDK (Cloud Function), no desde el cliente.
     function bolaCierreFinancieroSoloServidor() {
       return (request.resource.data.estado == "finalizada" &&
@@ -1913,8 +1927,7 @@ service cloud.firestore {
           request.resource.data.fromRol == myRole() &&
           request.resource.data.montoRd is number &&
           request.resource.data.montoRd > 0 &&
-          request.resource.data.montoRd >= get(/databases/$(database)/documents/bolas_pueblo/$(bolaId)).data.ofertaMinRd &&
-          request.resource.data.montoRd <= get(/databases/$(database)/documents/bolas_pueblo/$(bolaId)).data.ofertaMaxRd &&
+          bolaOfertaMontoEnRango(bolaId) &&
           (
             (
               get(/databases/$(database)/documents/bolas_pueblo/$(bolaId)).data.createdByUid != request.auth.uid &&

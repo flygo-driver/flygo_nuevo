@@ -2,12 +2,14 @@
 import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flygo_nuevo/config/plataforma_economia.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flygo_nuevo/servicios/active_trip_service.dart';
+import 'package:flygo_nuevo/servicios/bola_entrada_viaje_coordinator.dart';
 import 'package:flygo_nuevo/servicios/bola_nav_coordination_guard.dart';
 import 'package:flygo_nuevo/servicios/bola_pueblo_firestore_sync.dart';
 import 'package:flygo_nuevo/servicios/bola_pueblo_repo.dart';
@@ -690,6 +692,7 @@ class BolaPuebloDialogs {
   /// o tablero Bola si aún no hay espejo pool operativo.
   /// Tras acordar tarifa → pantalla estándar de viaje (PIN → iniciar → finalizar → factura)
   /// igual que taxi; el tablero solo muestra resumen + enlace.
+  @Deprecated('Usar BolaEntradaViajeCoordinator.navegarPorBolaId')
   static Future<void> abrirViajeEnCursoOperativoBola({
     required String bolaId,
     required bool esTaxista,
@@ -697,181 +700,12 @@ class BolaPuebloDialogs {
     BuildContext? context,
     bool desdeAccionUsuario = false,
   }) async {
-    NavigatorState? nav = preNav ?? NavigationService.navigatorKey.currentState;
-    if ((nav == null || !nav.mounted) &&
-        context != null &&
-        context.mounted) {
-      nav = Navigator.of(context, rootNavigator: true);
-    }
-    if (nav == null || !nav.mounted) return;
-
-    if (desdeAccionUsuario) {
-      unawaited(BolaPuebloRepo.reconciliarSesionBolaAtascada());
-    } else {
-      await BolaPuebloRepo.reconciliarSesionBolaAtascada();
-    }
-
-    String estadoBola = '';
-    try {
-      final DocumentSnapshot<Map<String, dynamic>> bolaSnap =
-          await FirebaseFirestore.instance
-              .collection('bolas_pueblo')
-              .doc(bolaId)
-              .get();
-      estadoBola = (bolaSnap.data()?['estado'] ?? '').toString().trim();
-    } catch (_) {}
-
-    // Fase recogida (antes de abordar): pantalla Bola en vivo — mapa, ETA, pasos.
-    if (estadoBola == 'acordada') {
-      if (!BolaNavCoordinationGuard.tryClaimOperativoNav(
-        bolaId,
-        force: desdeAccionUsuario,
-      )) {
-        return;
-      }
-      ActiveTripService.mantenerOverlayViajeEnShell(const Duration(seconds: 90));
-      if (esTaxista) {
-        ActiveTripService.bloquearShellTaxistaTrasAceptar(
-            const Duration(seconds: 90));
-      }
-      if (nav.mounted) {
-        await NavigationService.clearAndGoPage(
-          preNav: nav,
-          page: BolaPuebloViajeActivoPage(bolaId: bolaId),
-        );
-        ActiveTripService.notificarRebuildShell();
-      }
-      return;
-    }
-
-    String? viajeId =
-        await ViajesRepo.enlazarViajeEspejoBolaOperativo(bolaId: bolaId);
-    if (viajeId == null || viajeId.trim().isEmpty) {
-      try {
-        final DocumentSnapshot<Map<String, dynamic>> bolaSnap =
-            await FirebaseFirestore.instance
-                .collection('bolas_pueblo')
-                .doc(bolaId)
-                .get();
-        final String espejoEnBola =
-            (bolaSnap.data()?['viajeEspejoId'] ?? '').toString().trim();
-        if (espejoEnBola.isNotEmpty) {
-          viajeId = espejoEnBola;
-        }
-      } catch (_) {}
-    }
-    if (viajeId == null || viajeId.trim().isEmpty) {
-      if (nav.mounted) {
-        try {
-          final DocumentSnapshot<Map<String, dynamic>> snap =
-              await FirebaseFirestore.instance
-                  .collection('bolas_pueblo')
-                  .doc(bolaId)
-                  .get();
-          final String estado =
-              (snap.data()?['estado'] ?? '').toString().trim();
-          if (estado == 'acordada' || estado == 'en_curso') {
-            await NavigationService.clearAndGoPage(
-              preNav: nav,
-              page: BolaPuebloViajeActivoPage(bolaId: bolaId),
-            );
-            ActiveTripService.notificarRebuildShell();
-          } else {
-            await NavigationService.clearAndGoBolaTablero(preNav: nav);
-          }
-        } catch (_) {
-          await NavigationService.clearAndGoBolaTablero(preNav: nav);
-        }
-      }
-      return;
-    }
-
-    if (!esTaxista &&
-        BolaAhorroPoolIsolation.activo &&
-        (estadoBola == 'en_curso' || estadoBola == 'acordada')) {
-      if (!BolaNavCoordinationGuard.tryClaimOperativoNav(
-        bolaId,
-        force: desdeAccionUsuario,
-      )) {
-        return;
-      }
-      ActiveTripService.cancelarMantenimientoOverlayViaje();
-      if (nav.mounted) {
-        await NavigationService.clearAndGoPage(
-          preNav: nav,
-          page: BolaPuebloViajeActivoPage(bolaId: bolaId),
-        );
-        ActiveTripService.notificarRebuildShell();
-      }
-      return;
-    }
-
-    if (!esTaxista && estadoBola == 'en_curso') {
-      final bool poolListo =
-          await ViajesRepo.clienteBolaListoParaOverlayPoolEnCurso(
-        bolaId: bolaId,
-        viajeIdHint: viajeId,
-      );
-      if (!nav.mounted) return;
-      if (!poolListo) {
-        ActiveTripService.cancelarMantenimientoOverlayViaje();
-        await NavigationService.clearAndGoPage(
-          preNav: nav,
-          page: BolaPuebloViajeActivoPage(bolaId: bolaId),
-        );
-        ActiveTripService.notificarRebuildShell();
-        return;
-      }
-    }
-
-    if (!BolaNavCoordinationGuard.tryClaimOperativoNav(
-      bolaId,
-      force: desdeAccionUsuario,
-    )) {
-      return;
-    }
-
-    ActiveTripService.mantenerOverlayViajeEnShell(const Duration(seconds: 90));
-
-    if (esTaxista) {
-      ActiveTripService.bloquearShellTaxistaTrasAceptar(const Duration(seconds: 90));
-      final String uid =
-          (FirebaseAuth.instance.currentUser?.uid ?? '').trim();
-      if (uid.isNotEmpty) {
-        await NavigationService.esperarViajeAsignadoAlTaxista(
-          viajeId: viajeId,
-          uidTaxista: uid,
-          timeout: const Duration(seconds: 10),
-        );
-        await NavigationService.irAViajeEnCursoTaxistaTrasAceptar(
-          viajeId: viajeId,
-          uidTaxista: uid,
-          preNav: nav,
-        );
-      } else {
-        await NavigationService.clearAndGoViajeEnCursoTaxista(preNav: nav);
-      }
-      ActiveTripService.notificarRebuildShell();
-      return;
-    }
-
-    final String uidCli = (FirebaseAuth.instance.currentUser?.uid ?? '').trim();
-    if (uidCli.isNotEmpty) {
-      await NavigationService.esperarViajeEspejoBolaCliente(
-        viajeId: viajeId,
-        uidCliente: uidCli,
-        timeout: const Duration(seconds: 10),
-      );
-    }
-    final String viajeEspejoId = viajeId.trim();
-    if (viajeEspejoId.isNotEmpty) {
-      ClienteEntradaViajeCursoCoordinator.sembrarTrasCrearViaje(viajeEspejoId);
-    }
-    await NavigationService.clearAndGoViajeEnCursoCliente(
-      preNav: nav,
-      forzarReabrir: desdeAccionUsuario,
+    await BolaEntradaViajeCoordinator.navegarPorBolaId(
+      bolaId: bolaId,
+      preNav: preNav,
+      context: context,
+      desdeAccionUsuario: desdeAccionUsuario,
     );
-    ActiveTripService.notificarRebuildShell();
   }
 
   /// Entrada rápida desde Home / Experiencias (usa estado del stream si hay).
@@ -916,91 +750,12 @@ class BolaPuebloDialogs {
     if (nav == null || !nav.mounted) return;
     final NavigatorState navigator = nav;
 
-    final String hint = (estadoHint ?? '').trim();
-    if (desdeAccionUsuario && hint.isNotEmpty) {
-      if (hint == 'acordada' || hint == 'en_curso') {
-        ActiveTripService.cancelarMantenimientoOverlayViaje();
-        await NavigationService.clearAndGoPage(
-          preNav: navigator,
-          page: BolaPuebloViajeActivoPage(bolaId: bid),
-        );
-        ActiveTripService.notificarRebuildShell();
-        return;
-      }
-      if (hint == 'abierta') {
-        await NavigationService.clearAndGoBolaTablero(preNav: navigator);
-        return;
-      }
-    }
-
-    try {
-      DocumentSnapshot<Map<String, dynamic>> snap;
-      try {
-        snap = await FirebaseFirestore.instance
-            .collection('bolas_pueblo')
-            .doc(bid)
-            .get(const GetOptions(source: Source.cache));
-        if (!snap.exists) {
-          snap = await FirebaseFirestore.instance
-              .collection('bolas_pueblo')
-              .doc(bid)
-              .get();
-        }
-      } catch (_) {
-        snap = await FirebaseFirestore.instance
-            .collection('bolas_pueblo')
-            .doc(bid)
-            .get();
-      }
-      if (!navigator.mounted) return;
-      final Map<String, dynamic> d = snap.data() ?? <String, dynamic>{};
-      final String estado = (d['estado'] ?? '').toString().trim();
-      final String uid = (FirebaseAuth.instance.currentUser?.uid ?? '').trim();
-      final String uidTx = (d['uidTaxista'] ?? '').toString().trim();
-      final bool esTaxista = uid.isNotEmpty && uid == uidTx;
-      final bool esCliente = uid.isNotEmpty &&
-          BolaPuebloRepo.clienteTieneBolaActivaEnDoc(d, uid);
-      if ((estado == 'acordada' || estado == 'en_curso') &&
-          (esTaxista || esCliente)) {
-        // Desde home/experiencias: pantalla Bola (mapa + pasos), no overlay taxi vacío.
-        if (desdeAccionUsuario && esCliente) {
-          print(
-            '[BOLA_AHORRO] tap home → BolaPuebloViajeActivoPage bola=$bid estado=$estado',
-          );
-          ActiveTripService.cancelarMantenimientoOverlayViaje();
-          await NavigationService.clearAndGoPage(
-            preNav: navigator,
-            page: BolaPuebloViajeActivoPage(bolaId: bid),
-          );
-          ActiveTripService.notificarRebuildShell();
-          return;
-        }
-        await abrirViajeEnCursoOperativoBola(
-          bolaId: bid,
-          esTaxista: esTaxista,
-          preNav: navigator,
-          context: context.mounted ? context : null,
-          desdeAccionUsuario: desdeAccionUsuario,
-        );
-        return;
-      }
-      if (estado == 'abierta' ||
-          estado == 'finalizada' ||
-          estado == 'cancelada') {
-        if (estado == 'finalizada' || estado == 'cancelada') {
-          await NavigationService.clearAndGoPage(
-            preNav: navigator,
-            page: BolaPuebloViajeActivoPage(bolaId: bid),
-          );
-        } else {
-          await NavigationService.clearAndGoBolaTablero(preNav: navigator);
-        }
-        return;
-      }
-    } catch (_) {}
-
-    if (!navigator.mounted) return;
-    await NavigationService.clearAndGoBolaTablero(preNav: navigator);
+    await BolaEntradaViajeCoordinator.navegarPorBolaId(
+      bolaId: bid,
+      preNav: navigator,
+      context: context.mounted ? context : null,
+      desdeAccionUsuario: desdeAccionUsuario,
+    );
   }
 
   static Future<void> _navegarTrasBolaAcordada({
@@ -1008,43 +763,41 @@ class BolaPuebloDialogs {
     required String bolaId,
     bool desdeAccionUsuario = false,
   }) async {
-    try {
-      final DocumentSnapshot<Map<String, dynamic>> snap =
-          await FirebaseFirestore.instance
-              .collection('bolas_pueblo')
-              .doc(bolaId)
-              .get();
-      final Map<String, dynamic> d = snap.data() ?? <String, dynamic>{};
-      final String estado = (d['estado'] ?? '').toString().trim();
-      if (estado != 'acordada' && estado != 'en_curso') {
-        await NavigationService.clearAndGoBolaTablero(preNav: preNav);
-        return;
-      }
-
-      final String uid =
-          (FirebaseAuth.instance.currentUser?.uid ?? '').trim();
-      final String uidTx = (d['uidTaxista'] ?? '').toString().trim();
-      final bool esTaxista = uid.isNotEmpty && uid == uidTx;
-      final bool esCliente = uid.isNotEmpty &&
-          BolaPuebloRepo.clienteTieneBolaActivaEnDoc(d, uid);
-
-      if (esTaxista || esCliente) {
-        await abrirViajeEnCursoOperativoBola(
-          bolaId: bolaId,
-          esTaxista: esTaxista,
-          preNav: preNav,
-          desdeAccionUsuario: desdeAccionUsuario,
-        );
-        return;
-      }
-    } catch (_) {}
-
-    await NavigationService.clearAndGoBolaTablero(preNav: preNav);
+    await BolaEntradaViajeCoordinator.navegarPorBolaId(
+      bolaId: bolaId,
+      preNav: preNav,
+      desdeAccionUsuario: desdeAccionUsuario,
+    );
   }
 
   BolaPuebloDialogs._();
 
   static String mensajeExcepcionUsuario(Object e) {
+    if (e is FirebaseFunctionsException) {
+      final msg = (e.message ?? '').trim();
+      if (msg.isNotEmpty) return msg;
+      switch (e.code.toLowerCase()) {
+        case 'permission-denied':
+          return 'No tenés permiso para esta acción. Verificá que seas el '
+              'conductor asignado al acuerdo e intentá de nuevo.';
+        case 'failed-precondition':
+          return 'No se puede completar el paso en este momento. Revisá el '
+              'estado del viaje e intentá otra vez.';
+        case 'unauthenticated':
+          return 'Sesión vencida. Volvé a iniciar sesión.';
+        default:
+          return 'Error del servidor (${e.code}). Intentá de nuevo.';
+      }
+    }
+    if (e is FirebaseException) {
+      final msg = (e.message ?? '').trim();
+      if (msg.isNotEmpty) return msg;
+      if (e.code == 'permission-denied') {
+        return 'Sin permiso en Firestore. Si acabas de acordar, esperá unos '
+            'segundos y reintentá; si persiste, cerrá y abrí el viaje desde el tablero.';
+      }
+      return 'Error de datos (${e.code}).';
+    }
     var s = e.toString().trim();
     const p = 'Exception: ';
     if (s.startsWith(p)) {
@@ -1053,7 +806,11 @@ class BolaPuebloDialogs {
     final lower = s.toLowerCase();
     if (lower.contains('permission-denied') ||
         lower.contains('insufficient permissions')) {
-      return 'El monto debe estar dentro del promedio establecido.';
+      return 'Sin permiso para esta operación. Confirmá que sos el conductor '
+          'asignado y que el viaje espejo esté vinculado (reabrí desde el tablero).';
+    }
+    if (lower.contains('código') || lower.contains('codigo')) {
+      return s;
     }
     return s.isEmpty ? 'Ocurrió un error.' : s;
   }
@@ -2663,7 +2420,7 @@ class BolaCancelarAcuerdoButton extends StatelessWidget {
         ),
         icon: Icon(Icons.cancel_outlined, size: compact ? 18 : 20),
         label: const Text(
-          'Cancelar acuerdo',
+          'Cancelar viaje',
           style: TextStyle(fontWeight: FontWeight.w700),
         ),
       ),
@@ -3045,6 +2802,7 @@ class BolaTaxistaAcordadaFlowState extends State<BolaTaxistaAcordadaFlow>
     }
     setState(() => _busyInicioCodigo = true);
     try {
+      await ViajesRepo.enlazarViajeEspejoBolaOperativo(bolaId: widget.docId);
       await BolaPuebloRepo.marcarEnCurso(
         bolaId: widget.docId,
         uidActor: widget.user.uid,
@@ -3053,12 +2811,22 @@ class BolaTaxistaAcordadaFlowState extends State<BolaTaxistaAcordadaFlow>
       if (!mounted) return;
       _codigoInicioCtrl.clear();
       ScaffoldMessenger.of(context).showSnackBar(
-        BolaPuebloTheme.snack(context, 'Código verificado — abriendo viaje en curso'),
+        BolaPuebloTheme.snack(
+          context,
+          BolaAhorroPoolIsolation.activo
+              ? 'Viaje iniciado. Seguí al destino desde Bola Ahorro.'
+              : 'Código verificado — abriendo viaje en curso',
+        ),
       );
       ActiveTripService.mantenerOverlayViajeEnShell(const Duration(seconds: 90));
-      ActiveTripService.bloquearShellTaxistaTrasAceptar(const Duration(seconds: 90));
-      await NavigationService.clearAndGoViajeEnCursoTaxista(
+      ActiveTripService.bloquearShellTaxistaTrasAceptar(
+        const Duration(seconds: 90),
+      );
+      await BolaEntradaViajeCoordinator.navegarPorBolaId(
+        bolaId: widget.docId,
         preNav: NavigationService.navigatorKey.currentState,
+        context: context,
+        desdeAccionUsuario: true,
       );
     } catch (e) {
       if (!mounted) return;
@@ -3317,11 +3085,12 @@ class BolaTaxistaAcordadaFlowState extends State<BolaTaxistaAcordadaFlow>
                   label: const Text('Pegar código'),
                 ),
               ],
-              if (!widget.pickupConfirmadoServidor) ...[
+              if (!widget.pickupConfirmadoServidor &&
+                  !widget.embedEnDock) ...[
                 const SizedBox(height: 14),
                 BolaCancelarAcuerdoButton(
-                      bolaId: widget.docId,
-                      uid: widget.user.uid,
+                  bolaId: widget.docId,
+                  uid: widget.user.uid,
                 ),
               ],
               if (!widget.embedEnDock)
@@ -3972,9 +3741,8 @@ class _BolaPuebloAcuerdoLiveNavListenerState
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       unawaited(
-        BolaPuebloDialogs.abrirViajeEnCursoOperativoBola(
+        BolaEntradaViajeCoordinator.navegarPorBolaId(
           bolaId: widget.bolaId,
-          esTaxista: widget.esTaxista,
           context: context,
         ),
       );
@@ -4732,10 +4500,10 @@ class _BolaPuebloPublicacionCardState extends State<BolaPuebloPublicacionCard> {
                         style: BolaPuebloUi.filledPrimary,
                         onPressed: () {
                           unawaited(
-                            BolaPuebloDialogs.abrirViajeEnCursoOperativoBola(
+                            BolaEntradaViajeCoordinator.navegarPorBolaId(
                               bolaId: docId,
-                              esTaxista: soyTaxistaAsignado,
                               context: context,
+                              desdeAccionUsuario: true,
                             ),
                           );
                         },

@@ -619,6 +619,7 @@ class BolaPuebloRepo {
             bolaPuebloId: ref.id,
             comisionPorcentajeViaje: PlataformaEconomia.comisionViajePorcentaje,
             tipoVehiculoSolicitadoOverride: preferidoNorm,
+            vincularUsuarioCliente: false,
           );
           debugPrint(
             '[BOLA_AHORRO] crearViajeEspejo OK viajeId=$viajeIdEspejo bolaId=${ref.id}',
@@ -1498,13 +1499,48 @@ class BolaPuebloRepo {
       throw Exception('Código incorrecto. Pide el código al cliente.');
     }
 
-    final String viajeEspejoId = (d['viajeEspejoId'] ?? '').toString().trim();
+    String viajeEspejoId = (d['viajeEspejoId'] ?? '').toString().trim();
+    if (viajeEspejoId.isEmpty) {
+      viajeEspejoId =
+          (await ViajesRepo.enlazarViajeEspejoBolaOperativo(bolaId: bolaId)) ??
+              '';
+    } else {
+      await ViajesRepo.enlazarViajeEspejoBolaOperativo(bolaId: bolaId);
+    }
     if (viajeEspejoId.isNotEmpty) {
-      await ViajesRepo.iniciarViaje(
-        viajeId: viajeEspejoId,
-        uidTaxista: uidActor.trim(),
-        pinVerificacion: enteredDigits,
-      );
+      try {
+        await ViajesRepo.marcarClienteAbordo(
+          viajeId: viajeEspejoId,
+          uidTaxista: uidActor.trim(),
+        );
+      } catch (e, st) {
+        debugPrint(
+          '[BOLA_AHORRO] marcarClienteAbordo antes de PIN (continuar): $e $st',
+        );
+      }
+      try {
+        await ViajesRepo.iniciarViaje(
+          viajeId: viajeEspejoId,
+          uidTaxista: uidActor.trim(),
+          pinVerificacion: enteredDigits,
+        );
+      } on FirebaseFunctionsException catch (e) {
+        final msg = (e.message ?? '').trim();
+        if (msg.isNotEmpty) throw Exception(msg);
+        if (e.code == 'permission-denied') {
+          throw Exception(
+            'El viaje en la app no tiene asignado este conductor. '
+            'Salí y volvé a abrir «Mi viaje» desde Bola Ahorro, o contactá soporte.',
+          );
+        }
+        if (e.code == 'failed-precondition') {
+          throw Exception(
+            'Código de verificación inválido o viaje en estado incorrecto. '
+            'El pasajero debe mostrarte el código de abordo de Bola (6 dígitos).',
+          );
+        }
+        throw Exception(e.code);
+      }
     }
 
     await ref.set(<String, dynamic>{

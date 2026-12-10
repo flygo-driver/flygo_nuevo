@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:flygo_nuevo/pantallas/comun/bola_pueblo_actions.dart';
 import 'package:flygo_nuevo/pantallas/comun/factura_bola_pueblo.dart';
+import 'package:flygo_nuevo/servicios/bola_entrada_viaje_coordinator.dart';
 import 'package:flygo_nuevo/servicios/bola_nav_coordination_guard.dart';
 import 'package:flygo_nuevo/servicios/bola_pueblo_repo.dart';
 import 'package:flygo_nuevo/servicios/finance_config_service.dart';
@@ -24,6 +25,7 @@ import 'package:flygo_nuevo/utils/pago_tarjeta_cliente_gate.dart';
 import 'package:flygo_nuevo/widgets/rai_pago_tarjeta_panel.dart';
 import 'package:flygo_nuevo/widgets/tarjeta_pago_estado_viaje.dart';
 import 'package:flygo_nuevo/widgets/bola_cliente_pin_escudo_bar.dart';
+import 'package:flygo_nuevo/widgets/bola/bola_viaje_operativo_resumen_card.dart';
 
 /// Modo viaje Bola: navegación y pasos a pantalla completa (cliente o taxista asignado).
 class BolaPuebloViajeActivoPage extends StatelessWidget {
@@ -310,7 +312,12 @@ class BolaPuebloViajeActivoPage extends StatelessWidget {
             if (oLa != null && oLo != null && dLa != null && dLo != null) {
               oo = LatLng(oLa, oLo);
               dd = LatLng(dLa, dLo);
-              poly = [oo, dd];
+            }
+            final bool mostrarTaxistaEnMapa = soyClienteAsignado &&
+                uidTaxista.isNotEmpty &&
+                (estado == 'acordada' || estado == 'en_curso');
+            if (!mostrarTaxistaEnMapa && oo != null && dd != null) {
+              poly = <LatLng>[oo, dd];
             }
 
             final fg = c.onSurface;
@@ -345,9 +352,6 @@ class BolaPuebloViajeActivoPage extends StatelessWidget {
                 ((data['pasajeros'] ?? 1) as num).toInt().clamp(1, 8);
             final String viajeEspejoId =
                 (data['viajeEspejoId'] ?? '').toString().trim();
-            final bool mostrarTaxistaEnMapa = soyClienteAsignado &&
-                uidTaxista.isNotEmpty &&
-                (estado == 'acordada' || estado == 'en_curso');
             final bool mapaEstiloCalleBlanca =
                 soyClienteAsignado && mostrarTaxistaEnMapa;
             final double bottomPad =
@@ -357,6 +361,9 @@ class BolaPuebloViajeActivoPage extends StatelessWidget {
               top: 16,
               right: 18,
             ).bottom;
+            final double tecladoInset = MediaQuery.viewInsetsOf(context).bottom;
+            final int flexMapa = tecladoInset > 0 ? 16 : 42;
+            final int flexPanel = tecladoInset > 0 ? 84 : 58;
 
             return _BolaEspejoPoolAutoNavListener(
               bolaId: bolaId,
@@ -364,6 +371,7 @@ class BolaPuebloViajeActivoPage extends StatelessWidget {
               esClienteAsignado: soyClienteAsignado,
               esTaxistaAsignado: soyTaxistaAsignado,
               child: Scaffold(
+              resizeToAvoidBottomInset: true,
               backgroundColor: c.bgDeep,
               appBar: AppBar(
                 backgroundColor: c.appBarScrim,
@@ -418,7 +426,7 @@ class BolaPuebloViajeActivoPage extends StatelessWidget {
                 child: Column(
                   children: [
                   Expanded(
-                    flex: 42,
+                    flex: flexMapa,
                     child: !mostrarTaxistaEnMapa
                         ? MapaTiempoReal(
                             esCliente: !esTaxistaRol,
@@ -444,13 +452,23 @@ class BolaPuebloViajeActivoPage extends StatelessWidget {
                                       const <String, dynamic>{};
                               final LatLng? txPos =
                                   _taxistaLatLngDesdeUsuario(txData);
-                              List<LatLng>? trackPreview = poly;
+                              List<LatLng>? trackPreview;
                               if (txPos != null && oo != null && estado == 'acordada') {
                                 trackPreview = <LatLng>[txPos, oo];
                               } else if (txPos != null &&
                                   dd != null &&
                                   estado == 'en_curso') {
                                 trackPreview = <LatLng>[txPos, dd];
+                              }
+                              bool estiloRutaCortaBlanca = false;
+                              if (trackPreview != null &&
+                                  trackPreview.length >= 2) {
+                                final double kmTramo = _distKm(
+                                  trackPreview.first,
+                                  trackPreview.last,
+                                );
+                                estiloRutaCortaBlanca =
+                                    mapaEstiloCalleBlanca && kmTramo <= 40;
                               }
                               return MapaTiempoReal(
                                 esCliente: !esTaxistaRol,
@@ -464,13 +482,13 @@ class BolaPuebloViajeActivoPage extends StatelessWidget {
                                 mostrarTaxista: txPos != null,
                                 ubicacionTaxista: txPos,
                                 polylinePreviewPoints: trackPreview,
-                                estiloCalleAnchaBlanca: mapaEstiloCalleBlanca,
+                                estiloCalleAnchaBlanca: estiloRutaCortaBlanca,
                               );
                             },
                           ),
                   ),
                   Expanded(
-                    flex: 58,
+                    flex: flexPanel,
                     child: Container(
                       width: double.infinity,
                       decoration: BoxDecoration(
@@ -527,6 +545,68 @@ class BolaPuebloViajeActivoPage extends StatelessWidget {
                                     fg: fg,
                                     fgMuted: fgMuted,
                                   ),
+                                  if ((estado == 'acordada' ||
+                                          estado == 'en_curso') &&
+                                      partActivo) ...[
+                                    const SizedBox(height: 12),
+                                    BolaViajeOperativoResumenCard(
+                                      esTaxistaEnSesion: soyTaxistaAsignado,
+                                      uidOtroParticipante: soyTaxistaAsignado
+                                          ? BolaPuebloRepo.uidClienteEfectivo(
+                                              data,
+                                            )
+                                          : uidTaxista,
+                                      nombreOtroFallback: soyTaxistaAsignado
+                                          ? (tipo.trim() == 'pedido'
+                                              ? owner
+                                              : (data['clienteNombre'] ??
+                                                      owner)
+                                                  .toString())
+                                          : (data['nombreTaxista'] ??
+                                                  data['taxistaNombre'] ??
+                                                  '')
+                                              .toString(),
+                                      metodoPago: metodoPago,
+                                      montoRd: montoAcordadoRd > 0
+                                          ? montoAcordadoRd
+                                          : monto,
+                                      viajeEspejoId: viajeEspejoId,
+                                    ),
+                                  ],
+                                  if (soyClienteAsignado &&
+                                      (estado == 'acordada' ||
+                                          estado == 'en_curso')) ...[
+                                    const SizedBox(height: 12),
+                                    BolaClientePinEscudoBar(
+                                      codigoBola: codigoBola,
+                                      codigoVerificado: codigoVerificado,
+                                      viajeEspejoId: viajeEspejoId,
+                                      compact: estado == 'en_curso',
+                                    ),
+                                  ],
+                                  if (estado == 'acordada' &&
+                                      !pickupConfirmadoTaxista &&
+                                      !codigoVerificado &&
+                                      partActivo) ...[
+                                    const SizedBox(height: 12),
+                                    BolaCancelarAcuerdoButton(
+                                      bolaId: bolaId,
+                                      uid: user.uid,
+                                    ),
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 6),
+                                      child: Text(
+                                        'Solo antes de subir al vehículo. '
+                                        'Después no se puede cancelar desde la app.',
+                                        textAlign: TextAlign.center,
+                                        style: TextStyle(
+                                          color: fgMuted.withValues(alpha: 0.9),
+                                          fontSize: 11.5,
+                                          height: 1.3,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                   if (soyClienteAsignado &&
                                       uidTaxista.isNotEmpty &&
                                       (estado == 'acordada' ||
@@ -636,9 +716,9 @@ class BolaPuebloViajeActivoPage extends StatelessWidget {
                                           dividerColor: Colors.transparent),
                                       child: ExpansionTile(
                                         tilePadding: EdgeInsets.zero,
-                                        initiallyExpanded: true,
+                                        initiallyExpanded: false,
                                         title: Text(
-                                          'Pago · RD\$${(montoAcordadoRd > 0 ? montoAcordadoRd : monto).toStringAsFixed(0)}',
+                                          'Cambiar método de pago',
                                           style: TextStyle(
                                             color: fg,
                                             fontSize: 14,
@@ -646,8 +726,8 @@ class BolaPuebloViajeActivoPage extends StatelessWidget {
                                           ),
                                         ),
                                         subtitle: Text(
-                                          MetodoPagoViaje.etiquetaDocumento(
-                                              metodoPago),
+                                          '${MetodoPagoViaje.etiquetaDocumento(metodoPago)} · '
+                                          'RD\$${(montoAcordadoRd > 0 ? montoAcordadoRd : monto).toStringAsFixed(0)}',
                                           style: TextStyle(
                                             color: fgMuted,
                                             fontSize: 12,
@@ -1355,15 +1435,13 @@ class _BolaEspejoPoolAutoNavListenerState
                   .collection('bolas_pueblo')
                   .doc(widget.bolaId)
                   .get();
-          final String estadoBola =
-              (bolaSnap.data()?['estado'] ?? '').toString().trim();
-          if (estadoBola == 'acordada') {
-            return;
-          }
-          await BolaPuebloDialogs.abrirViajeEnCursoOperativoBola(
+          final Map<String, dynamic> bd =
+              bolaSnap.data() ?? <String, dynamic>{};
+          await BolaEntradaViajeCoordinator.navegarPorBolaId(
             bolaId: widget.bolaId,
-            esTaxista: widget.esTaxistaAsignado,
             preNav: preNav,
+            bolaDocHint: bd,
+            viajeDocHint: vd,
           );
         } finally {
           if (mounted) _navegacionMapaPoolEnCurso = false;
@@ -1674,23 +1752,13 @@ class _BolaViajeOperativoDock extends StatelessWidget {
       ),
       child: SafeArea(
         top: false,
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(16, 10, 16, bottomPad.clamp(8, 24)),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (soyClienteAsignado &&
-                  (estado == 'acordada' || estado == 'en_curso'))
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: BolaClientePinEscudoBar(
-                    codigoBola: codigoBola,
-                    codigoVerificado: codigoVerificado,
-                    viajeEspejoId: viajeEspejoId,
-                    compact: estado == 'en_curso',
-                  ),
-                ),
+        child: Builder(
+          builder: (context) {
+            final double insetKb = MediaQuery.viewInsetsOf(context).bottom;
+            final Widget acciones = Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
               if (estado == 'en_curso' && partActivo)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
@@ -1720,6 +1788,18 @@ class _BolaViajeOperativoDock extends StatelessWidget {
                 ),
                 const SizedBox(height: 8),
               ],
+              if (estado == 'acordada' &&
+                  !pickupConfirmadoTaxista &&
+                  !codigoVerificado &&
+                  partActivo &&
+                  soyTaxistaAsignado) ...[
+                BolaCancelarAcuerdoButton(
+                  bolaId: bolaId,
+                  uid: user.uid,
+                  compact: true,
+                ),
+                const SizedBox(height: 8),
+              ],
               if (estado == 'en_curso' && partActivo)
                 BolaEnCursoDestinoAcciones(
                   bolaId: bolaId,
@@ -1743,14 +1823,31 @@ class _BolaViajeOperativoDock extends StatelessWidget {
                   (soyClienteAsignado && estado == 'acordada') ||
                   estado == 'en_curso')
                 const SizedBox(height: 8),
-              BolaBoardVolverInicioButton(
-                esTaxista: esTaxistaRol,
-                compact: true,
-                faseViaje: estado,
-                bolaId: bolaId,
+              if (insetKb <= 0)
+                BolaBoardVolverInicioButton(
+                  esTaxista: esTaxistaRol,
+                  compact: true,
+                  faseViaje: estado,
+                  bolaId: bolaId,
+                ),
+              ],
+            );
+            return Padding(
+              padding: EdgeInsets.fromLTRB(
+                16,
+                10,
+                16,
+                bottomPad.clamp(8, 24) + insetKb,
               ),
-            ],
-          ),
+              child: insetKb > 0 && soyTaxistaAsignado && estado == 'acordada'
+                  ? SingleChildScrollView(
+                      keyboardDismissBehavior:
+                          ScrollViewKeyboardDismissBehavior.onDrag,
+                      child: acciones,
+                    )
+                  : acciones,
+            );
+          },
         ),
       ),
     );

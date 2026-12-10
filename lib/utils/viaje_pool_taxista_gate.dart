@@ -469,33 +469,42 @@ class ViajePoolTaxistaGate {
     return (data['bolaPuebloId'] ?? data['bolaId'] ?? '').toString().trim();
   }
 
-  /// Solo durante negociación abierta (sin conductor asignado en el espejo).
-  /// Tras acordar tarifa → mismo flujo que taxi: [ViajeEnCursoTaxista] / [ViajeEnCursoCliente].
+  /// `true` = tablero Bola / negociación; **no** overlay [ViajeEnCurso*].
+  ///
+  /// Tras acordar (`bolaNegociacionAbierta == false` + taxista asignado), el viaje
+  /// espejo usa la **misma** pantalla Viaje en curso que taxi (una sola UX).
   static bool debeUsarFlujoBolaPuebloEnLugarDeViajeEnCurso(
       Map<String, dynamic> data) {
     if (!esViajeEspejoBolaParaFlujo(data)) return false;
 
+    final String estadoNorm =
+        EstadosViaje.normalizar((data['estado'] ?? '').toString());
+
+    if (data['completado'] == true || EstadosViaje.esTerminal(estadoNorm)) {
+      return false;
+    }
+
+    if (data['bolaNegociacionAbierta'] == true) {
+      return true;
+    }
+
     final String uidTx = (data['uidTaxista'] ?? data['taxistaId'] ?? '')
         .toString()
         .trim();
-    final String estadoNorm =
-        EstadosViaje.normalizar((data['estado'] ?? '').toString());
 
     if (estadoNorm == EstadosViaje.enCurso ||
         estadoNorm == EstadosViaje.completado) {
       return false;
     }
 
-    // Tras acordar tarifa: conductor asignado → Mi viaje en curso (no tablero Bola).
     if (uidTx.isNotEmpty) {
-      if (data['bolaNegociacionAbierta'] != true) return false;
       if (estadoNorm == EstadosViaje.aceptado ||
           EstadosViaje.activos.contains(estadoNorm)) {
         return false;
       }
     }
 
-    return data['bolaNegociacionAbierta'] == true;
+    return false;
   }
 
   /// Tras acordar tarifa → [ViajeEnCursoTaxista] / [ViajeEnCursoCliente] (igual que taxi).
@@ -588,6 +597,12 @@ class ViajePoolTaxistaGate {
     }
 
     if (debeUsarFlujoBolaPuebloEnLugarDeViajeEnCurso(data)) {
+      return false;
+    }
+
+    if (esViajeEspejoBolaParaFlujo(data) &&
+        data['bolaNegociacionAbierta'] == true &&
+        data['activo'] != true) {
       return false;
     }
 

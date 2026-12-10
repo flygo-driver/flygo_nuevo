@@ -1,6 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
-import 'package:flygo_nuevo/pantallas/comun/bola_pueblo_actions.dart';
+import 'package:flygo_nuevo/servicios/bola_entrada_viaje_coordinator.dart';
 import 'package:flygo_nuevo/servicios/bola_pueblo_repo.dart';
 import 'package:flygo_nuevo/servicios/active_trip_service.dart';
 import 'package:flygo_nuevo/widgets/shell_tab_nav.dart';
@@ -30,10 +30,10 @@ class TaxistaBolaViajeRetomarBanner extends StatelessWidget {
     );
     ShellTabController.taxistaIrARecibir();
     ActiveTripService.notificarRebuildShell();
-    await BolaPuebloDialogs.abrirViajeEnCursoOperativoBola(
+    await BolaEntradaViajeCoordinator.navegarPorBolaId(
       bolaId: bolaId,
-      esTaxista: true,
       context: context,
+      desdeAccionUsuario: true,
     );
   }
 
