@@ -10,8 +10,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 
+import 'package:flygo_nuevo/servicios/active_trip_service.dart';
 import 'package:flygo_nuevo/servicios/notification_service.dart';
+import 'package:flygo_nuevo/servicios/viajes_en_cola_policy.dart';
+import 'package:flygo_nuevo/servicios/viajes_en_cola_repo.dart';
 import 'package:flygo_nuevo/servicios/viajes_repo.dart';
+import 'package:flygo_nuevo/widgets/taxista/viajes_en_cola_banner.dart';
 import 'package:flygo_nuevo/servicios/taxista_operacion_gate.dart';
 import 'package:flygo_nuevo/utils/calculos/estados.dart';
 import 'package:flygo_nuevo/utils/formato_distancia_cercania.dart';
@@ -68,12 +72,43 @@ class ViajesCercanosTopCandidato {
 }
 
 /// Estado compartido entre el botón del AppBar y el overlay (solo este árbol escucha [notifyListeners]).
-class ViajesCercanosTaxistaController extends ChangeNotifier {
+class ViajesCercanosTaxistaController extends ChangeNotifier
+    implements ViajesEnColaUiHost {
   int _pendingCount = 0;
   bool _panelOpen = false;
   String? _encoladoId;
   ViajesCercanosTopCandidato? _topCandidato;
   bool _sugerenciaEncadenarOculta = false;
+  ModoViajeEnCola _modoViajesEnCola = ModoViajeEnCola.sinViajeActivo;
+  List<ViajeCandidatoCola> _viajesEnColaCercanos =
+      const <ViajeCandidatoCola>[];
+
+  @override
+  ModoViajeEnCola get modoViajesEnCola => _modoViajesEnCola;
+
+  @override
+  int get viajesEnColaCount => _viajesEnColaCercanos.length;
+
+  @override
+  List<ViajeCandidatoCola> get viajesEnColaCercanos =>
+      List<ViajeCandidatoCola>.unmodifiable(_viajesEnColaCercanos);
+
+  void setViajesEnColaPolicy(ViajesEnColaPolicyResult result) {
+    if (_modoViajesEnCola == result.modo &&
+        _viajesEnColaCercanos.length == result.cercanos.length) {
+      bool same = true;
+      for (int i = 0; i < result.cercanos.length; i++) {
+        if (_viajesEnColaCercanos[i].viajeId != result.cercanos[i].viajeId) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return;
+    }
+    _modoViajesEnCola = result.modo;
+    _viajesEnColaCercanos = List<ViajeCandidatoCola>.from(result.cercanos);
+    notifyListeners();
+  }
 
   /// Asignado por [ViajesCercanosTaxistaLayer] para encolar desde banner / sugerencia.
   Future<void> Function(String viajeId)? encolarViaje;
@@ -140,6 +175,12 @@ class ViajesCercanosTaxistaController extends ChangeNotifier {
     _panelOpen = false;
     _topCandidato = null;
     _sugerenciaEncadenarOculta = false;
+    setViajesEnColaPolicy(
+      const ViajesEnColaPolicyResult(
+        modo: ModoViajeEnCola.sinViajeActivo,
+        cercanos: <ViajeCandidatoCola>[],
+      ),
+    );
     notifyListeners();
   }
 }
@@ -168,8 +209,11 @@ class ViajesCercanosTaxistaLayer extends StatefulWidget {
 class _ViajesCercanosTaxistaLayerState
     extends State<ViajesCercanosTaxistaLayer> {
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _sub;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _viajeEstadoSub;
   List<QueryDocumentSnapshot<Map<String, dynamic>>> _docs = [];
   List<QueryDocumentSnapshot<Map<String, dynamic>>> _rawDocs = [];
+  bool _clienteEnRuta = false;
+  String? _viajeActivoIdEscuchado;
 
   /// Total de pendientes en el último snapshot (tras ordenar), puede ser mayor que [_docs].
   int _pendientesTotales = 0;
@@ -201,6 +245,7 @@ class _ViajesCercanosTaxistaLayerState
     widget.referenciaOrdenCola?.addListener(_onReferenciaOrdenChanged);
     unawaited(_cargarPoolModoConductor());
     _syncSubscription(widget.escuchaActiva.value);
+    unawaited(_syncViajeEstadoSub(widget.escuchaActiva.value));
   }
 
   Future<void> _cargarPoolModoConductor() async {
@@ -246,7 +291,9 @@ class _ViajesCercanosTaxistaLayerState
   }
 
   void _onEscuchaChanged() {
-    _syncSubscription(widget.escuchaActiva.value);
+    final bool activo = widget.escuchaActiva.value;
+    _syncSubscription(activo);
+    unawaited(_syncViajeEstadoSub(activo));
   }
 
   void _syncSubscription(bool activo) {
@@ -263,6 +310,85 @@ class _ViajesCercanosTaxistaLayerState
       }
       widget.controller.resetListeningUi();
     }
+  }
+
+  Future<String> _resolverViajeActivoId() async {
+    String vid = ActiveTripService.viajeOperativoTaxistaConocido.trim();
+    if (vid.isNotEmpty) return vid;
+    final String? uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null || uid.trim().isEmpty) return '';
+    try {
+      final DocumentSnapshot<Map<String, dynamic>> snap =
+          await FirebaseFirestore.instance
+              .collection('usuarios')
+              .doc(uid.trim())
+              .get();
+      return (snap.data()?['viajeActivoId'] ?? '').toString().trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  Future<void> _syncViajeEstadoSub(bool activo) async {
+    await _viajeEstadoSub?.cancel();
+    _viajeEstadoSub = null;
+    _clienteEnRuta = false;
+    _viajeActivoIdEscuchado = null;
+    if (!activo || !mounted) {
+      _applyEnColaPolicy();
+      return;
+    }
+    final String vid = await _resolverViajeActivoId();
+    if (!mounted || vid.isEmpty) {
+      _applyEnColaPolicy();
+      return;
+    }
+    _viajeActivoIdEscuchado = vid;
+    _viajeEstadoSub = FirebaseFirestore.instance
+        .collection('viajes')
+        .doc(vid)
+        .snapshots()
+        .listen((DocumentSnapshot<Map<String, dynamic>> snap) {
+      if (!mounted) return;
+      final String st = EstadosViaje.normalizar(
+        (snap.data()?['estado'] ?? '').toString(),
+      );
+      final bool enRuta = EstadosViaje.esEnCurso(st);
+      if (_clienteEnRuta == enRuta) return;
+      _clienteEnRuta = enRuta;
+      _applyEnColaPolicy();
+    });
+  }
+
+  void _applyEnColaPolicy() {
+    final ColaCercaniaReferencia? ref = widget.referenciaOrdenCola?.value;
+    final bool refDestino = ref?.porDestinoViajeActivo == true;
+    final ViajeEnColaActivoContext? ctx =
+        _clienteEnRuta && refDestino && ref != null
+            ? ViajeEnColaActivoContext(
+                clienteEnRuta: true,
+                destinoLat: ref.lat,
+                destinoLng: ref.lon,
+              )
+            : null;
+
+    final List<ViajeCandidatoCola> disponibles = (ctx != null && ctx.destinoValido)
+        ? ViajesEnColaRepo.mapDisponiblesConDistancia(
+            destinoLat: ctx.destinoLat!,
+            destinoLng: ctx.destinoLng!,
+            docs: _rawDocs.map(
+              (QueryDocumentSnapshot<Map<String, dynamic>> d) =>
+                  MapEntry<String, Map<String, dynamic>>(d.id, d.data()),
+            ),
+            excluirViajeId: _viajeActivoIdEscuchado,
+          )
+        : <ViajeCandidatoCola>[];
+
+    final ViajesEnColaPolicyResult result = ViajesEnColaPolicy.resolver(
+      viajeActivo: ctx,
+      listaViajesDisponibles: disponibles,
+    );
+    widget.controller.setViajesEnColaPolicy(result);
   }
 
   double _distanciaMetrosPickup(
@@ -311,6 +437,7 @@ class _ViajesCercanosTaxistaLayerState
     });
     widget.controller.setPendingCount(sorted.length);
     _publicarTopCandidato(sorted, ref);
+    _applyEnColaPolicy();
   }
 
   void _publicarTopCandidato(
@@ -457,6 +584,8 @@ class _ViajesCercanosTaxistaLayerState
     }
     widget.escuchaActiva.removeListener(_onEscuchaChanged);
     widget.referenciaOrdenCola?.removeListener(_onReferenciaOrdenChanged);
+    unawaited(_viajeEstadoSub?.cancel());
+    _viajeEstadoSub = null;
     _stopSub();
     super.dispose();
   }
@@ -706,7 +835,8 @@ class _ViajesCercanosTaxistaLayerState
                         ],
                       ),
                     ),
-                    if (_docs.isNotEmpty) ...[
+                    if (_docs.isNotEmpty &&
+                        !ViajesEnColaConfig.kViajesEnColaFaseASoloLectura) ...[
                       const SizedBox(height: 10),
                       ListenableBuilder(
                         listenable: widget.controller,
@@ -915,8 +1045,10 @@ class _ViajesCercanosTaxistaLayerState
                               ],
                             ),
                           ),
-                          const SizedBox(width: 8),
-                          ListenableBuilder(
+                          if (!ViajesEnColaConfig.kViajesEnColaFaseASoloLectura)
+                            const SizedBox(width: 8),
+                          if (!ViajesEnColaConfig.kViajesEnColaFaseASoloLectura)
+                            ListenableBuilder(
                             listenable: widget.controller,
                             builder: (BuildContext context, Widget? _) {
                               final bool encolado =
@@ -962,6 +1094,18 @@ class _ViajesCercanosTaxistaLayerState
                   },
                 ),
               ),
+              if (ViajesEnColaConfig.kViajesEnColaFaseASoloLectura)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                  child: Text(
+                    'Terminá el viaje actual para poder aceptar o encolar.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.5),
+                      fontSize: 11,
+                    ),
+                  ),
+                ),
               if (_pendientesTotales > _docs.length)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
@@ -1300,6 +1444,26 @@ class _ViajesCercanosTaxistaEncadenarSugerenciaState
     extends State<ViajesCercanosTaxistaEncadenarSugerencia> {
   bool _encolando = false;
   String? _ultimoHapticViajeId;
+  final ValueNotifier<String> _destinoEtiqueta = ValueNotifier<String>('');
+
+  @override
+  void initState() {
+    super.initState();
+    widget.referenciaOrdenCola.addListener(_syncDestinoEtiqueta);
+    _syncDestinoEtiqueta();
+  }
+
+  void _syncDestinoEtiqueta() {
+    _destinoEtiqueta.value =
+        (widget.referenciaOrdenCola.value?.destinoEtiqueta ?? '').trim();
+  }
+
+  @override
+  void dispose() {
+    widget.referenciaOrdenCola.removeListener(_syncDestinoEtiqueta);
+    _destinoEtiqueta.dispose();
+    super.dispose();
+  }
 
   bool _debeMostrar({
     required bool escucha,
@@ -1310,6 +1474,7 @@ class _ViajesCercanosTaxistaEncadenarSugerenciaState
     required bool panelAbierto,
     required String? encoladoId,
   }) {
+    if (ViajesEnColaConfig.kViajesEnColaFaseASoloLectura) return false;
     if (!escucha || panelAbierto || oculta || encoladoId != null) return false;
     if (ref?.porDestinoViajeActivo != true || top == null) return false;
     if (top.encadenamientoMuyCercano) return true;
@@ -1329,7 +1494,15 @@ class _ViajesCercanosTaxistaEncadenarSugerenciaState
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
+  return Stack(
+      clipBehavior: Clip.none,
+      children: <Widget>[
+        ViajesEnColaTaxistaBanner(
+          host: widget.controller,
+          escuchaActiva: widget.escuchaActiva,
+          destinoEtiqueta: _destinoEtiqueta,
+        ),
+        ListenableBuilder(
       listenable: Listenable.merge(<Listenable>[
         widget.controller,
         widget.escuchaActiva,
@@ -1536,6 +1709,8 @@ class _ViajesCercanosTaxistaEncadenarSugerenciaState
           ),
         );
       },
+    ),
+      ],
     );
   }
 }
