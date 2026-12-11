@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flygo_nuevo/servicios/asignacion_turismo_repo.dart';
 import 'package:flygo_nuevo/servicios/corporativo_taxista_service.dart';
+import 'package:flygo_nuevo/servicios/bola_modo_operativo_policy.dart';
 import 'package:flygo_nuevo/utils/calculos/estados.dart';
 import 'package:flygo_nuevo/modelo/tarifas_tramos_config.dart';
 import 'package:flygo_nuevo/servicios/cliente_modo_viaje_policy.dart';
@@ -485,6 +486,11 @@ class ViajePoolTaxistaGate {
     }
 
     if (data['bolaNegociacionAbierta'] == true) {
+      // Caché/local puede quedar en `true` tras acordar; si el espejo ya es operativo
+      // → Viaje en curso (misma regla que [BolaModoOperativoPolicy]).
+      if (BolaModoOperativoPolicy.espejoListo(data)) {
+        return false;
+      }
       return true;
     }
 

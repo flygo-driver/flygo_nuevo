@@ -7,7 +7,9 @@ import 'package:flygo_nuevo/pantallas/cliente/espera_asignacion_turismo.dart';
 import 'package:flygo_nuevo/pantallas/cliente/viaje_en_curso_cliente.dart';
 import 'package:flygo_nuevo/servicios/active_trip_service.dart';
 import 'package:flygo_nuevo/servicios/asignacion_turismo_repo.dart';
+import 'package:flygo_nuevo/servicios/bola_modo_operativo_policy.dart';
 import 'package:flygo_nuevo/servicios/cliente_modo_viaje_policy.dart';
+import 'package:flygo_nuevo/utils/viaje_pool_taxista_gate.dart';
 /// Rama del shell cliente según el documento del viaje activo.
 enum ClienteShellViajeActivoDestino {
   ocultarReservaLejana,
@@ -30,6 +32,12 @@ class ClientePantallaViajeActivo extends StatelessWidget {
     Map<String, dynamic> data, {
     String? uidCliente,
   }) {
+    if (ViajePoolTaxistaGate.esViajeEspejoBolaParaFlujo(data) &&
+        (BolaModoOperativoPolicy.espejoListo(data) ||
+            ActiveTripService.clienteBlindajeEntradaViajeEnCurso)) {
+      return ClienteShellViajeActivoDestino.enCurso;
+    }
+
     final ClienteModoPantalla modo = ClienteModoViajePolicy.resolver(
       viajeDoc: data,
       uidCliente: uidCliente,
@@ -104,8 +112,11 @@ class ClientePantallaViajeActivo extends StatelessWidget {
         BuildContext context,
         AsyncSnapshot<DocumentSnapshot<Map<String, dynamic>>> userSnap,
       ) {
-        final String viajeId =
+        String viajeId =
             (userSnap.data?.data()?['viajeActivoId'] ?? '').toString().trim();
+        if (viajeId.isEmpty) {
+          viajeId = ActiveTripService.viajeOperativoClienteConocido.trim();
+        }
         if (viajeId.isEmpty) {
           return ViajeEnCursoCliente(
             key: viajeEnCursoKey,
@@ -118,6 +129,14 @@ class ClientePantallaViajeActivo extends StatelessWidget {
         if (peekBootstrap != null &&
             destinoShellParaViajeData(peekBootstrap, uidCliente: uid) ==
                 ClienteShellViajeActivoDestino.ocultarReservaLejana) {
+          if (ViajePoolTaxistaGate.esViajeEspejoBolaParaFlujo(peekBootstrap) &&
+              (BolaModoOperativoPolicy.espejoListo(peekBootstrap) ||
+                  ActiveTripService.clienteBlindajeEntradaViajeEnCurso)) {
+            return ViajeEnCursoCliente(
+              key: viajeEnCursoKey,
+              delegarEsperaTurismoAlRouter: true,
+            );
+          }
           WidgetsBinding.instance.addPostFrameCallback((_) {
             ActiveTripService.liberarReservaProgramadaLejanaEnHome(
               viajeId: viajeId,
@@ -154,8 +173,17 @@ class ClientePantallaViajeActivo extends StatelessWidget {
               );
             }
             final Map<String, dynamic> data = viajeSnap.data!.data()!;
-            if (destinoShellParaViajeData(data, uidCliente: uid) ==
-                ClienteShellViajeActivoDestino.ocultarReservaLejana) {
+            final ClienteShellViajeActivoDestino destino =
+                destinoShellParaViajeData(data, uidCliente: uid);
+            if (destino == ClienteShellViajeActivoDestino.ocultarReservaLejana) {
+              if (ViajePoolTaxistaGate.esViajeEspejoBolaParaFlujo(data) &&
+                  (BolaModoOperativoPolicy.espejoListo(data) ||
+                      ActiveTripService.clienteBlindajeEntradaViajeEnCurso)) {
+                return ViajeEnCursoCliente(
+                  key: viajeEnCursoKey,
+                  delegarEsperaTurismoAlRouter: true,
+                );
+              }
               WidgetsBinding.instance.addPostFrameCallback((_) {
                 ActiveTripService.liberarReservaProgramadaLejanaEnHome(
                   viajeId: viajeId,
@@ -164,6 +192,9 @@ class ClientePantallaViajeActivo extends StatelessWidget {
                 );
                 ActiveTripService.notificarRebuildShell();
               });
+              return const SizedBox(
+                key: Key('cliente_shell_ocultar_reserva_lejana_stream'),
+              );
             }
             return shellChildForViajeDoc(
               viajeId: viajeId,

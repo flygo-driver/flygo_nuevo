@@ -4255,6 +4255,12 @@ class _ViajeEnCursoClienteState extends State<ViajeEnCursoCliente>
         }
 
         if (hint.isEmpty) {
+          if (ActiveTripService.debeMantenerOverlayViajeEnShell ||
+              ActiveTripService.clienteBlindajeEntradaViajeEnCurso) {
+            return _cargaLinealOscura(
+              mensaje: 'Sincronizando tu viaje Bola…',
+            );
+          }
           _programarSalidaAutomaticaSinViaje(forzarLimpiar: true);
         } else {
           return _cargaViajeConEscape(

@@ -96,10 +96,12 @@ class _BolaPuebloAPuebloPageState extends State<BolaPuebloAPuebloPage> {
   }
 
   void _abrirModoViajeBola(String bolaId) {
+    if (!mounted) return;
     unawaited(
       BolaPuebloDialogs.abrirModoViajeBolaPorId(
         context: context,
         bolaId: bolaId,
+        desdeAccionUsuario: true,
       ),
     );
   }

@@ -7,6 +7,7 @@ import 'package:flygo_nuevo/servicios/active_trip_service.dart';
 import 'package:flygo_nuevo/servicios/navigation_service.dart';
 import 'package:flygo_nuevo/servicios/pagos/azul_payment_service.dart';
 import 'package:flygo_nuevo/servicios/pagos_taxista_repo.dart';
+import 'package:flygo_nuevo/servicios/rai_modo_sesion_service.dart';
 import 'package:flygo_nuevo/widgets/shell_tab_nav.dart';
 
 /// Navegación coherente al volver de AZUL (recarga prepago taxista).
@@ -64,6 +65,9 @@ abstract final class TaxistaRecargaAzulNav {
     bool yaEnMisPagos = false,
   }) async {
     final String uid = (FirebaseAuth.instance.currentUser?.uid ?? '').trim();
+    if (uid.isNotEmpty) {
+      await RaiModoSesionService.activarModoConductor(uid);
+    }
     Map<String, dynamic>? res = verifyRes;
 
     if (recargaId != null && recargaId.trim().isNotEmpty && res == null) {

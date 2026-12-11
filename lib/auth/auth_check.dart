@@ -7,6 +7,7 @@ import 'package:flygo_nuevo/auth/rai_identity_resolve.dart'
 import 'package:flygo_nuevo/auth/rai_identity_router.dart';
 import 'package:flygo_nuevo/auth/seleccion_usuario.dart';
 import 'package:flygo_nuevo/pantallas/corporativo/corporativo_hub_page.dart';
+import 'package:flygo_nuevo/servicios/active_trip_service.dart';
 import 'package:flygo_nuevo/servicios/post_auth_navigation.dart';
 import 'package:flygo_nuevo/shell/cliente_shell.dart';
 import 'package:flygo_nuevo/widgets/rai_linear_loading_body.dart';
@@ -57,6 +58,8 @@ class _AuthCheckState extends State<AuthCheck> {
         _go(const SeleccionUsuario());
         return;
       }
+
+      ActiveTripService.reconciliarUidSesionOperativa(user.uid);
 
       final accepted = await LegalAcceptanceService.hasAccepted(user.uid);
       if (!accepted) {

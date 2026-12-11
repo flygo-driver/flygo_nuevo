@@ -15,6 +15,7 @@ import 'package:flygo_nuevo/pantallas/taxista/corporativo_ruta_detalle_informati
 import 'package:flygo_nuevo/pantallas/taxista/mis_rutas_corporativas_page.dart';
 import 'package:flygo_nuevo/pantallas/taxista/viaje_en_curso_taxista.dart';
 import 'package:flygo_nuevo/servicios/active_trip_service.dart';
+import 'package:flygo_nuevo/servicios/bola_modo_operativo_policy.dart';
 import 'package:flygo_nuevo/servicios/cliente_shell_nav_bridge.dart';
 import 'package:flygo_nuevo/servicios/corporativo_taxista_service.dart';
 import 'package:flygo_nuevo/servicios/rai_local_read_cache.dart';
@@ -164,9 +165,50 @@ class NavigationService {
   }
 
   /// Tablero Bola Ahorro a pantalla completa (stack limpio).
+  static bool raizEnRutaBolaTablero(NavigatorState nav) {
+    if (!nav.mounted) return false;
+  String? topName;
+    nav.popUntil((Route<dynamic> route) {
+      topName = route.settings.name;
+      return true;
+    });
+    return topName == rutaBolaPueblo;
+  }
+
+  /// Tras «Continuar mi bola»: si el tablero quedó como **única** ruta (p. ej.
+  /// `pushNamedAndRemoveUntil`), un `pop` deja el navigator vacío → pantalla negra.
+  /// Si hay shell debajo, solo hace pop; si no, remonta [shell].
+  static Future<void> descubrirShellTrasTableroBola({
+    required NavigatorState nav,
+    required Widget shell,
+  }) async {
+    if (!nav.mounted) return;
+    if (!raizEnRutaBolaTablero(nav)) {
+      if (nav.canPop()) {
+        nav.pop<void>();
+      }
+      return;
+    }
+    if (nav.canPop()) {
+      nav.pop<void>();
+      return;
+    }
+    await nav.pushAndRemoveUntil<void>(
+      MaterialPageRoute<void>(builder: (_) => shell),
+      (Route<dynamic> r) => false,
+    );
+  }
+
   static Future<void> clearAndGoBolaTablero({NavigatorState? preNav}) async {
     final NavigatorState? nav = preNav ?? navigatorKey.currentState;
     if (nav == null || !nav.mounted) return;
+    if (raizEnRutaBolaTablero(nav)) return;
+    // En home (shell raíz sin pop): apilar tablero → atrás vuelve al inicio sin
+    // remontar toda la app.
+    if (!nav.canPop()) {
+      await nav.pushNamed<void>(rutaBolaPueblo);
+      return;
+    }
     await nav.pushNamedAndRemoveUntil<void>(
       rutaBolaPueblo,
       (Route<dynamic> r) => false,
@@ -370,8 +412,12 @@ class NavigationService {
     required Widget shell,
   }) async {
     if (!nav.mounted) return false;
-    // Ya en la raíz: overlay basta (caso normal: aceptó desde pestaña Recibir
-    // o cliente ya estaba en «viaje en curso» buscando chofer).
+    if (raizEnRutaBolaTablero(nav)) {
+      await descubrirShellTrasTableroBola(nav: nav, shell: shell);
+      ActiveTripService.notificarRebuildShell();
+      return true;
+    }
+    // Ya en la raíz del shell: overlay basta (aceptó desde Recibir / pool).
     if (!nav.canPop()) {
       ActiveTripService.notificarRebuildShell();
       return true;
@@ -388,6 +434,35 @@ class NavigationService {
   ///
   /// Preferimos overlay en el [ClienteShell] ya montado. Remontar solo si hay
   /// rutas encima (pago, deep link suelto, etc.).
+  /// Tablero Bola encima del [ClienteShell]: overlay sin `pushAndRemoveUntil`
+  /// (evita carrera stream `ok=false` en un solo teléfono / cambio de cuenta).
+  static Future<bool> mostrarViajeEnCursoEnShellExistente({
+    NavigatorState? preNav,
+  }) async {
+    NavigatorState? nav = preNav ?? navigatorKey.currentState;
+    if (nav == null || !nav.mounted) return false;
+
+    await descubrirShellTrasTableroBola(
+      nav: nav,
+      shell: const ClienteShellWithDeepLink(),
+    );
+    if (!nav.mounted) return false;
+
+    ActiveTripService.restablecerClienteFlujoSolicitudViaje();
+    ClienteShellNavBridge.popAllTabRoutes();
+    ActiveTripService.mantenerOverlayViajeEnShell(
+      kOverlayClienteViajeActivo,
+    );
+    ClienteShellNavBridge.mostrarViajeEnCursoEnShell();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      ActiveTripService.notificarRebuildShell();
+    });
+    print(
+      '[VIAJE_ACTIVO] mostrarViajeEnCursoEnShellExistente (sin remontar shell)',
+    );
+    return true;
+  }
+
   static Future<void> clearAndGoViajeEnCursoCliente({
     NavigatorState? preNav,
     bool forzarReabrir = false,
@@ -395,12 +470,21 @@ class NavigationService {
     if (forzarReabrir &&
         (ActiveTripService.clienteBlindajeEntradaViajeEnCurso ||
             ActiveTripService.debeMantenerOverlayViajeEnShell)) {
-      ClienteShellNavBridge.mostrarViajeEnCursoEnShell();
-      ActiveTripService.notificarRebuildShell();
-      print(
-        '[VIAJE_ACTIVO] clearAndGoViajeEnCursoCliente omitido (overlay ya armado)',
-      );
-      return;
+      NavigatorState? navEarly = navigatorKey.currentState ?? preNav;
+      // Tablero Bola u otra ruta encima del shell: hay que bajar y remontar overlay.
+      final bool puedeReusarShellVisible = navEarly != null &&
+          navEarly.mounted &&
+          !navEarly.canPop() &&
+          !raizEnRutaBolaTablero(navEarly) &&
+          _contextoTieneClienteShell(navEarly.context);
+      if (puedeReusarShellVisible) {
+        ClienteShellNavBridge.mostrarViajeEnCursoEnShell();
+        ActiveTripService.notificarRebuildShell();
+        print(
+          '[VIAJE_ACTIVO] clearAndGoViajeEnCursoCliente omitido (overlay ya armado)',
+        );
+        return;
+      }
     }
     if (!forzarReabrir && ActiveTripService.clientePostViajeEnHome) {
       print(
@@ -727,11 +811,13 @@ class NavigationService {
         final Map<String, dynamic> d = vSnap.data() ?? <String, dynamic>{};
         final String uidCli =
             (d['uidCliente'] ?? d['clienteId'] ?? '').toString().trim();
-        final String st =
-            EstadosViaje.normalizar((d['estado'] ?? '').toString());
+        if (uidCli == uid &&
+            BolaModoOperativoPolicy.espejoListo(d)) {
+          return true;
+        }
         if (uidCli == uid &&
             d['activo'] == true &&
-            EstadosViaje.activos.contains(st)) {
+            d['aceptado'] == true) {
           return true;
         }
       } catch (_) {}

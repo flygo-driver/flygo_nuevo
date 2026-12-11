@@ -10,6 +10,7 @@ import 'package:flygo_nuevo/config/plataforma_economia.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flygo_nuevo/servicios/active_trip_service.dart';
 import 'package:flygo_nuevo/servicios/bola_entrada_viaje_coordinator.dart';
+import 'package:flygo_nuevo/servicios/bola_modo_operativo_policy.dart';
 import 'package:flygo_nuevo/servicios/bola_nav_coordination_guard.dart';
 import 'package:flygo_nuevo/servicios/bola_pueblo_firestore_sync.dart';
 import 'package:flygo_nuevo/servicios/bola_pueblo_repo.dart';
@@ -708,28 +709,103 @@ class BolaPuebloDialogs {
     );
   }
 
-  /// Entrada rápida desde Home / Experiencias (usa estado del stream si hay).
+  /// Entrada rápida desde Home / Experiencias (tap explícito → tablero al instante).
   static Future<void> entrarBolaDesdeCliente({
     required BuildContext context,
     Map<String, String>? bolaActiva,
   }) async {
     if (!context.mounted) return;
+
     final String? id = bolaActiva?['id']?.trim();
-    final String estado = (bolaActiva?['estado'] ?? '').trim();
-    if (id != null && id.isNotEmpty) {
-      await abrirModoViajeBolaPorId(
-        context: context,
-        bolaId: id,
-        desdeAccionUsuario: true,
-        estadoHint: estado.isNotEmpty ? estado : null,
-      );
-      return;
-    }
-    if (!await ClienteViajeActivoGate.intentarEntrarTableroBola(context)) {
-      return;
+    final String estado =
+        (bolaActiva?['estado'] ?? '').trim().toLowerCase();
+    final bool bolaOperativaEnUi =
+        id != null &&
+        id.isNotEmpty &&
+        (estado == 'acordada' || estado == 'en_curso');
+
+    final String? uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid != null && uid.trim().isNotEmpty) {
+      if (!bolaOperativaEnUi) {
+        await ActiveTripService.reconciliarSesionClienteAntesDeNuevoPedido(
+          uid.trim(),
+        );
+      }
+      await BolaPuebloRepo.reconciliarSesionBolaAtascada(uid: uid.trim());
     }
     if (!context.mounted) return;
-    Navigator.of(context, rootNavigator: true).pushNamed(rutaBolaPueblo);
+
+    if (id != null &&
+        id.isNotEmpty &&
+        (estado == 'acordada' || estado == 'en_curso')) {
+      try {
+        final DocumentSnapshot<Map<String, dynamic>> bolaSnap =
+            await FirebaseFirestore.instance
+                .collection('bolas_pueblo')
+                .doc(id)
+                .get(const GetOptions(source: Source.server));
+        final Map<String, dynamic> bd =
+            bolaSnap.data() ?? <String, dynamic>{};
+        final String estadoServer =
+            (bd['estado'] ?? '').toString().trim().toLowerCase();
+        if (estadoServer == 'cancelada' || estadoServer == 'finalizada') {
+          await BolaEntradaViajeCoordinator.entrarTableroPedirBola(
+            context: context,
+          );
+          return;
+        }
+
+        String viajeId = (bd['viajeEspejoId'] ?? '').toString().trim();
+        if (viajeId.isEmpty) {
+          final QuerySnapshot<Map<String, dynamic>> q =
+              await FirebaseFirestore.instance
+                  .collection('viajes')
+                  .where('bolaPuebloId', isEqualTo: id)
+                  .limit(1)
+                  .get(const GetOptions(source: Source.server));
+          if (q.docs.isNotEmpty) viajeId = q.docs.first.id;
+        }
+        Map<String, dynamic>? viajeDoc;
+        if (viajeId.isNotEmpty) {
+          final DocumentSnapshot<Map<String, dynamic>> vSnap =
+              await FirebaseFirestore.instance
+                  .collection('viajes')
+                  .doc(viajeId)
+                  .get(const GetOptions(source: Source.server));
+          viajeDoc = vSnap.data();
+        }
+
+        if (estadoServer == 'acordada' || estadoServer == 'en_curso') {
+          await abrirModoViajeBolaPorId(
+            context: context,
+            bolaId: id,
+            desdeAccionUsuario: true,
+            estadoHint: estadoServer,
+            bolaDocHint: bd,
+            viajeDocHint: viajeDoc,
+          );
+          return;
+        }
+
+        final BolaModoOperativo modo =
+            BolaModoOperativoPolicy.resolver(bolaDoc: bd, viajeDoc: viajeDoc);
+        if (modo == BolaModoOperativo.viajeEnCursoRai) {
+          await abrirModoViajeBolaPorId(
+            context: context,
+            bolaId: id,
+            desdeAccionUsuario: true,
+            estadoHint: estado.isNotEmpty ? estado : null,
+            bolaDocHint: bd,
+            viajeDocHint: viajeDoc,
+          );
+          return;
+        }
+      } catch (e) {
+        debugPrint('[BOLA_NAV] entrarBolaDesdeCliente refresh $id: $e');
+      }
+    }
+
+    await BolaEntradaViajeCoordinator.entrarTableroPedirBola(context: context);
   }
 
   /// Abre el flujo correcto según estado (tablero parcial, Mi viaje en curso, etc.).
@@ -739,6 +815,8 @@ class BolaPuebloDialogs {
     NavigatorState? preNav,
     bool desdeAccionUsuario = false,
     String? estadoHint,
+    Map<String, dynamic>? bolaDocHint,
+    Map<String, dynamic>? viajeDocHint,
   }) async {
     final String bid = bolaId.trim();
     if (bid.isEmpty) return;
@@ -755,6 +833,8 @@ class BolaPuebloDialogs {
       preNav: navigator,
       context: context.mounted ? context : null,
       desdeAccionUsuario: desdeAccionUsuario,
+      bolaDocHint: bolaDocHint,
+      viajeDocHint: viajeDocHint,
     );
   }
 
@@ -1299,6 +1379,7 @@ class BolaPuebloDialogs {
       );
       return;
     }
+    await ViajesRepo.enlazarViajeEspejoBolaOperativo(bolaId: bolaId);
     await mostrarPostAceptarOfertaDialog(context);
     if (!context.mounted) return;
     await _navegarTrasBolaAcordada(

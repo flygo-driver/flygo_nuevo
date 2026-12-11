@@ -4,6 +4,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flygo_nuevo/pantallas/comun/bola_pueblo_actions.dart';
+import 'package:flygo_nuevo/servicios/bola_entrada_viaje_coordinator.dart';
 import 'package:flygo_nuevo/servicios/bola_pueblo_repo.dart';
 import 'package:flygo_nuevo/servicios/cliente_viaje_activo_gate.dart';
 import 'package:flygo_nuevo/servicios/navigation_service.dart';
@@ -156,13 +157,8 @@ class _BolaConductoresEnRutaClientePageState
                           label: 'Mapa y tablero completo',
                           icon: Icons.map_rounded,
                           onPressed: () async {
-                            if (!await ClienteViajeActivoGate
-                                .intentarFlujoNuevoViaje(context)) {
-                              return;
-                            }
-                            if (!context.mounted) return;
-                            Navigator.of(context, rootNavigator: true)
-                                .pushNamed(rutaBolaPueblo);
+                            await BolaEntradaViajeCoordinator
+                                .entrarTableroPedirBola(context: context);
                           },
                           background: BolaPuebloTheme.accentSecondary,
                         ),
@@ -192,6 +188,7 @@ class _BolaConductoresEnRutaClientePageState
                                     BolaPuebloDialogs.abrirModoViajeBolaPorId(
                                       context: context,
                                       bolaId: bolaId,
+                                      desdeAccionUsuario: true,
                                     ),
                                   );
                                 },

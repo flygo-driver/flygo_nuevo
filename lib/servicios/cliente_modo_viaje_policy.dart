@@ -1,7 +1,9 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flygo_nuevo/servicios/asignacion_turismo_repo.dart';
+import 'package:flygo_nuevo/servicios/bola_modo_operativo_policy.dart';
 import 'package:flygo_nuevo/utils/calculos/estados.dart';
 import 'package:flygo_nuevo/utils/trip_publish_windows.dart';
+import 'package:flygo_nuevo/utils/viaje_pool_taxista_gate.dart';
 
 /// Modo de pantalla cliente — única fuente de verdad (Fase A).
 enum ClienteModoPantalla {
@@ -67,6 +69,17 @@ abstract final class ClienteModoViajePolicy {
 
     if (AsignacionTurismoRepo.viajeTurismoEsperandoChofer(doc)) {
       return ClienteModoPantalla.turismoEspera;
+    }
+
+    // Bola acordada: overlay viaje en curso aunque `bolaNegociacionAbierta` en caché.
+    if (ViajePoolTaxistaGate.esViajeEspejoBolaParaFlujo(doc) &&
+        BolaModoOperativoPolicy.espejoListo(doc)) {
+      return ClienteModoPantalla.operativoEnCurso;
+    }
+
+    // Espejo Bola en negociación: no overlay taxi (tablero Bola a pantalla completa).
+    if (ViajePoolTaxistaGate.debeUsarFlujoBolaPuebloEnLugarDeViajeEnCurso(doc)) {
+      return ClienteModoPantalla.homeLibre;
     }
 
     if (_docEsPedidoAhora(doc)) {

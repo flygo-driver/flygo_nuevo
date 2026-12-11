@@ -5,11 +5,32 @@ abstract final class BolaNavCoordinationGuard {
 
   static const Duration _ventanaOperativoNav = Duration(seconds: 12);
   static const Duration _ventanaCancel = Duration(seconds: 90);
+  static const Duration _ventanaEntradaManualTablero = Duration(seconds: 20);
+
+  static int? _entradaManualTableroHastaMs;
 
   static final Map<String, int> _operativoNavHastaMs = <String, int>{};
   static final Map<String, int> _cancelHandledHastaMs = <String, int>{};
 
   static String _id(String bolaId) => bolaId.trim();
+
+  /// El usuario abrió el tablero con un tap (home / servicios). Evita auto-nav
+  /// del shell que compite con `pushNamed` / `clearAndGoBolaTablero`.
+  static void markEntradaManualTablero() {
+    _entradaManualTableroHastaMs =
+        DateTime.now().millisecondsSinceEpoch +
+            _ventanaEntradaManualTablero.inMilliseconds;
+  }
+
+  static bool get entradaManualTableroReciente {
+    final int? hasta = _entradaManualTableroHastaMs;
+    if (hasta == null) return false;
+    if (DateTime.now().millisecondsSinceEpoch > hasta) {
+      _entradaManualTableroHastaMs = null;
+      return false;
+    }
+    return true;
+  }
 
   /// Una sola navegación a viaje en curso por bola en la ventana (espejo listo).
   /// [force]: tap explícito del usuario (home «Ahorra — abrir») — no bloquear.

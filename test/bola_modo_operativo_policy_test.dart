@@ -31,7 +31,7 @@ void main() {
     });
 
     test(
-      'espejo bolaNegociacionAbierta true → tablero aunque bola acordada',
+      'bola acordada + espejo con negociación en caché sin listo → bloqueado',
       () {
         final modo = BolaModoOperativoPolicy.resolver(
           bolaDoc: <String, dynamic>{
@@ -45,7 +45,27 @@ void main() {
             'uidTaxista': 'tx1',
           },
         );
-        expect(modo, BolaModoOperativo.tableroNegociacion);
+        expect(modo, BolaModoOperativo.bloqueado);
+      },
+    );
+
+    test(
+      'bola acordada + espejo en caché viejo pero ya aceptado → viajeEnCursoRai',
+      () {
+        final modo = BolaModoOperativoPolicy.resolver(
+          bolaDoc: <String, dynamic>{
+            'estado': 'acordada',
+            'uidTaxista': 'tx1',
+          },
+          viajeDoc: <String, dynamic>{
+            'activo': true,
+            'aceptado': true,
+            'bolaNegociacionAbierta': true,
+            'uidTaxista': 'tx1',
+            'estado': 'aceptado',
+          },
+        );
+        expect(modo, BolaModoOperativo.viajeEnCursoRai);
       },
     );
 

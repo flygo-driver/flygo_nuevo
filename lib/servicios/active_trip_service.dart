@@ -17,6 +17,7 @@ import 'package:flygo_nuevo/servicios/navigation_service.dart';
 import 'package:flygo_nuevo/servicios/rai_local_read_cache.dart';
 import 'package:flygo_nuevo/servicios/viajes_repo.dart';
 import 'package:flygo_nuevo/utils/calculos/estados.dart';
+import 'package:flygo_nuevo/servicios/bola_modo_operativo_policy.dart';
 import 'package:flygo_nuevo/servicios/cliente_modo_viaje_policy.dart';
 import 'package:flygo_nuevo/utils/viaje_pool_taxista_gate.dart';
 
@@ -704,6 +705,16 @@ class ActiveTripService {
         _viajeOperativoClienteConocido.trim().isNotEmpty) {
       return true;
     }
+    final String opConocido = _viajeOperativoClienteConocido.trim();
+    if (opConocido.isNotEmpty &&
+        !viajeClienteDescartadoEnSesion(opConocido)) {
+      final Map<String, dynamic>? peek = peekResumenViajeCliente(opConocido);
+      if (peek != null &&
+          ViajePoolTaxistaGate.esViajeEspejoBolaParaFlujo(peek) &&
+          BolaModoOperativoPolicy.espejoListo(peek)) {
+        return true;
+      }
+    }
     if (debeForzarInicioClienteShell && flujoPostViajeClienteActivo) {
       print(
           '[VIAJE_ACTIVO] ActiveTripService.streamTieneViajeActivo($u) → false (post-viaje)');
@@ -1300,6 +1311,7 @@ class ActiveTripService {
   static Future<String?> hidratarViajeActivoCliente(String uid) async {
     final String u = uid.trim();
     if (u.isEmpty) return null;
+    reconciliarUidSesionOperativa(u);
     try {
       final DocumentSnapshot<Map<String, dynamic>>? doc =
           await obtenerDocumentoViajeActivo(u);
@@ -1619,6 +1631,62 @@ class ActiveTripService {
     print('[VIAJE_ACTIVO] limpiarBanderasSesionViajeCliente');
   }
 
+  /// UID al que corresponde el estado operativo en RAM (overlay, bootstrap, etc.).
+  static String _uidEstadoOperativoEnRam = '';
+
+  /// Tras cerrar sesión o cambiar de cuenta: no dejar viaje de A en el shell de B.
+  static void limpiarEstadoOperativoEnMemoriaAlCambiarCuenta() {
+    limpiarBanderasSesionViajeCliente();
+    markTaxistaTripScreenUnmounted();
+    cancelarBloqueoShellTaxista();
+    liberarBloqueoCobroEfectivoTaxista();
+    _viajeOperativoTaxistaConocido = '';
+    _flujoPostViajeClienteViajeId = '';
+    _viajeIdPausaVoluntariaCliente = '';
+    _forzarInicioClienteShellForzadoViajeId = '';
+    cancelarForzarInicioClienteShell();
+    cancelarForzarInicioClienteShellForzado();
+    _bootstrapViajeCliente.clear();
+    _suprimirOverlayReservaLejanaEnHomeHastaMs = 0;
+    _suprimirOverlayReservaLejanaViajeId = '';
+    _bannerPausaGraciaHastaMs = 0;
+    _viajesClienteDescartadosSesion.clear();
+    _uidEstadoOperativoEnRam = '';
+    ClienteShellNavBridge.ocultarViajeEnCursoEnShell();
+    notificarRebuildShell();
+    print('[VIAJE_ACTIVO] limpiarEstadoOperativoEnMemoriaAlCambiarCuenta');
+  }
+
+  /// Si Firebase Auth cambió de uid sin pasar por null, limpia RAM del usuario anterior.
+  static void reconciliarUidSesionOperativa(String uid) {
+    final String u = uid.trim();
+    if (u.isEmpty) {
+      limpiarEstadoOperativoEnMemoriaAlCambiarCuenta();
+      return;
+    }
+    if (_uidEstadoOperativoEnRam.isNotEmpty &&
+        _uidEstadoOperativoEnRam != u) {
+      print(
+        '[VIAJE_ACTIVO] reconciliarUidSesionOperativa '
+        '${_uidEstadoOperativoEnRam} → $u',
+      );
+      limpiarEstadoOperativoEnMemoriaAlCambiarCuenta();
+    }
+    _uidEstadoOperativoEnRam = u;
+  }
+
+  static bool _viajeOperativoEnRamPerteneceAUid(String uid) {
+    final String u = uid.trim();
+    if (u.isEmpty) return false;
+    final String op = _viajeOperativoClienteConocido.trim();
+    if (op.isEmpty) return true;
+    final Map<String, dynamic>? peek = peekResumenViajeCliente(op);
+    if (peek != null && peek.isNotEmpty) {
+      return _usuarioParticipaViajeDoc(peek, u);
+    }
+    return false;
+  }
+
   /// Firestore primero: si no hay viaje operativo, no dejar RAM bloqueando Ahora.
   static Future<void> coherentizarSesionClienteConFirestoreParaNuevoViaje(
     String uid,
@@ -1798,6 +1866,13 @@ class ActiveTripService {
 
   /// Antes de abrir Programar / Pedir ahora: quita overlay y banderas obsoletas
   /// si Firestore ya no tiene viaje que bloquee un pedido nuevo.
+  static bool _viajeDocEsBolaOperativaEnCurso(Map<String, dynamic> data) {
+    if (!ViajePoolTaxistaGate.esViajeEspejoBolaParaFlujo(data)) return false;
+    return !ViajePoolTaxistaGate.debeUsarFlujoBolaPuebloEnLugarDeViajeEnCurso(
+      data,
+    );
+  }
+
   static Future<void> reconciliarSesionClienteAntesDeNuevoPedido(
     String uid,
   ) async {
@@ -1817,6 +1892,12 @@ class ActiveTripService {
     if (bloqueoRapido != null) {
       final Map<String, dynamic> dEnlace =
           bloqueoRapido.data() ?? <String, dynamic>{};
+      if (_viajeDocEsBolaOperativaEnCurso(dEnlace)) {
+        print(
+          '[VIAJE_ACTIVO] reconciliarSesionCliente omitido (bola en curso)',
+        );
+        return;
+      }
       if (ViajePoolTaxistaGate.viajeEnFirestoreBloqueaPedidoInstantaneo(
         dEnlace,
         u,
@@ -1837,12 +1918,19 @@ class ActiveTripService {
               await _db.collection('viajes').doc(op).get();
           if (snap.exists) d = snap.data();
         }
-        if (d != null &&
-            ViajePoolTaxistaGate.viajeEnFirestoreBloqueaPedidoInstantaneo(
-              d,
-              u,
-            )) {
-          return;
+        if (d != null) {
+          if (_viajeDocEsBolaOperativaEnCurso(d)) {
+            print(
+              '[VIAJE_ACTIVO] reconciliarSesionCliente omitido (bola peek)',
+            );
+            return;
+          }
+          if (ViajePoolTaxistaGate.viajeEnFirestoreBloqueaPedidoInstantaneo(
+            d,
+            u,
+          )) {
+            return;
+          }
         }
       } catch (e) {
         print('[VIAJE_ACTIVO] reconciliarSesionCliente peek/$op: $e');
@@ -1963,9 +2051,14 @@ class ActiveTripService {
   static Future<bool> intentarOverlayClienteDesdeCacheLocal(String uid) async {
     final String u = uid.trim();
     if (u.isEmpty) return false;
+    reconciliarUidSesionOperativa(u);
     if (flujoPostViajeClienteActivo) return false;
     if (debeMantenerOverlayViajeEnShell &&
         viajeOperativoClienteConocido.isNotEmpty) {
+      if (!_viajeOperativoEnRamPerteneceAUid(u)) {
+        limpiarBanderasSesionViajeCliente();
+        return false;
+      }
       return true;
     }
     final String cached =
@@ -1986,6 +2079,11 @@ class ActiveTripService {
           await _db.collection('viajes').doc(cached).get();
       if (vSnap.exists) {
         final Map<String, dynamic> d = vSnap.data() ?? <String, dynamic>{};
+        if (!_usuarioParticipaViajeDoc(d, u) ||
+            !viajeDocCuentaComoSeguimientoParaUsuario(d, u)) {
+          unawaited(RaiLocalReadCache.clearActiveTripId(u));
+          return false;
+        }
         if (ClienteModoViajePolicy.esReservaEspera(
           viajeDoc: d,
           uidCliente: u,

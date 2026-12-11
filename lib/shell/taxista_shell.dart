@@ -57,6 +57,10 @@ class _TaxistaShellState extends State<TaxistaShell> {
   @override
   void initState() {
     super.initState();
+    final String? uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid != null && uid.isNotEmpty) {
+      ActiveTripService.reconciliarUidSesionOperativa(uid);
+    }
     PoolTimbreSessionGuard.activarSesionConductor();
     RaiConnectivityService.instance.ensureStarted();
     unawaited(CalificacionPendienteService.flushPendientes());

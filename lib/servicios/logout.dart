@@ -3,11 +3,14 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flygo_nuevo/servicios/google_auth.dart';
+import 'package:flygo_nuevo/servicios/active_trip_service.dart';
 import 'package:flygo_nuevo/servicios/navigation_service.dart';
 import 'package:flygo_nuevo/servicios/rai_modo_sesion_service.dart';
 
 /// Cierra Google + Firebase Auth y espera a que `currentUser` quede null.
 Future<void> cerrarSesionAuthOnly() async {
+  ActiveTripService.limpiarEstadoOperativoEnMemoriaAlCambiarCuenta();
+
   try {
     await GoogleAuthService.clearGoogleSignInSession();
   } catch (_) {}

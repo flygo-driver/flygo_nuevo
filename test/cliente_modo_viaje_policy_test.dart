@@ -5,6 +5,24 @@ import 'package:flygo_nuevo/utils/trip_publish_windows.dart';
 
 void main() {
   group('ClienteModoViajePolicy — tabla Fase A', () {
+    test('espejo Bola negociación abierta → homeLibre (sin overlay taxi)', () {
+      expect(
+        ClienteModoViajePolicy.resolver(
+          viajeDoc: <String, dynamic>{
+            'esAhora': true,
+            'activo': true,
+            'estado': 'pendiente',
+            'bolaPuebloId': 'bola1',
+            'bolaNegociacionAbierta': true,
+            'uidCliente': 'uid_b',
+          },
+          uidCliente: 'uid_b',
+          intencion: ClienteModoViajeIntencion.streamOverlay,
+        ),
+        ClienteModoPantalla.homeLibre,
+      );
+    });
+
     test('sin viaje → homeLibre', () {
       expect(
         ClienteModoViajePolicy.resolver(),

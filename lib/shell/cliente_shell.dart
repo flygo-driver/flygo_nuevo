@@ -264,6 +264,9 @@ class _ClienteShellScaffoldState extends State<_ClienteShellScaffold> {
     unawaited(FinanceConfigService.ensureStarted());
 
     final String? uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid != null && uid.isNotEmpty) {
+      ActiveTripService.reconciliarUidSesionOperativa(uid);
+    }
     if (uid == null || uid.isEmpty) {
       _viajeActivoShell = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -439,6 +442,20 @@ class _ClienteShellScaffoldState extends State<_ClienteShellScaffold> {
         }
         if (!ok &&
             ActiveTripService.clienteShellMantenerEntradaViajePeseAStreamInactivo()) {
+          return;
+        }
+        if (!ok &&
+            (ActiveTripService.clienteBlindajeEntradaViajeEnCurso ||
+                ActiveTripService.retomarClienteEnCurso ||
+                (ActiveTripService.debeMantenerOverlayViajeEnShell &&
+                    ActiveTripService.viajeOperativoClienteConocido
+                        .isNotEmpty))) {
+          if (_viajeActivoShell != true) {
+            print(
+              '[VIAJE_ACTIVO] cliente_shell stream → overlay (blindaje/retomar)',
+            );
+            setState(() => _viajeActivoShell = true);
+          }
           return;
         }
         if (_viajeActivoShell != ok) {

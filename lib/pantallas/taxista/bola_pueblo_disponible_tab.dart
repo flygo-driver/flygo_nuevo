@@ -283,6 +283,7 @@ class BolaPuebloDisponibleTab extends StatelessWidget {
                       BolaPuebloDialogs.abrirModoViajeBolaPorId(
                         context: context,
                         bolaId: bolaId,
+                        desdeAccionUsuario: true,
                       ),
                     );
                   },

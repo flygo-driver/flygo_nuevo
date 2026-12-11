@@ -10,6 +10,7 @@ import 'package:flygo_nuevo/pantallas/taxista/mis_rutas_corporativas_page.dart';
 import 'package:flygo_nuevo/pantallas/taxista/pool_turismo_taxista.dart';
 import 'package:flygo_nuevo/pantallas/taxista/pools_taxista_lista.dart';
 import 'package:flygo_nuevo/pantallas/taxista/viajes_turismo_asignados.dart';
+import 'package:flygo_nuevo/servicios/bola_entrada_viaje_coordinator.dart';
 import 'package:flygo_nuevo/servicios/corporativo_taxista_service.dart';
 import 'package:flygo_nuevo/servicios/pagos_taxista_repo.dart';
 import 'package:flygo_nuevo/servicios/solicitud_corporativo_repo.dart';
@@ -81,13 +82,18 @@ class TaxistaServiciosTab extends StatelessWidget {
                                   ? null
                                   : () async {
                                       if (!await BolaEnDesarrolloAviso
-                                          .intentarEntrarTablero(context)) {
+                                          .intentarEntrarTablero(
+                                        context,
+                                        retomarBolaActiva: true,
+                                      )) {
                                         return;
                                       }
                                       if (!context.mounted) return;
-                                      await Navigator.of(context,
-                                              rootNavigator: true)
-                                          .pushNamed(rutaBolaPueblo);
+                                      await BolaEntradaViajeCoordinator
+                                          .entrarTableroPedirBola(
+                                        context: context,
+                                        soloTaxista: true,
+                                      );
                                     },
                             );
                           },

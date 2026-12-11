@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 
 import 'package:flygo_nuevo/app_flavor.dart';
 import 'package:flygo_nuevo/servicios/bola_entrada_viaje_coordinator.dart';
+import 'package:flygo_nuevo/servicios/bola_nav_coordination_guard.dart';
 import 'package:flygo_nuevo/servicios/bola_pueblo_repo.dart';
 import 'package:flygo_nuevo/utils/bola_ahorro_pool_isolation.dart';
 
@@ -56,13 +57,16 @@ class _BolaAcuerdoAutoNavListenerState
     if (id.isEmpty) return;
 
     final bool acabaDeEntrarOperativo = _prevBolaId == id &&
-        _prevEstado == 'abierta' &&
+        _prevEstado != null &&
+        _prevEstado != 'acordada' &&
+        _prevEstado != 'en_curso' &&
         (estado == 'acordada' || estado == 'en_curso');
 
     _prevBolaId = id;
     _prevEstado = estado;
 
     if (!acabaDeEntrarOperativo || _navEnCurso) return;
+    if (BolaNavCoordinationGuard.entradaManualTableroReciente) return;
 
     _navEnCurso = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {

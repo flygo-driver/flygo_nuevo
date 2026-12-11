@@ -4,6 +4,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
+import 'package:flygo_nuevo/servicios/bola_pueblo_repo.dart';
 import 'package:flygo_nuevo/servicios/cliente_programar_entrada_perf.dart';
 import 'package:flygo_nuevo/servicios/active_trip_service.dart';
 import 'package:flygo_nuevo/servicios/navigation_service.dart';
@@ -86,6 +87,12 @@ abstract final class ClienteViajeActivoGate {
 
     final String u = uid.trim();
 
+    if (!await BolaPuebloRepo.clienteTieneBolaAcordadaOEnCurso(u)) {
+      await ActiveTripService.reconciliarSesionClienteAntesDeNuevoPedido(u);
+    }
+    await BolaPuebloRepo.reconciliarSesionBolaAtascada(uid: u);
+    if (!context.mounted) return false;
+
     bool bloqueaPorDoc(Map<String, dynamic> data) {
       if (ViajePoolTaxistaGate.esViajeEspejoBolaParaFlujo(data)) {
         return false;
@@ -104,16 +111,27 @@ abstract final class ClienteViajeActivoGate {
       final Map<String, dynamic>? peek =
           ActiveTripService.peekResumenViajeCliente(conocido);
       if (peek != null && bloqueaPorDoc(peek)) {
-        if (!context.mounted) return false;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Tenés un viaje RAI en curso. Finalizalo o cancelalo antes de '
-              'usar Bola Ahorro.',
-            ),
-          ),
+        final bool sigueOperativo =
+            await ActiveTripService.viajeDocSigueOperativoParaCliente(
+          conocido,
+          u,
         );
-        return false;
+        if (!sigueOperativo) {
+          ActiveTripService.liberarClienteTrasCancelacionOViajeTerminal(
+            conocido,
+          );
+        } else {
+          if (!context.mounted) return false;
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Tenés un viaje RAI en curso. Finalizalo o cancelalo antes de '
+                'usar Bola Ahorro.',
+              ),
+            ),
+          );
+          return false;
+        }
       }
     }
 

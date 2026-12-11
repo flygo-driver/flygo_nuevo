@@ -186,6 +186,32 @@ class BolaPuebloRepo {
     return null;
   }
 
+  /// Firestore: bola acordada/en_curso del pasajero (no limpiar sesión pool al retomar).
+  static Future<bool> clienteTieneBolaAcordadaOEnCurso(String uid) async {
+    final String u = uid.trim();
+    if (u.isEmpty) return false;
+    try {
+      final QuerySnapshot<Map<String, dynamic>> qCli = await _col
+          .where('uidCliente', isEqualTo: u)
+          .where('estado', whereIn: <String>['acordada', 'en_curso'])
+          .limit(1)
+          .get();
+      if (qCli.docs.isNotEmpty) return true;
+      final QuerySnapshot<Map<String, dynamic>> qPed = await _col
+          .where('createdByUid', isEqualTo: u)
+          .where('tipo', isEqualTo: 'pedido')
+          .where('estado', whereIn: <String>['acordada', 'en_curso'])
+          .limit(1)
+          .get();
+      return qPed.docs.isNotEmpty;
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('[BOLA_NAV] clienteTieneBolaAcordadaOEnCurso: $e');
+      }
+      return false;
+    }
+  }
+
   static Stream<Map<String, String>?> streamBolaActivaCliente(String uid) {
     final String u = uid.trim();
     if (u.isEmpty) return Stream<Map<String, String>?>.value(null);

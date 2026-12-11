@@ -5,12 +5,16 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
-import 'package:flygo_nuevo/pantallas/comun/bola_pueblo_viaje_activo_page.dart';
+import 'package:flygo_nuevo/pantallas/comun/bola_pueblo_viaje_activo_page.dart'
+    show BolaPuebloViajeActivoPage;
 import 'package:flygo_nuevo/servicios/active_trip_service.dart';
 import 'package:flygo_nuevo/servicios/bola_modo_operativo_policy.dart';
 import 'package:flygo_nuevo/servicios/bola_nav_coordination_guard.dart';
 import 'package:flygo_nuevo/servicios/bola_pueblo_repo.dart';
 import 'package:flygo_nuevo/servicios/cliente_entrada_viaje_curso_coordinator.dart';
+import 'package:flygo_nuevo/utils/calculos/estados.dart';
+import 'package:flygo_nuevo/servicios/cliente_shell_nav_bridge.dart';
+import 'package:flygo_nuevo/servicios/cliente_viaje_activo_gate.dart';
 import 'package:flygo_nuevo/servicios/navigation_service.dart';
 import 'package:flygo_nuevo/servicios/viajes_repo.dart';
 
@@ -24,27 +28,97 @@ abstract final class BolaEntradaViajeCoordinator {
     }
   }
 
+  static bool _bolaAcordadaOEnCurso(Map<String, dynamic>? bolaDoc) {
+    if (bolaDoc == null || bolaDoc.isEmpty) return false;
+    final String estado =
+        (bolaDoc['estado'] ?? '').toString().trim().toLowerCase();
+    return estado == 'acordada' || estado == 'en_curso';
+  }
+
+  static bool _retomarViajeBolaOperativo(
+    BolaModoOperativo modo,
+    Map<String, dynamic>? bolaDoc,
+  ) {
+    return modo == BolaModoOperativo.viajeEnCursoRai ||
+        modo == BolaModoOperativo.terminalBola ||
+        (modo == BolaModoOperativo.bloqueado && _bolaAcordadaOEnCurso(bolaDoc));
+  }
+
   static Future<Map<String, dynamic>?> _cargarViajeEspejo(
     Map<String, dynamic> bolaDoc,
     String bolaId,
   ) async {
-    String viajeId = (bolaDoc['viajeEspejoId'] ?? '').toString().trim();
-    if (viajeId.isEmpty) {
-      final QuerySnapshot<Map<String, dynamic>> q = await FirebaseFirestore
-          .instance
-          .collection('viajes')
-          .where('bolaPuebloId', isEqualTo: bolaId.trim())
-          .limit(1)
-          .get();
-      if (q.docs.isNotEmpty) {
-        viajeId = q.docs.first.id;
+    try {
+      String viajeId = (bolaDoc['viajeEspejoId'] ?? '').toString().trim();
+      if (viajeId.isEmpty) {
+        final QuerySnapshot<Map<String, dynamic>> q = await FirebaseFirestore
+            .instance
+            .collection('viajes')
+            .where('bolaPuebloId', isEqualTo: bolaId.trim())
+            .limit(1)
+            .get();
+        if (q.docs.isNotEmpty) {
+          viajeId = q.docs.first.id;
+        }
+      }
+      if (viajeId.isEmpty) return null;
+      final DocumentSnapshot<Map<String, dynamic>> snap =
+          await FirebaseFirestore.instance
+              .collection('viajes')
+              .doc(viajeId)
+              .get();
+      if (!snap.exists) return null;
+      return snap.data();
+    } catch (e) {
+      _log('_cargarViajeEspejo error (sigue enlazar): $e');
+      return null;
+    }
+  }
+
+  static Future<Map<String, dynamic>?> _cargarViajeEspejoServer({
+    required String viajeId,
+  }) async {
+    final String vid = viajeId.trim();
+    if (vid.isEmpty) return null;
+    try {
+      final DocumentSnapshot<Map<String, dynamic>> snap =
+          await FirebaseFirestore.instance
+              .collection('viajes')
+              .doc(vid)
+              .get(const GetOptions(source: Source.server));
+      if (!snap.exists) return null;
+      return snap.data();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Tap en «Bola Ahorro» / pedir bola: tablero **ahora** (stack limpio).
+  /// Solo retomar viaje operativo si la bola ya está acordada o en curso.
+  static Future<bool> entrarTableroPedirBola({
+    required BuildContext context,
+    NavigatorState? preNav,
+    bool soloTaxista = false,
+  }) async {
+    if (!context.mounted) return false;
+    if (!soloTaxista) {
+      if (!await ClienteViajeActivoGate.intentarEntrarTableroBola(context)) {
+        return false;
       }
     }
-    if (viajeId.isEmpty) return null;
-    final DocumentSnapshot<Map<String, dynamic>> snap =
-        await FirebaseFirestore.instance.collection('viajes').doc(viajeId).get();
-    if (!snap.exists) return null;
-    return snap.data();
+    if (!context.mounted) return false;
+    NavigatorState? nav = preNav ?? NavigationService.navigatorKey.currentState;
+    if ((nav == null || !nav.mounted) && context.mounted) {
+      nav = Navigator.of(context, rootNavigator: true);
+    }
+    if (nav == null || !nav.mounted) return false;
+
+    BolaNavCoordinationGuard.markEntradaManualTablero();
+    ActiveTripService.cancelarMantenimientoOverlayViaje(forzar: true);
+    await NavigationService.clearAndGoBolaTablero(preNav: nav);
+    ActiveTripService.notificarRebuildShell();
+    _log('entrarTableroPedirBola → tablero');
+    return true;
   }
 
   /// Resuelve docs en Firestore y navega.
@@ -53,6 +127,69 @@ abstract final class BolaEntradaViajeCoordinator {
     NavigatorState? preNav,
     BuildContext? context,
     bool desdeAccionUsuario = false,
+    Map<String, dynamic>? bolaDocHint,
+    Map<String, dynamic>? viajeDocHint,
+  }) async {
+    final String bid = bolaId.trim();
+    if (bid.isEmpty) return;
+
+    try {
+      await _navegarPorBolaIdImpl(
+        bolaId: bid,
+        preNav: preNav,
+        context: context,
+        desdeAccionUsuario: desdeAccionUsuario,
+        bolaDocHint: bolaDocHint,
+        viajeDocHint: viajeDocHint,
+      );
+    } catch (e) {
+      _log('navegarPorBolaId error bola=$bid: $e');
+      if (!desdeAccionUsuario) return;
+      await _retomarViajeBolaTrasErrorNavegacion(
+        bolaId: bid,
+        preNav: preNav,
+        context: context,
+      );
+    }
+  }
+
+  static Future<void> _retomarViajeBolaTrasErrorNavegacion({
+    required String bolaId,
+    NavigatorState? preNav,
+    BuildContext? context,
+  }) async {
+    NavigatorState? nav = preNav ?? NavigationService.navigatorKey.currentState;
+    if ((nav == null || !nav.mounted) &&
+        context != null &&
+        context.mounted) {
+      nav = Navigator.of(context, rootNavigator: true);
+    }
+    if (nav == null || !nav.mounted) return;
+    final String uid = (FirebaseAuth.instance.currentUser?.uid ?? '').trim();
+    bool esTaxista = false;
+    try {
+      final DocumentSnapshot<Map<String, dynamic>> bolaSnap =
+          await FirebaseFirestore.instance
+              .collection('bolas_pueblo')
+              .doc(bolaId)
+              .get(const GetOptions(source: Source.server));
+      final Map<String, dynamic> bd = bolaSnap.data() ?? <String, dynamic>{};
+      final String uidTx = (bd['uidTaxista'] ?? '').toString().trim();
+      esTaxista = uid.isNotEmpty && uid == uidTx;
+    } catch (_) {}
+    await _irViajeEnCursoRai(
+      bolaId: bolaId,
+      esTaxista: esTaxista,
+      nav: nav,
+      desdeAccionUsuario: true,
+    );
+  }
+
+  static Future<void> _navegarPorBolaIdImpl({
+    required String bolaId,
+    NavigatorState? preNav,
+    BuildContext? context,
+    required bool desdeAccionUsuario,
     Map<String, dynamic>? bolaDocHint,
     Map<String, dynamic>? viajeDocHint,
   }) async {
@@ -83,6 +220,27 @@ abstract final class BolaEntradaViajeCoordinator {
 
     Map<String, dynamic>? viajeDoc = viajeDocHint;
     viajeDoc ??= await _cargarViajeEspejo(bolaDoc, bid);
+    if (desdeAccionUsuario) {
+      String refreshId = (bolaDoc['viajeEspejoId'] ?? '').toString().trim();
+      if (refreshId.isEmpty) {
+        final QuerySnapshot<Map<String, dynamic>> q =
+            await FirebaseFirestore.instance
+                .collection('viajes')
+                .where('bolaPuebloId', isEqualTo: bid)
+                .limit(1)
+                .get(const GetOptions(source: Source.server));
+        if (q.docs.isNotEmpty) {
+          refreshId = q.docs.first.id;
+        }
+      }
+      if (refreshId.isNotEmpty) {
+        final Map<String, dynamic>? server =
+            await _cargarViajeEspejoServer(viajeId: refreshId);
+        if (server != null && server.isNotEmpty) {
+          viajeDoc = server;
+        }
+      }
+    }
 
     final String uid = (FirebaseAuth.instance.currentUser?.uid ?? '').trim();
     final String uidTx = (bolaDoc['uidTaxista'] ?? '').toString().trim();
@@ -99,6 +257,7 @@ abstract final class BolaEntradaViajeCoordinator {
       preNav: preNav,
       context: context,
       desdeAccionUsuario: desdeAccionUsuario,
+      bolaDoc: bolaDoc,
     );
   }
 
@@ -109,6 +268,7 @@ abstract final class BolaEntradaViajeCoordinator {
     NavigatorState? preNav,
     BuildContext? context,
     bool desdeAccionUsuario = false,
+    Map<String, dynamic>? bolaDoc,
   }) async {
     NavigatorState? nav = preNav ?? NavigationService.navigatorKey.currentState;
     if ((nav == null || !nav.mounted) &&
@@ -119,13 +279,37 @@ abstract final class BolaEntradaViajeCoordinator {
     if (nav == null || !nav.mounted) return;
 
     if (desdeAccionUsuario) {
-      unawaited(BolaPuebloRepo.reconciliarSesionBolaAtascada());
+      await BolaPuebloRepo.reconciliarSesionBolaAtascada();
+      if (!esTaxista && !_retomarViajeBolaOperativo(modo, bolaDoc)) {
+        final String? uid = FirebaseAuth.instance.currentUser?.uid;
+        if (uid != null && uid.trim().isNotEmpty) {
+          await ActiveTripService.reconciliarSesionClienteAntesDeNuevoPedido(
+            uid.trim(),
+          );
+        }
+      }
     } else if (modo == BolaModoOperativo.viajeEnCursoRai) {
       await BolaPuebloRepo.reconciliarSesionBolaAtascada();
     }
 
     switch (modo) {
       case BolaModoOperativo.tableroNegociacion:
+        if (desdeAccionUsuario && _bolaAcordadaOEnCurso(bolaDoc)) {
+          await _irViajeEnCursoRai(
+            bolaId: bolaId,
+            esTaxista: esTaxista,
+            nav: nav,
+            desdeAccionUsuario: true,
+          );
+          return;
+        }
+        if (desdeAccionUsuario) {
+          BolaNavCoordinationGuard.markEntradaManualTablero();
+        }
+        if (NavigationService.raizEnRutaBolaTablero(nav)) {
+          ActiveTripService.notificarRebuildShell();
+          return;
+        }
         await NavigationService.clearAndGoBolaTablero(preNav: nav);
         ActiveTripService.notificarRebuildShell();
         return;
@@ -137,7 +321,22 @@ abstract final class BolaEntradaViajeCoordinator {
         ActiveTripService.notificarRebuildShell();
         return;
       case BolaModoOperativo.bloqueado:
-        if (context != null && context.mounted) {
+        final String estadoBola =
+            (bolaDoc?['estado'] ?? '').toString().trim().toLowerCase();
+        final bool trasAcuerdo =
+            estadoBola == 'acordada' || estadoBola == 'en_curso';
+        if (desdeAccionUsuario && trasAcuerdo) {
+          await _irViajeEnCursoRai(
+            bolaId: bolaId,
+            esTaxista: esTaxista,
+            nav: nav,
+            desdeAccionUsuario: true,
+          );
+          return;
+        }
+        if (!desdeAccionUsuario &&
+            context != null &&
+            context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
               content: Text(
@@ -147,7 +346,9 @@ abstract final class BolaEntradaViajeCoordinator {
             ),
           );
         }
-        await NavigationService.clearAndGoBolaTablero(preNav: nav);
+        if (!NavigationService.raizEnRutaBolaTablero(nav)) {
+          await NavigationService.clearAndGoBolaTablero(preNav: nav);
+        }
         ActiveTripService.notificarRebuildShell();
         return;
       case BolaModoOperativo.viajeEnCursoRai:
@@ -158,6 +359,72 @@ abstract final class BolaEntradaViajeCoordinator {
           desdeAccionUsuario: desdeAccionUsuario,
         );
         return;
+    }
+  }
+
+  static Future<void> _sembrarClienteViajeBolaEspejo({
+    required String bolaId,
+    required String viajeEspejoId,
+    required String uidCli,
+  }) async {
+    final String vid = viajeEspejoId.trim();
+    if (vid.isEmpty) return;
+
+    Map<String, dynamic>? viajeDoc;
+    Map<String, dynamic>? bolaDoc;
+    try {
+      final DocumentSnapshot<Map<String, dynamic>> vSnap =
+          await FirebaseFirestore.instance
+              .collection('viajes')
+              .doc(vid)
+              .get(const GetOptions(source: Source.server));
+      if (vSnap.exists) viajeDoc = vSnap.data();
+    } catch (_) {}
+
+    try {
+      final DocumentSnapshot<Map<String, dynamic>> bolaSnap =
+          await FirebaseFirestore.instance
+              .collection('bolas_pueblo')
+              .doc(bolaId.trim())
+              .get(const GetOptions(source: Source.server));
+      if (bolaSnap.exists) bolaDoc = bolaSnap.data();
+    } catch (_) {}
+
+    viajeDoc ??= <String, dynamic>{};
+    if (viajeDoc.isEmpty && bolaDoc != null) {
+      final String uidTx = (bolaDoc['uidTaxista'] ?? '').toString().trim();
+      viajeDoc = <String, dynamic>{
+        'tipoServicio': 'bola_ahorro',
+        'bolaPuebloId': bolaId.trim(),
+        'uidCliente': uidCli,
+        'clienteId': uidCli,
+        'uidTaxista': uidTx,
+        'taxistaId': uidTx,
+        'activo': true,
+        'aceptado': true,
+        'estado': EstadosViaje.aceptado,
+        'bolaNegociacionAbierta': false,
+      };
+    } else {
+      viajeDoc['activo'] = true;
+      viajeDoc['bolaNegociacionAbierta'] = false;
+      if (viajeDoc['aceptado'] != true) {
+        viajeDoc['aceptado'] = true;
+      }
+      final String st =
+          EstadosViaje.normalizar((viajeDoc['estado'] ?? '').toString());
+      if (st.isEmpty || st == EstadosViaje.pendiente || st == 'buscando') {
+        viajeDoc['estado'] = EstadosViaje.aceptado;
+      }
+    }
+
+    ActiveTripService.sembrarBootstrapViajeCliente(vid, viajeDoc);
+    ClienteEntradaViajeCursoCoordinator.sembrarTrasCrearViaje(
+      vid,
+      docHint: viajeDoc,
+    );
+    if (!BolaModoOperativoPolicy.espejoListo(viajeDoc)) {
+      _log('_sembrarClienteViajeBolaEspejo espejo parcial id=$vid (sigue overlay)');
     }
   }
 
@@ -185,6 +452,17 @@ abstract final class BolaEntradaViajeCoordinator {
     }
     if (viajeId == null || viajeId.trim().isEmpty) {
       _log('_irViajeEnCursoRai: sin espejo bola=$bolaId');
+      final BuildContext? navCtx = nav.context;
+      if (navCtx != null && navCtx.mounted) {
+        ScaffoldMessenger.of(navCtx).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Aún sincronizando tu acuerdo Bola. Reintentá en unos segundos.',
+            ),
+            duration: Duration(seconds: 4),
+          ),
+        );
+      }
       await NavigationService.clearAndGoBolaTablero(preNav: nav);
       ActiveTripService.notificarRebuildShell();
       return;
@@ -223,19 +501,44 @@ abstract final class BolaEntradaViajeCoordinator {
 
     final String uidCli = (FirebaseAuth.instance.currentUser?.uid ?? '').trim();
     if (uidCli.isNotEmpty) {
+      unawaited(
+        ActiveTripService.hidratarViajeActivoCliente(uidCli),
+      );
       await NavigationService.esperarViajeEspejoBolaCliente(
         viajeId: viajeId,
         uidCliente: uidCli,
-        timeout: const Duration(seconds: 10),
+        timeout: const Duration(seconds: 12),
       );
     }
     final String viajeEspejoId = viajeId.trim();
-    if (viajeEspejoId.isNotEmpty) {
-      ClienteEntradaViajeCursoCoordinator.sembrarTrasCrearViaje(viajeEspejoId);
+    if (viajeEspejoId.isNotEmpty && uidCli.isNotEmpty) {
+      await _sembrarClienteViajeBolaEspejo(
+        bolaId: bolaId,
+        viajeEspejoId: viajeEspejoId,
+        uidCli: uidCli,
+      );
     }
+    ActiveTripService.mantenerOverlayViajeEnShell(const Duration(minutes: 30));
+
+    if (ActiveTripService.viajeOperativoClienteConocido.trim().isEmpty) {
+      _log('_irViajeEnCursoRai → BolaPuebloViajeActivoPage (sin sembrar espejo)');
+      await NavigationService.clearAndGoPage(
+        preNav: nav,
+        page: BolaPuebloViajeActivoPage(bolaId: bolaId),
+      );
+      ActiveTripService.notificarRebuildShell();
+      return;
+    }
+
+    if (NavigationService.raizEnRutaBolaTablero(nav)) {
+      await NavigationService.mostrarViajeEnCursoEnShellExistente(preNav: nav);
+      return;
+    }
+
+    ClienteShellNavBridge.mostrarViajeEnCursoEnShell();
     await NavigationService.clearAndGoViajeEnCursoCliente(
       preNav: nav,
-      forzarReabrir: desdeAccionUsuario,
+      forzarReabrir: true,
     );
     ActiveTripService.notificarRebuildShell();
   }

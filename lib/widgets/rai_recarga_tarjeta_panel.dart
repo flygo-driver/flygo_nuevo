@@ -10,6 +10,7 @@ import 'package:flygo_nuevo/servicios/finance_config_service.dart';
 import 'package:flygo_nuevo/servicios/pagos/azul_payment_service.dart';
 import 'package:flygo_nuevo/navegacion/taxista_recarga_azul_nav.dart';
 import 'package:flygo_nuevo/servicios/pagos_taxista_repo.dart';
+import 'package:flygo_nuevo/servicios/rai_modo_sesion_service.dart';
 import 'package:flygo_nuevo/utils/formatos_moneda.dart';
 import 'package:flygo_nuevo/widgets/azul_card_brands_row.dart';
 
@@ -113,6 +114,9 @@ class _RaiRecargaTarjetaPanelState extends State<RaiRecargaTarjetaPanel>
     }
     setState(() => _recargaIdPendiente = pendiente.id);
     AzulPaymentService.registrarRecargaPagoEnCurso(pendiente.id);
+    if (_uid.isNotEmpty) {
+      await RaiModoSesionService.activarModoConductor(_uid);
+    }
     await _abrirUrlAzul(AzulPaymentService.launchUrlDesdeOrderId(order));
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -147,6 +151,9 @@ class _RaiRecargaTarjetaPanelState extends State<RaiRecargaTarjetaPanel>
     if (recargaId != null && recargaId.isNotEmpty) {
       setState(() => _recargaIdPendiente = recargaId);
       AzulPaymentService.registrarRecargaPagoEnCurso(recargaId);
+    }
+    if (_uid.isNotEmpty) {
+      await RaiModoSesionService.activarModoConductor(_uid);
     }
     final url = res.launchUrl ?? '';
     await _abrirUrlAzul(url);

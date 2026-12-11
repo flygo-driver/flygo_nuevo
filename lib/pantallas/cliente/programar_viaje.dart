@@ -2582,8 +2582,8 @@ class _ProgramarViajeState extends State<ProgramarViaje>
       ClienteConfirmViajePerf.cerrar(nota: 'bloqueado_viaje_activo');
       _salirDeConfirmacionCreando();
       if (!ActiveTripService.clienteDebeOmitirSnackViajeActivoDuplicado()) {
-        messenger.showSnackBar(
-          const SnackBar(content: Text(kMsgClienteYaTieneViajeActivo)),
+      messenger.showSnackBar(
+        const SnackBar(content: Text(kMsgClienteYaTieneViajeActivo)),
         );
       }
       await ActiveTripService.retomarViajeOperativoClienteTrasBloqueoCreacion(
@@ -2642,9 +2642,9 @@ class _ProgramarViajeState extends State<ProgramarViaje>
           ready = LocationReadiness(ok: true, position: lastKnown);
         } else {
           ready = await LocationPermissionService.ensureLocationReady(
-            context: context,
-            requestIfDenied: false,
-          );
+          context: context,
+          requestIfDenied: false,
+        );
         }
         if (!ready.isUsable) {
           if (!RaiUbicacionClienteService.instance.bannerActivo) {
@@ -2868,9 +2868,9 @@ class _ProgramarViajeState extends State<ProgramarViaje>
           nuevoEsAhora: nuevoPedidoEsInmediato,
         );
         if (!ActiveTripService.clienteDebeOmitirSnackViajeActivoDuplicado()) {
-          messenger.showSnackBar(
+      messenger.showSnackBar(
             const SnackBar(content: Text(kMsgClienteYaTieneViajeActivo)),
-          );
+      );
         }
         return;
       }
@@ -6565,7 +6565,7 @@ class _Banner extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  text,
+              text,
                   style: TextStyle(
                     color: textColor,
                     fontWeight: FontWeight.w800,

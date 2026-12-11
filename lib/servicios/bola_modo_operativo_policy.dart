@@ -15,7 +15,6 @@ abstract final class BolaModoOperativoPolicy {
   /// Espejo listo para [ViajeEnCursoCliente] / [ViajeEnCursoTaxista].
   static bool espejoListo(Map<String, dynamic>? viajeDoc) {
     if (viajeDoc == null || viajeDoc.isEmpty) return false;
-    if (viajeDoc['bolaNegociacionAbierta'] == true) return false;
 
     final String uidTx = (viajeDoc['uidTaxista'] ?? viajeDoc['taxistaId'] ?? '')
         .toString()
@@ -23,11 +22,20 @@ abstract final class BolaModoOperativoPolicy {
     if (uidTx.isEmpty) return false;
 
     if (viajeDoc['aceptado'] == true) return true;
-    if (viajeDoc['activo'] == true) return true;
 
     final String st =
         EstadosViaje.normalizar((viajeDoc['estado'] ?? '').toString());
     if (EstadosViaje.activos.contains(st)) return true;
+
+    if (viajeDoc['activo'] == true &&
+        viajeDoc['bolaNegociacionAbierta'] != true) {
+      return true;
+    }
+
+    // Negociación abierta sin acuerdo operativo aún.
+    if (viajeDoc['bolaNegociacionAbierta'] == true) return false;
+
+    if (viajeDoc['activo'] == true) return true;
 
     return false;
   }
@@ -42,15 +50,24 @@ abstract final class BolaModoOperativoPolicy {
 
     final String estadoBola =
         (bolaDoc['estado'] ?? '').toString().trim().toLowerCase();
+    final bool bolaYaAcordadaOEnCurso =
+        estadoBola == 'acordada' || estadoBola == 'en_curso';
 
     if (estadoBola == 'finalizada' || estadoBola == 'cancelada') {
       return BolaModoOperativo.terminalBola;
     }
 
-    // Negociación en espejo: nunca overlay taxi (aunque bola diga acordada).
+    // Negociación abierta en espejo. Tras acuerdo, caché local puede tardar en
+    // reflejar `bolaNegociacionAbierta: false` → no volver al tablero.
     if (viajeDoc != null &&
         viajeDoc.isNotEmpty &&
         viajeDoc['bolaNegociacionAbierta'] == true) {
+      if (bolaYaAcordadaOEnCurso) {
+        if (espejoListo(viajeDoc)) {
+          return BolaModoOperativo.viajeEnCursoRai;
+        }
+        return BolaModoOperativo.bloqueado;
+      }
       return BolaModoOperativo.tableroNegociacion;
     }
 
