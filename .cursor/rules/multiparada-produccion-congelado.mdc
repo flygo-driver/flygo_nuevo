@@ -1,0 +1,64 @@
+---
+description: CANDADO producción — multiparada pool (Waze/Maps, legs, mapa, factura post-ruta). Intocable en features nuevas.
+alwaysApply: true
+---
+
+# Multiparada pool — zona congelada producción
+
+**Estado:** Afinado y aprobado en producto. Tratar como **read-only** en refactors, Bola, cola, turismo, shell, fiscal y “mejoras” oportunistas.
+
+**Cerebro (contrato):** `docs/MULTIPARADA_CONTRATO_NAVEGACION.md` — leer antes de cualquier cambio cercano.
+
+## Desbloqueo
+
+Solo modificar archivos o comportamientos de esta tabla si el usuario escribe explícitamente, por ejemplo:
+
+- **`Desbloqueo autorizado`**
+- **`desbloqueo multiparada`**
+- `puedes tocar multiparada / paradas múltiples / programar_viaje_multi`
+- pide un cambio **concreto** en multiparada (sin arrastrar refactors colaterales)
+
+Mismas frases válidas junto con desbloqueos de viaje en curso **solo** si el cambio es multiparada acotado.
+
+Si la tarea **no** menciona multiparada, **no edites** nada de la lista.
+
+## Archivos protegidos (núcleo intocable)
+
+| Área | Rutas |
+|------|--------|
+| Resolver único (legs/origen/destino) | `lib/utils/viaje_navegacion_resolver.dart`, `lib/utils/multiparada_ruta_helper.dart` |
+| Waze / Google Maps | `lib/servicios/navegacion_externa_launcher.dart`, `lib/widgets/navegacion_waze_maps_sheet.dart` |
+| UI tarjetas parada | `lib/widgets/multiparada_navegacion_tarjetas.dart` |
+| Crear viaje multi | `lib/pantallas/cliente/programar_viaje_multi.dart` |
+| CF multiparada | `functions/src/multiparada.ts`, `functions/test/multiparada_*.test.mjs` |
+| Repo / registrar legs | `lib/servicios/viajes_repo.dart` — **solo** métodos `marcarMultiparada*`, `registrarLegMultiparada*`, bloque creación multiparada en `crearViaje*` / waypoints |
+| Tests contrato | `test/multiparada_ruta_helper_test.dart`, `test/multiparada_contrato_invariants_test.dart` |
+
+## Wiring en viaje en curso (solo bloques multiparada)
+
+Edits en pantallas en curso **solo** con desbloqueo multiparada o cambio concreto acotado:
+
+- Cliente: métodos/símbolos `*Multiparada*`, `_paradasIntermedias*`, `_tarjetasNavegacionMultiparada*`, `_abrirGoogleMapsRutaMulti*`
+- Taxista: `_destinosOrdenadosMultiparada`, `_legsNavegacionMultiparada`, `_forzarFacturaMultiparada*`, `_confirmarLegMultiparada*`, `_bloqueNavegacionMultiparada`, `_buildTripPointMarkers` (pins multi)
+
+**Prohibido** en features ajenas: reimplementar listas de paradas, sustituir `ViajeNavegacionResolver.legs` por lógica local, o cambiar `multiparadaLegsTotal` sin alinear `totalLegsUi`.
+
+## Reglas de oro (no reintroducir bugs)
+
+1. Cliente **y** taxista resuelven coords con `ViajeNavegacionResolver` — **una** fuente.
+2. Progreso: `ViajeNavegacionResolver.totalLegsUi(v)` — no atarse solo al contador del servidor.
+3. Último leg → factura/comisión vía flujo post-viaje existente; no acortar overlay antes.
+4. **No** mezclar lógica Bola / cola / corporativo dentro del helper multiparada.
+
+## Antes de commit / Play
+
+```text
+flutter test test/multiparada_ruta_helper_test.dart
+flutter test test/multiparada_contrato_invariants_test.dart
+```
+
+Opcional si tocó creación viaje global: `flutter test test/navegacion_viaje_test.dart`
+
+## Release Play
+
+**No** generar AAB ni subir a Play hasta que el usuario pruebe multiparada en dispositivo y lo pida explícitamente. Builds de prueba: **debug APK** únicamente si el usuario lo solicita.
