@@ -13,7 +13,7 @@ void main() {
     destinoLng: destinoLng,
   );
 
-  ViajeCandidatoCola candidatoAKm(double kmNorte) {
+  ViajeCandidatoCola candidatoAKm(double kmNorte, {String? id}) {
     final double latPick = destinoLat + (kmNorte / 111.0);
     final double km = ViajesEnColaRepo.distanciaKmEntre(
       latA: destinoLat,
@@ -22,7 +22,7 @@ void main() {
       lonB: destinoLng,
     );
     return ViajeCandidatoCola(
-      viajeId: 'v_${kmNorte.toStringAsFixed(0)}km',
+      viajeId: id ?? 'v_${kmNorte.toStringAsFixed(0)}km',
       pickupLat: latPick,
       pickupLng: destinoLng,
       distanciaKmDesdeDestino: km,
@@ -37,6 +37,17 @@ void main() {
         radioKm: radioKm,
       );
       expect(r.modo, ModoViajeEnCola.sinViajeActivo);
+    });
+
+    test('sin viaje activo ignora encolado (UI fuera de escucha)', () {
+      final ViajesEnColaPolicyResult r = ViajesEnColaPolicy.resolver(
+        viajeActivo: null,
+        listaViajesDisponibles: <ViajeCandidatoCola>[],
+        siguienteViajeIdEncolado: 'v_next',
+        radioKm: radioKm,
+      );
+      expect(r.modo, ModoViajeEnCola.sinViajeActivo);
+      expect(r.siguienteViajeIdEncolado, 'v_next');
     });
 
     test('viaje activo sin cliente en ruta → sinViajeActivo', () {
@@ -73,6 +84,31 @@ void main() {
       );
       expect(r.modo, ModoViajeEnCola.viajeActivoConCercanos);
       expect(r.count, 2);
+    });
+
+    test('viaje activo + encolado → viajeActivoConSiguienteEncolado', () {
+      final ViajesEnColaPolicyResult r = ViajesEnColaPolicy.resolver(
+        viajeActivo: viajeActivo,
+        listaViajesDisponibles: <ViajeCandidatoCola>[candidatoAKm(8)],
+        siguienteViajeIdEncolado: '  v_siguiente  ',
+        radioKm: radioKm,
+      );
+      expect(r.modo, ModoViajeEnCola.viajeActivoConSiguienteEncolado);
+      expect(r.siguienteViajeIdEncolado, 'v_siguiente');
+      expect(r.count, 0);
+    });
+
+    test('encolado + cercanos mantiene lista y prioriza modo encolado', () {
+      final ViajeCandidatoCola c3 = candidatoAKm(3);
+      final ViajesEnColaPolicyResult r = ViajesEnColaPolicy.resolver(
+        viajeActivo: viajeActivo,
+        listaViajesDisponibles: <ViajeCandidatoCola>[c3, candidatoAKm(4)],
+        siguienteViajeIdEncolado: 'v_reservado',
+        radioKm: radioKm,
+      );
+      expect(r.modo, ModoViajeEnCola.viajeActivoConSiguienteEncolado);
+      expect(r.count, 2);
+      expect(r.cercanos.first.viajeId, c3.viajeId);
     });
 
     test('radio 5 km incluye 3 km y excluye 8 km', () {

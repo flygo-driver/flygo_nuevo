@@ -1,0 +1,46 @@
+---
+description: CANDADO producción — viajes en cola (policy, banner, layer cercanos). Intocable en features nuevas.
+alwaysApply: true
+---
+
+# Viajes en cola — zona congelada producción
+
+**Estado:** Fase B aprobada (encolar con `ViajesRepo.reservarComoSiguiente` / `usuarios.siguienteViajeId`). Tratar como **read-only** en refactors, multiparada, Bola, fiscal, viaje en curso y “mejoras” oportunistas.
+
+**Cerebro (contrato):** `docs/VIAJES_EN_COLA_CONTRATO.md` — leer antes de cualquier cambio cercano.
+
+## Desbloqueo
+
+Solo modificar archivos o comportamientos de esta tabla si el usuario escribe explícitamente, por ejemplo:
+
+- **`Desbloqueo autorizado`**
+- **`desbloqueo viajes en cola`** / `desbloquea cola taxista`
+- pide un cambio **concreto** en cola / encolar siguiente (sin arrastrar refactors colaterales)
+
+Si la tarea **no** menciona viajes en cola, **no edites** nada de la lista.
+
+## Archivos protegidos (núcleo)
+
+| Área | Rutas |
+|------|--------|
+| Policy / modos | `lib/servicios/viajes_en_cola_policy.dart` |
+| Distancia / candidatos | `lib/servicios/viajes_en_cola_repo.dart` |
+| Banner + sheet | `lib/widgets/taxista/viajes_en_cola_banner.dart` |
+| Layer Firestore + encolar | `lib/widgets/viajes_cercanos_taxista.dart` |
+| Promoción tras finalizar | `lib/servicios/taxista_cola_post_completar.dart`, `ViajesRepo.promoverColaTrasFinalizarTaxista` |
+| CF cola | `functions/src/taxista_cola_promote.ts` |
+| Tests contrato | `test/viajes_en_cola_policy_test.dart`, `test/viajes_en_cola_encolamiento_test.dart` |
+
+## No mezclar
+
+- **Viaje en curso** cliente/taxista (`viaje_en_curso_*.dart`): congelados por reglas aparte; el cola vive en `ViajesCercanosTaxistaLayer`, no en esas pantallas.
+- **No** duplicar campos de encolado: usar `siguienteViajeId` / `reservarComoSiguiente`, no inventar `encoladoParaTaxistaId`.
+
+## Qué sí está permitido sin desbloqueo
+
+- Leer estos archivos para contexto.
+- Cambios en **otros** módulos que no alteren contratos de policy ni wiring del layer.
+
+## Si dudás
+
+Asumir **no tocar**. Preguntar al usuario antes de editar cualquier archivo de la tabla.
