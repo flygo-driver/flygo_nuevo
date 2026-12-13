@@ -1,0 +1,49 @@
+---
+description: CANDADO producción — Bola Ahorro (policy, coordinator, tablero, navegación post-acuerdo).
+alwaysApply: true
+---
+
+# ZONA CONGELADA — BOLA AHORRO
+
+Los archivos `bola_modo_operativo_policy.dart`, `bola_entrada_viaje_coordinator.dart`, `bola_pueblo_actions.dart`, `bola_pueblo_viaje_activo_page.dart`, `bola_pueblo_repo.dart`, `viaje_pool_taxista_gate.dart` (solo rama Bola) y `bola_acuerdo_auto_nav_listener.dart` están **CONGELADOS**. Cursor debe pedir **`Desbloqueo autorizado`** o **`desbloqueo bola`** antes de tocarlos.
+
+**NO tocar Bola en tareas ajenas a Bola.** **NO generar AAB** sin OK explícito del usuario.
+
+**Cerebro (contrato):** `docs/BOLA_AHORRO_CONTRATO.md` — leer antes de cualquier cambio cercano.
+
+## Desbloqueo
+
+Solo modificar archivos o comportamientos de esta tabla si el usuario escribe explícitamente, por ejemplo:
+
+- **`Desbloqueo autorizado`**
+- **`desbloqueo bola`**
+- pide un cambio **concreto** en Bola Ahorro (sin arrastrar refactors colaterales)
+
+Si la tarea **no** menciona Bola Ahorro, **no edites** nada de la lista.
+
+## Archivos protegidos (núcleo)
+
+| Área | Rutas |
+|------|--------|
+| Policy / modos | `lib/servicios/bola_modo_operativo_policy.dart` |
+| Navegación post-acuerdo | `lib/servicios/bola_entrada_viaje_coordinator.dart` |
+| Acciones tablero / acuerdo | `lib/pantallas/comun/bola_pueblo_actions.dart` |
+| Viaje activo Bola | `lib/pantallas/comun/bola_pueblo_viaje_activo_page.dart` |
+| Persistencia / queries | `lib/servicios/bola_pueblo_repo.dart` |
+| Gate pool (rama Bola) | `lib/utils/viaje_pool_taxista_gate.dart` |
+| Auto-nav tras acuerdo | `lib/widgets/bola_acuerdo_auto_nav_listener.dart` |
+| Tests contrato | `test/bola_modo_operativo_policy_test.dart` |
+
+## No mezclar
+
+- **Viaje en curso** pool estándar cliente/taxista: congelados por reglas aparte; Bola usa coordinator + policy propios.
+- **Multiparada, viajes en cola, corporativo, fiscal**: no mezclar refactors ni navegación cruzada sin desbloqueo explícito del módulo afectado.
+
+## Qué sí está permitido sin desbloqueo
+
+- Leer estos archivos para contexto.
+- Cambios en **otros** módulos que no alteren contratos de policy ni wiring del coordinator.
+
+## Si dudás
+
+Asumir **no tocar**. Preguntar al usuario antes de editar cualquier archivo de la tabla.
