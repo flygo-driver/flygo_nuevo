@@ -1821,31 +1821,29 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
     }
     if (remaining.isEmpty) return;
 
-    double oLat = v.latCliente;
-    double oLon = v.lonCliente;
-  final origenRuta = ViajeNavegacionResolver.origen(v);
-    if (origenRuta != null &&
-        ViajeNavegacionResolver.coordsValidas(origenRuta.lat, origenRuta.lon)) {
-      oLat = origenRuta.lat;
-      oLon = origenRuta.lon;
-    }
-    if (!_coordsValid(oLat, oLon)) {
-      final ping = _taxistaPosCola.value;
-      if (ping != null) {
-        oLat = ping.$1;
-        oLon = ping.$2;
-      } else if (_coordsValid(v.latTaxista, v.lonTaxista)) {
-        oLat = v.latTaxista;
-        oLon = v.lonTaxista;
-      }
-    }
-    if (!_coordsValid(oLat, oLon)) {
+    final double? gpsLat = _taxistaPosCola.value?.$1 ?? v.latTaxista;
+    final double? gpsLon = _taxistaPosCola.value?.$2 ?? v.lonTaxista;
+    final ({double lat, double lon})? origenRestante =
+        ViajeNavegacionResolver.origenParaRutaRestante(
+      v: v,
+      legsVisitados: visitados,
+      taxistaLat: gpsLat,
+      taxistaLon: gpsLon,
+    );
+    if (origenRestante == null ||
+        !_coordsValid(origenRestante.lat, origenRestante.lon)) {
       _tripFlowSnack('Sin ubicación de origen para la ruta.');
       return;
     }
+    final double oLat = origenRestante.lat;
+    final double oLon = origenRestante.lon;
 
     final double dLat = remaining.last.lat;
     final double dLon = remaining.last.lon;
+    final ({double lat, double lon}) wazeDestino = (
+      lat: remaining.first.lat,
+      lon: remaining.first.lon,
+    );
     final List<({double lat, double lon})> paradas =
         <({double lat, double lon})>[];
     if (remaining.length > 1) {
@@ -1888,13 +1886,17 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
       context,
       title: 'Ruta con paradas restantes',
       addressLine:
-          'Google Maps: ${paradas.length} parada(s) + destino final.',
+          'Google Maps: ${paradas.length} parada(s) + destino final. '
+          'Waze: siguiente parada pendiente.',
       tieneCoords: true,
       footerHint:
-          'Waze solo admite un destino; usa los botones «Navegar» parada a parada.',
+          'Para Waze parada a parada usá cada tarjeta. Acá Waze abre el próximo punto.',
       onWaze: () {
         unawaited(marcarPendientesNavAbierta().then((_) {
-          unawaited(NavegacionExternaLauncher.abrirWazeDestino(dLat, dLon));
+          unawaited(NavegacionExternaLauncher.abrirWazeDestino(
+            wazeDestino.lat,
+            wazeDestino.lon,
+          ));
         }));
       },
       onMaps: () {

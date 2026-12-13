@@ -7546,52 +7546,116 @@ return PopScope(
                     _viajeCamaraFollowCache = v;
 
                       final Set<Marker> markers = <Marker>{
-                        if (_isValidCoord(v.latDestino, v.lonDestino))
-                          Marker(
-                            markerId: const MarkerId('destino'),
-                            position: _latLng(v.latDestino, v.lonDestino),
-                            infoWindow: InfoWindow(
-                              title: 'DESTINO',
-                              snippet: v.destino.trim().isEmpty
-                                  ? 'Punto de llegada'
-                                  : v.destino,
-                            ),
-                            icon: BitmapDescriptor.defaultMarkerWithHue(
-                                BitmapDescriptor.hueGreen),
-                            zIndexInt: 6,
-                          ),
-                        if (_isValidCoord(v.latCliente, v.lonCliente))
-                          Marker(
-                            markerId: const MarkerId('pickup'),
-                            position: _latLng(v.latCliente, v.lonCliente),
-                            infoWindow: InfoWindow(
-                              title: 'ORIGEN · Recogida',
-                              snippet: v.origen.trim().isEmpty
-                                  ? 'Punto de recogida'
-                                  : v.origen,
-                            ),
-                            icon: BitmapDescriptor.defaultMarkerWithHue(
-                                BitmapDescriptor.hueAzure),
-                            zIndexInt: 5,
-                          ),
-                        ..._paradasIntermediasResueltas(v).asMap().entries.map(
-                          (MapEntry<int,
-                                  ({double lat, double lon, String label})>
-                              e) {
-                            return Marker(
-                              markerId: MarkerId('parada_${e.key}'),
-                              position: LatLng(e.value.lat, e.value.lon),
-                              infoWindow: InfoWindow(
-                                title: 'PARADA ${e.key + 1}',
-                                snippet: e.value.label,
+                        ...() {
+                          if (_esViajeMultiparada(v)) {
+                            final List<Marker> multi = <Marker>[];
+                            final ({double lat, double lon, String label})?
+                                origenRes = ViajeNavegacionResolver.origen(v);
+                            if (origenRes != null &&
+                                _isValidCoord(origenRes.lat, origenRes.lon)) {
+                              multi.add(
+                                Marker(
+                                  markerId: const MarkerId('pickup'),
+                                  position:
+                                      LatLng(origenRes.lat, origenRes.lon),
+                                  infoWindow: InfoWindow(
+                                    title: 'ORIGEN · Recogida',
+                                    snippet: origenRes.label.trim().isEmpty
+                                        ? (v.origen.trim().isEmpty
+                                            ? 'Punto de recogida'
+                                            : v.origen)
+                                        : origenRes.label,
+                                  ),
+                                  icon: BitmapDescriptor.defaultMarkerWithHue(
+                                    BitmapDescriptor.hueAzure,
+                                  ),
+                                  zIndexInt: 5,
+                                ),
+                              );
+                            }
+                            final legs = ViajeNavegacionResolver.legs(v);
+                            for (var i = 0; i < legs.length; i++) {
+                              final leg = legs[i];
+                              if (!_isValidCoord(leg.lat, leg.lon)) continue;
+                              final n = i + 1;
+                              multi.add(
+                                Marker(
+                                  markerId: MarkerId('parada_$n'),
+                                  position: LatLng(leg.lat, leg.lon),
+                                  infoWindow: InfoWindow(
+                                    title: leg.esFinal
+                                        ? 'DESTINO FINAL'
+                                        : 'PARADA $n',
+                                    snippet: leg.label,
+                                  ),
+                                  icon:
+                                      BitmapDescriptor.defaultMarkerWithHue(
+                                    leg.esFinal
+                                        ? BitmapDescriptor.hueGreen
+                                        : BitmapDescriptor.hueOrange,
+                                  ),
+                                  zIndexInt: leg.esFinal ? 6 : 4,
+                                ),
+                              );
+                            }
+                            return multi;
+                          }
+                          return <Marker>[
+                            if (_isValidCoord(v.latDestino, v.lonDestino))
+                              Marker(
+                                markerId: const MarkerId('destino'),
+                                position: _latLng(v.latDestino, v.lonDestino),
+                                infoWindow: InfoWindow(
+                                  title: 'DESTINO',
+                                  snippet: v.destino.trim().isEmpty
+                                      ? 'Punto de llegada'
+                                      : v.destino,
+                                ),
+                                icon: BitmapDescriptor.defaultMarkerWithHue(
+                                    BitmapDescriptor.hueGreen),
+                                zIndexInt: 6,
                               ),
-                              icon: BitmapDescriptor.defaultMarkerWithHue(
-                                BitmapDescriptor.hueOrange,
+                            if (_isValidCoord(v.latCliente, v.lonCliente))
+                              Marker(
+                                markerId: const MarkerId('pickup'),
+                                position: _latLng(v.latCliente, v.lonCliente),
+                                infoWindow: InfoWindow(
+                                  title: 'ORIGEN · Recogida',
+                                  snippet: v.origen.trim().isEmpty
+                                      ? 'Punto de recogida'
+                                      : v.origen,
+                                ),
+                                icon: BitmapDescriptor.defaultMarkerWithHue(
+                                    BitmapDescriptor.hueAzure),
+                                zIndexInt: 5,
                               ),
-                              zIndexInt: 4,
-                            );
-                          },
-                        ),
+                            ..._paradasIntermediasResueltas(v)
+                                .asMap()
+                                .entries
+                                .map(
+                              (
+                                MapEntry<int,
+                                        ({double lat, double lon, String label})>
+                                    e,
+                              ) {
+                                return Marker(
+                                  markerId: MarkerId('parada_${e.key}'),
+                                  position:
+                                      LatLng(e.value.lat, e.value.lon),
+                                  infoWindow: InfoWindow(
+                                    title: 'PARADA ${e.key + 1}',
+                                    snippet: e.value.label,
+                                  ),
+                                  icon:
+                                      BitmapDescriptor.defaultMarkerWithHue(
+                                    BitmapDescriptor.hueOrange,
+                                  ),
+                                  zIndexInt: 4,
+                                );
+                              },
+                            ),
+                          ];
+                        }(),
                         if (posTaxistaMapa != null &&
                             _uidTaxistaAsignado(v).isNotEmpty)
                           Marker(

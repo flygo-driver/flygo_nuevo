@@ -94,6 +94,40 @@ abstract final class ViajeNavegacionResolver {
   static bool coordsValidas(double lat, double lon) =>
       NavegacionExternaLauncher.coordsValidas(lat, lon);
 
+  /// Origen para abrir Google Maps «ruta restante»: GPS chofer → última parada
+  /// confirmada → recogida del viaje.
+  static ({double lat, double lon})? origenParaRutaRestante({
+    required Viaje v,
+    required Set<int> legsVisitados,
+    double? taxistaLat,
+    double? taxistaLon,
+  }) {
+    if (coordsValidas(taxistaLat ?? double.nan, taxistaLon ?? double.nan)) {
+      return (lat: taxistaLat!, lon: taxistaLon!);
+    }
+    final List<({double lat, double lon, String label, bool esFinal})> rutaLegs =
+        ViajeNavegacionResolver.legs(v);
+    int? ultimoVisitado;
+    for (final int i in legsVisitados) {
+      if (i < 0 || i >= rutaLegs.length) continue;
+      if (ultimoVisitado == null || i > ultimoVisitado) ultimoVisitado = i;
+    }
+    if (ultimoVisitado != null) {
+      final leg = rutaLegs[ultimoVisitado];
+      if (coordsValidas(leg.lat, leg.lon)) {
+        return (lat: leg.lat, lon: leg.lon);
+      }
+    }
+    final ({double lat, double lon, String label})? pickup = origen(v);
+    if (pickup != null && coordsValidas(pickup.lat, pickup.lon)) {
+      return (lat: pickup.lat, lon: pickup.lon);
+    }
+    if (coordsValidas(v.latCliente, v.lonCliente)) {
+      return (lat: v.latCliente, lon: v.lonCliente);
+    }
+    return null;
+  }
+
   static Future<bool> abrirWaze(double lat, double lon) =>
       NavegacionExternaLauncher.abrirWazeDestino(lat, lon);
 
