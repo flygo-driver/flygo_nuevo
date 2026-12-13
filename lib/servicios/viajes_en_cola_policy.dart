@@ -5,7 +5,7 @@ abstract final class ViajesEnColaConfig {
   ViajesEnColaConfig._();
 
   /// Fase A: solo lectura. Fase B: false → banner con encolar + overlay naranja.
-  static const bool kViajesEnColaFaseASoloLectura = true;
+  static const bool kViajesEnColaFaseASoloLectura = false;
 
   static const double kRadioKmDefault = 5.0;
 }

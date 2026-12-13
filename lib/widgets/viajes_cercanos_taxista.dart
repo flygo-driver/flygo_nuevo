@@ -82,6 +82,7 @@ class ViajesCercanosTaxistaController extends ChangeNotifier
   ModoViajeEnCola _modoViajesEnCola = ModoViajeEnCola.sinViajeActivo;
   List<ViajeCandidatoCola> _viajesEnColaCercanos =
       const <ViajeCandidatoCola>[];
+  String _encoladoDestinoEtiqueta = '';
 
   @override
   ModoViajeEnCola get modoViajesEnCola => _modoViajesEnCola;
@@ -92,6 +93,12 @@ class ViajesCercanosTaxistaController extends ChangeNotifier
   @override
   List<ViajeCandidatoCola> get viajesEnColaCercanos =>
       List<ViajeCandidatoCola>.unmodifiable(_viajesEnColaCercanos);
+
+  @override
+  String? get viajeSiguienteEncoladoId => _encoladoId;
+
+  @override
+  String get viajeSiguienteEncoladoDestino => _encoladoDestinoEtiqueta;
 
   void setViajesEnColaPolicy(ViajesEnColaPolicyResult result) {
     if (_modoViajesEnCola == result.modo &&
@@ -145,6 +152,16 @@ class ViajesCercanosTaxistaController extends ChangeNotifier
   void setEncoladoId(String? id) {
     if (_encoladoId == id) return;
     _encoladoId = id;
+    if (id == null || id.isEmpty) {
+      _encoladoDestinoEtiqueta = '';
+    }
+    notifyListeners();
+  }
+
+  void setEncoladoDestinoEtiqueta(String etiqueta) {
+    final String t = etiqueta.trim();
+    if (_encoladoDestinoEtiqueta == t) return;
+    _encoladoDestinoEtiqueta = t;
     notifyListeners();
   }
 
@@ -241,6 +258,7 @@ class _ViajesCercanosTaxistaLayerState
   void initState() {
     super.initState();
     widget.controller.encolarViaje = _encolar;
+    widget.controller.addListener(_applyEnColaPolicy);
     widget.escuchaActiva.addListener(_onEscuchaChanged);
     widget.referenciaOrdenCola?.addListener(_onReferenciaOrdenChanged);
     unawaited(_cargarPoolModoConductor());
@@ -387,6 +405,7 @@ class _ViajesCercanosTaxistaLayerState
     final ViajesEnColaPolicyResult result = ViajesEnColaPolicy.resolver(
       viajeActivo: ctx,
       listaViajesDisponibles: disponibles,
+      siguienteViajeIdEncolado: widget.controller.encoladoId,
     );
     widget.controller.setViajesEnColaPolicy(result);
   }
@@ -483,10 +502,30 @@ class _ViajesCercanosTaxistaLayerState
     try {
       final DocumentSnapshot<Map<String, dynamic>> snap =
           await FirebaseFirestore.instance.collection('usuarios').doc(uid).get();
+      final Map<String, dynamic>? uData = snap.data();
       final String sig =
-          (snap.data()?['siguienteViajeId'] ?? '').toString().trim();
+          (uData?['siguienteViajeId'] ?? '').toString().trim();
+      final String enc =
+          (uData?['viajeEncoladoId'] ?? '').toString().trim();
+      final String colaId = sig.isNotEmpty ? sig : enc;
       if (!mounted) return;
-      widget.controller.setEncoladoId(sig.isEmpty ? null : sig);
+      widget.controller.setEncoladoId(colaId.isEmpty ? null : colaId);
+      if (colaId.isNotEmpty) {
+        unawaited(_syncEncoladoDestinoEtiqueta(colaId));
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _syncEncoladoDestinoEtiqueta(String viajeId) async {
+    try {
+      final DocumentSnapshot<Map<String, dynamic>> vSnap =
+          await FirebaseFirestore.instance.collection('viajes').doc(viajeId).get();
+      if (!mounted) return;
+      final String dest =
+          (vSnap.data()?['destino'] ?? '').toString().trim();
+      widget.controller.setEncoladoDestinoEtiqueta(
+        dest.isNotEmpty ? dest : 'Destino',
+      );
     } catch (_) {}
   }
 
@@ -582,6 +621,7 @@ class _ViajesCercanosTaxistaLayerState
     if (widget.controller.encolarViaje != null) {
       widget.controller.encolarViaje = null;
     }
+    widget.controller.removeListener(_applyEnColaPolicy);
     widget.escuchaActiva.removeListener(_onEscuchaChanged);
     widget.referenciaOrdenCola?.removeListener(_onReferenciaOrdenChanged);
     unawaited(_viajeEstadoSub?.cancel());
@@ -609,6 +649,8 @@ class _ViajesCercanosTaxistaLayerState
     try {
       await ViajesRepo.reservarComoSiguiente(viajeId: viajeId, uidTaxista: uid);
       widget.controller.setEncoladoId(viajeId);
+      unawaited(_syncEncoladoDestinoEtiqueta(viajeId));
+      _applyEnColaPolicy();
       widget.controller.hidePanel();
       widget.controller.ocultarSugerenciaEncadenar();
       if (!mounted) return;
@@ -1501,6 +1543,7 @@ class _ViajesCercanosTaxistaEncadenarSugerenciaState
           host: widget.controller,
           escuchaActiva: widget.escuchaActiva,
           destinoEtiqueta: _destinoEtiqueta,
+          onEncolarViaje: widget.controller.encolarViaje,
         ),
         ListenableBuilder(
       listenable: Listenable.merge(<Listenable>[
