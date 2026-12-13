@@ -103,6 +103,7 @@ flutter:
     - assets/pagos/amex.svg
     - assets/pagos/discover.svg
     - assets/pagos/marcas-pasarela-azul-oficial.png
+    - assets/corporativo/MANUAL_EMPRESA_CORPORATIVO_COMPARTIDO.md
 
 # ---------- ICONO DE LA APP (R sola) ----------
 flutter_launcher_icons:

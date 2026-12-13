@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import 'package:flygo_nuevo/modelos/corporativo_models.dart';
+import 'package:flygo_nuevo/pantallas/corporativo/corporativo_ayuda_page.dart';
 import 'package:flygo_nuevo/pantallas/corporativo/corporativo_ui.dart';
 import 'package:flygo_nuevo/servicios/corporativo_fase_a_service.dart';
 import 'package:flygo_nuevo/servicios/corporativo_ruta_service.dart';
@@ -90,6 +91,44 @@ class CorporativoDashboardPage extends StatelessWidget {
             Text(
               DateFormat('EEEE d MMMM', 'es').format(hoy),
               style: TextStyle(color: p.muted, fontSize: 13),
+            ),
+            const SizedBox(height: 12),
+            Material(
+              color: p.primarySoft,
+              borderRadius: BorderRadius.circular(12),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: () {
+                  Navigator.of(context, rootNavigator: true).push<void>(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const CorporativoAyudaPage(),
+                    ),
+                  );
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 12,
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.menu_book_outlined, color: p.primary, size: 22),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          '¿Primera vez usando Corporativo? Ver guía rápida →',
+                          style: TextStyle(
+                            color: p.onCard,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      Icon(Icons.chevron_right, color: p.muted),
+                    ],
+                  ),
+                ),
+              ),
             ),
             const SizedBox(height: 16),
             if (finPeriodo != null)

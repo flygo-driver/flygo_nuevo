@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flygo_nuevo/legal/legal_urls.dart';
 import 'package:flygo_nuevo/modelos/corporativo_models.dart';
 import 'package:flygo_nuevo/pantallas/corporativo/contrato_corporativo_firma_page.dart';
+import 'package:flygo_nuevo/pantallas/corporativo/corporativo_ayuda_page.dart';
 import 'package:flygo_nuevo/pantallas/corporativo/corporativo_dashboard_page.dart';
 import 'package:flygo_nuevo/pantallas/corporativo/corporativo_gestion_ruta_page.dart';
 import 'package:flygo_nuevo/pantallas/corporativo/corporativo_historial_page.dart';
@@ -73,6 +74,14 @@ class _CorporativoHubPageState extends State<CorporativoHubPage> {
         onOpen: _abrirDeepLinkEncargado,
       );
     });
+  }
+
+  void _abrirAyudaCorporativo() {
+    Navigator.of(context, rootNavigator: true).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => const CorporativoAyudaPage(),
+      ),
+    );
   }
 
   Future<void> _abrirDeepLinkEncargado(
@@ -1013,6 +1022,11 @@ class _CorporativoHubPageState extends State<CorporativoHubPage> {
             centerTitle: true,
             showBackWhenCanPop: true,
             actions: [
+              IconButton(
+                tooltip: '¿Cómo usar?',
+                onPressed: _abrirAyudaCorporativo,
+                icon: Icon(Icons.help_outline_rounded, color: p.primary),
+              ),
               IconButton(
                 tooltip: 'Cerrar sesión',
                 onPressed: _cerrarSesion,
