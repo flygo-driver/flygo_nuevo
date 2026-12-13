@@ -641,6 +641,18 @@ abstract final class MultiparadaRutaHelper {
   }
 
   /// Documento mínimo para resolver paradas desde un [Viaje] en pantalla.
+  /// Total de legs para UI/progreso: prioriza legs resueltos en app (coords reales).
+  static int totalLegsUiPreferido({
+    required int legsResueltosLocal,
+    required int multiparadaLegsTotalServidor,
+  }) {
+    if (legsResueltosLocal > 0) return legsResueltosLocal;
+    if (multiparadaLegsTotalServidor > 0) {
+      return multiparadaLegsTotalServidor;
+    }
+    return 0;
+  }
+
   static Map<String, dynamic> viajeDocDesdeModelo({
     List<Map<String, dynamic>>? waypoints,
     Map<String, dynamic>? extras,
@@ -651,6 +663,8 @@ abstract final class MultiparadaRutaHelper {
     double lonCliente = 0,
     List<dynamic>? rutaPuntos,
     List<dynamic>? segmentos,
+    String categoria = '',
+    int multiparadaLegsTotal = 0,
   }) {
     final Map<String, dynamic> ex =
         extras != null ? Map<String, dynamic>.from(extras) : <String, dynamic>{};
@@ -665,9 +679,13 @@ abstract final class MultiparadaRutaHelper {
       if (seg != null) 'segmentos': seg,
       'latCliente': latCliente,
       'lonCliente': lonCliente,
+      'latOrigen': latCliente,
+      'lonOrigen': lonCliente,
       'latDestino': latDestino,
       'lonDestino': lonDestino,
       'destino': destino,
+      if (categoria.trim().isNotEmpty) 'categoria': categoria.trim(),
+      if (multiparadaLegsTotal > 0) 'multiparadaLegsTotal': multiparadaLegsTotal,
     };
   }
 }

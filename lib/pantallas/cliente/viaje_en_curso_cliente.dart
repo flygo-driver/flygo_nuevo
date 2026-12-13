@@ -855,7 +855,7 @@ class _ViajeEnCursoClienteState extends State<ViajeEnCursoCliente>
     if (sig == _routeLiveGpsSig) return;
     _routeLiveGpsDebounce?.cancel();
     _routeLiveGpsDebounce = Timer(const Duration(milliseconds: 4200), () {
-      if (!mounted) return;
+    if (!mounted) return;
       _routeLiveGpsSig = sig;
       unawaited(draw().then((_) {
         if (mounted) setState(() {});
@@ -902,8 +902,8 @@ class _ViajeEnCursoClienteState extends State<ViajeEnCursoCliente>
           id: 'ruta_leg_actual',
         ),
       );
-      return;
-    }
+        return;
+      }
 
     if (!_isValidCoord(v.latDestino, v.lonDestino)) return;
     final List<({double lat, double lon})>? vias =
@@ -1340,7 +1340,7 @@ class _ViajeEnCursoClienteState extends State<ViajeEnCursoCliente>
     );
 
     _programmaticCameraDepth++;
-    unawaited(
+      unawaited(
       RaiMapPresentation.animateNavigationFollow(
         c,
         target: camTarget,
@@ -1351,10 +1351,10 @@ class _ViajeEnCursoClienteState extends State<ViajeEnCursoCliente>
         zoom: haciaDestino
             ? RaiMapPresentation.followZoomNavigationTrip
             : RaiMapPresentation.followZoomNavigationPickup,
-      ).then((_) {}, onError: (_) {
-        if (_programmaticCameraDepth > 0) _programmaticCameraDepth--;
-      }),
-    );
+        ).then((_) {}, onError: (_) {
+          if (_programmaticCameraDepth > 0) _programmaticCameraDepth--;
+        }),
+      );
   }
 
   void _onViajeSheetUsuarioGest() {
@@ -3071,10 +3071,8 @@ class _ViajeEnCursoClienteState extends State<ViajeEnCursoCliente>
     );
   }
 
-  bool _esViajeMultiparada(Viaje v) {
-    if (v.multiparadaLegsTotal > 1) return true;
-    return (v.waypoints?.isNotEmpty ?? false);
-  }
+  bool _esViajeMultiparada(Viaje v) =>
+      MultiparadaRutaHelper.esViajeMultiparada(_viajeDocMultiparada(v));
 
 
 
@@ -3449,10 +3447,10 @@ class _ViajeEnCursoClienteState extends State<ViajeEnCursoCliente>
         _isValidCoord(v.latCliente, v.lonCliente)) {
       final LatLng? origenPickup = _origenRutaLiveParaViaje(v);
       if (origenPickup != null) {
-        await _drawRoute(
+      await _drawRoute(
           origenPickup,
-          _latLng(v.latCliente, v.lonCliente),
-          id: 'pickup',
+        _latLng(v.latCliente, v.lonCliente),
+        id: 'pickup',
           into: nextPolys,
         );
       }
@@ -3506,15 +3504,15 @@ class _ViajeEnCursoClienteState extends State<ViajeEnCursoCliente>
                 ? _latLng(v.latCliente, v.lonCliente)
                 : null);
         if (origenRuta != null) {
-          final List<({double lat, double lon})>? vias =
-              _coordsWaypointsValidos(v);
-          await _drawRoute(
+        final List<({double lat, double lon})>? vias =
+            _coordsWaypointsValidos(v);
+        await _drawRoute(
             origenRuta,
-            _latLng(v.latDestino, v.lonDestino),
-            id: 'ruta',
-            viaIntermediate: vias,
-            into: nextPolys,
-          );
+          _latLng(v.latDestino, v.lonDestino),
+          id: 'ruta',
+          viaIntermediate: vias,
+          into: nextPolys,
+        );
         }
       }
     }
@@ -3568,22 +3566,34 @@ class _ViajeEnCursoClienteState extends State<ViajeEnCursoCliente>
     final bool incluirDestinoEnCuadro = _mostrarRutaHaciaDestinoCliente(v) ||
         v.uidTaxista.trim().isEmpty;
     final List<LatLng> pts = <LatLng>[
-      if (_isValidCoord(v.latCliente, v.lonCliente))
-        _latLng(v.latCliente, v.lonCliente),
-      ...(() {
-        if (!incluirDestinoEnCuadro) {
-          return const <LatLng>[];
-        }
-        return _paradasIntermediasResueltas(v)
-            .map((p) => LatLng(p.lat, p.lon))
-            .toList(growable: false);
-      })(),
-      if (incluirDestinoEnCuadro &&
-          _isValidCoord(v.latDestino, v.lonDestino))
-        _latLng(v.latDestino, v.lonDestino),
       if (_isValidCoord(v.latTaxista, v.lonTaxista))
         _latLng(v.latTaxista, v.lonTaxista),
     ];
+    if (incluirDestinoEnCuadro && _esViajeMultiparada(v)) {
+      for (final ({double lat, double lon}) p
+          in ViajeNavegacionResolver.coordsRutaCompletaParaMapa(v)) {
+        if (_isValidCoord(p.lat, p.lon)) {
+          pts.add(LatLng(p.lat, p.lon));
+        }
+      }
+    } else {
+      if (_isValidCoord(v.latCliente, v.lonCliente)) {
+        pts.add(_latLng(v.latCliente, v.lonCliente));
+      }
+      if (incluirDestinoEnCuadro) {
+        pts.addAll(
+          _paradasIntermediasResueltas(v)
+              .where((p) => _isValidCoord(p.lat, p.lon))
+              .map((p) => LatLng(p.lat, p.lon)),
+        );
+        final dest = ViajeNavegacionResolver.destino(v);
+        if (dest != null && _isValidCoord(dest.lat, dest.lon)) {
+          pts.add(LatLng(dest.lat, dest.lon));
+        } else if (_isValidCoord(v.latDestino, v.lonDestino)) {
+          pts.add(_latLng(v.latDestino, v.lonDestino));
+        }
+      }
+    }
     if (pts.isEmpty) return;
 
     double minLat = pts.first.latitude, maxLat = pts.first.latitude;
@@ -4324,8 +4334,8 @@ class _ViajeEnCursoClienteState extends State<ViajeEnCursoCliente>
                         : (hint.isEmpty
                             ? () => unawaited(
                                   _irAlInicioSeguro(
-                                    forzarLimpiarViajeActivo: true,
-                                  ),
+                                      forzarLimpiarViajeActivo: true,
+                                    ),
                                 )
                             : _manejarEscapeClienteEnCurso),
                     icon: _yendoAlInicio
@@ -7756,7 +7766,7 @@ return PopScope(
                           '${_firmaWaypointsViaje(v)}';
                       if (_map != null && boundsKey != _lastBoundsKey) {
                         _lastBoundsKey = boundsKey;
-                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
                           if (_clienteDebeUsarCamaraNavegacion(v, estadoBase)) {
                             if (!_seguirTaxistaCamara) {
                               setState(() => _seguirTaxistaCamara = true);

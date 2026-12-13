@@ -1,5 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flygo_nuevo/utils/multiparada_ruta_helper.dart';
+import 'package:flygo_nuevo/utils/viaje_navegacion_resolver.dart';
+import 'package:flygo_nuevo/modelo/viaje.dart';
 
 void main() {
   test('maxParadasIntermediasPool = 6 (7 legs con destino final)', () {
@@ -276,5 +278,73 @@ void main() {
           MultiparadaRutaHelper.coordProximoMultiparadaDesdeDoc(doc);
       expect(coords?.$1, closeTo(18.48, 0.001));
     });
+
+    test('totalLegsUiPreferido prioriza legs locales sobre servidor inflado',
+        () {
+      expect(
+        MultiparadaRutaHelper.totalLegsUiPreferido(
+          legsResueltosLocal: 3,
+          multiparadaLegsTotalServidor: 7,
+        ),
+        3,
+      );
+    });
+  });
+
+  test('ViajeNavegacionResolver legs con waypoints rotos y rutaPuntos OK', () {
+    final Viaje v = Viaje.fromMap(
+      't1',
+      <String, dynamic>{
+        'categoria': 'multi',
+        'multiparadaLegsTotal': 3,
+        'latCliente': 18.47,
+        'lonCliente': -69.92,
+        'origen': 'Origen',
+        'destino': 'Final',
+        'latDestino': 0,
+        'lonDestino': 0,
+        'waypoints': <Map<String, dynamic>>[
+          <String, dynamic>{
+            'lat': 0,
+            'lon': 0,
+            'label': 'Parada mala',
+          },
+          <String, dynamic>{
+            'lat': 18.48,
+            'lon': -69.93,
+            'label': 'Parada buena',
+          },
+        ],
+        'extras': <String, dynamic>{
+          'rutaPuntos': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'lat': 18.47,
+              'lon': -69.92,
+              'label': 'Origen',
+              'rol': 'origen',
+            },
+            <String, dynamic>{
+              'lat': 18.48,
+              'lon': -69.93,
+              'label': 'Parada 1',
+              'rol': 'parada',
+            },
+            <String, dynamic>{
+              'lat': 18.49,
+              'lon': -69.94,
+              'label': 'Destino final',
+              'rol': 'destino',
+            },
+          ],
+        },
+        'estado': 'en_curso',
+        'aceptado': true,
+      },
+    );
+    final legs = ViajeNavegacionResolver.legs(v);
+    expect(legs.length, 2);
+    expect(legs.last.esFinal, isTrue);
+    expect(legs.last.lat, closeTo(18.49, 0.001));
+    expect(ViajeNavegacionResolver.totalLegsUi(v), 2);
   });
 }

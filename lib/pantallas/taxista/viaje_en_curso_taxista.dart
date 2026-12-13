@@ -596,45 +596,8 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
       _legsNavegacionMultiparada(Viaje v) => _destinosOrdenadosParaMapa(v);
 
   List<({double lat, double lon, String label, bool esFinal})>
-      _destinosOrdenadosMultiparada(Viaje v) {
-    final List<({double lat, double lon, String label, bool esFinal})> out =
-        <({double lat, double lon, String label, bool esFinal})>[];
-    for (final ({double lat, double lon, String label}) p
-        in _paradasIntermediasDesdeViaje(v)) {
-      out.add((lat: p.lat, lon: p.lon, label: p.label, esFinal: false));
-    }
-    if (_coordsValid(v.latDestino, v.lonDestino)) {
-      final String dest = v.destino.trim();
-      out.add((
-        lat: v.latDestino,
-        lon: v.lonDestino,
-        label: dest.isNotEmpty ? dest : 'Destino final',
-        esFinal: true,
-      ));
-    } else {
-      final dynamic rp = v.extras?['rutaPuntos'];
-      if (rp is List) {
-        for (final dynamic item in rp.reversed) {
-          if (item is! Map) continue;
-          final Map<String, dynamic> m = Map<String, dynamic>.from(item);
-          final String rol = (m['rol'] ?? '').toString().toLowerCase();
-          if (rol != 'destino' && rol != 'destino_final') continue;
-          final double? lat = _waypointLat(m);
-          final double? lon = _waypointLon(m);
-          if (lat == null || lon == null || !_coordsValid(lat, lon)) continue;
-          final String label = (m['label'] ?? v.destino).toString().trim();
-          out.add((
-            lat: lat,
-            lon: lon,
-            label: label.isNotEmpty ? label : 'Destino final',
-            esFinal: true,
-          ));
-          break;
-        }
-      }
-    }
-    return out;
-  }
+      _destinosOrdenadosMultiparada(Viaje v) =>
+          ViajeNavegacionResolver.legs(v);
 
   int _multiparadaLegsConfirmadosCount(Viaje v) {
     final int total = _multiparadaTotalLegsUi(v);
@@ -663,15 +626,8 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
   }
 
   /// Alineado con `multiparadaLegsTotal` del servidor al crear el viaje.
-  int _multiparadaTotalLegsUi(Viaje v) {
-    final int local = _legsNavegacionMultiparada(v).length;
-    final int servidor = v.multiparadaLegsTotal;
-    if (servidor > 0 && local > 0) {
-      return servidor > local ? servidor : local;
-    }
-    if (servidor > 0) return servidor;
-    return local;
-  }
+  int _multiparadaTotalLegsUi(Viaje v) =>
+      ViajeNavegacionResolver.totalLegsUi(v);
 
   void _aplicarProgresoMultiparadaDesdeViaje(Viaje v) {
     if (!_esMultiparada(v)) {
@@ -734,7 +690,11 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
   Future<void> _abrirFacturaMultiparadaDirecta(Viaje v) async {
     final String? uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid == null || !mounted) return;
-    ActiveTripService.mantenerOverlayViajeEnShell(const Duration(minutes: 3));
+    ActiveTripService.mantenerOverlayViajeEnShell(const Duration(minutes: 5));
+    ActiveTripService.bloquearShellTaxistaTrasAceptar(
+      const Duration(minutes: 5),
+      viajeId: v.id,
+    );
     final Map<String, dynamic>? semilla = await FirebaseFirestore.instance
         .collection('viajes')
         .doc(v.id)
@@ -1863,6 +1823,12 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
 
     double oLat = v.latCliente;
     double oLon = v.lonCliente;
+  final origenRuta = ViajeNavegacionResolver.origen(v);
+    if (origenRuta != null &&
+        ViajeNavegacionResolver.coordsValidas(origenRuta.lat, origenRuta.lon)) {
+      oLat = origenRuta.lat;
+      oLon = origenRuta.lon;
+    }
     if (!_coordsValid(oLat, oLon)) {
       final ping = _taxistaPosCola.value;
       if (ping != null) {
@@ -2983,30 +2949,58 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
             estiloCintaNegra: true,
           );
         }
-      } else if (_coordsValid(v.latCliente, v.lonCliente) &&
-          _coordsValid(v.latDestino, v.lonDestino)) {
-        List<({double lat, double lon})>? vias;
-        if (_esMultiparada(v)) {
-          vias = <({double lat, double lon})>[];
-          for (final leg in _legsNavegacionMultiparada(v)) {
-            if (!leg.esFinal) {
-              vias.add((lat: leg.lat, lon: leg.lon));
+      } else {
+        final destRes = ViajeNavegacionResolver.destino(v);
+        final double? finLat = destRes != null &&
+                _coordsValid(destRes.lat, destRes.lon)
+            ? destRes.lat
+            : (_coordsValid(v.latDestino, v.lonDestino) ? v.latDestino : null);
+        final double? finLon = destRes != null &&
+                _coordsValid(destRes.lat, destRes.lon)
+            ? destRes.lon
+            : (_coordsValid(v.latDestino, v.lonDestino) ? v.lonDestino : null);
+        final origenPickup = ViajeNavegacionResolver.origen(v);
+        final double? oriLat = origenPickup != null &&
+                ViajeNavegacionResolver.coordsValidas(
+                  origenPickup.lat,
+                  origenPickup.lon,
+                )
+            ? origenPickup.lat
+            : (_coordsValid(v.latCliente, v.lonCliente) ? v.latCliente : null);
+        final double? oriLon = origenPickup != null &&
+                ViajeNavegacionResolver.coordsValidas(
+                  origenPickup.lat,
+                  origenPickup.lon,
+                )
+            ? origenPickup.lon
+            : (_coordsValid(v.latCliente, v.lonCliente) ? v.lonCliente : null);
+        if (oriLat != null &&
+            oriLon != null &&
+            finLat != null &&
+            finLon != null) {
+          List<({double lat, double lon})>? vias;
+          if (_esMultiparada(v)) {
+            vias = <({double lat, double lon})>[];
+            for (final leg in _legsNavegacionMultiparada(v)) {
+              if (!leg.esFinal && _coordsValid(leg.lat, leg.lon)) {
+                vias.add((lat: leg.lat, lon: leg.lon));
+              }
             }
+            if (vias.isEmpty) vias = null;
           }
-          if (vias.isEmpty) vias = null;
+          final origen = _origenRutaEnCursoTaxista(v) ??
+              (lat: oriLat, lon: oriLon);
+          await _drawRoute(
+            nextPolylines,
+            LatLng(origen.lat, origen.lon),
+            LatLng(finLat, finLon),
+            id: 'to_destino',
+            color: const Color(0xFF0A0A0A),
+            width: 18,
+            viaIntermediate: vias,
+            estiloCintaNegra: true,
+          );
         }
-        final origen = _origenRutaEnCursoTaxista(v) ??
-            (lat: v.latCliente, lon: v.lonCliente);
-        await _drawRoute(
-          nextPolylines,
-          LatLng(origen.lat, origen.lon),
-          LatLng(v.latDestino, v.lonDestino),
-          id: 'to_destino',
-          color: const Color(0xFF0A0A0A),
-          width: 18,
-          viaIntermediate: vias,
-          estiloCintaNegra: true,
-        );
       }
       if (gen != _drawRoutesGeneration || !mounted) return;
     }
@@ -3030,7 +3024,24 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
 
   Set<Marker> _buildTripPointMarkers(Viaje v) {
     final out = <Marker>{};
-    if (_coordsValid(v.latCliente, v.lonCliente)) {
+    final origenRes = ViajeNavegacionResolver.origen(v);
+    if (origenRes != null &&
+        ViajeNavegacionResolver.coordsValidas(origenRes.lat, origenRes.lon)) {
+      out.add(
+        Marker(
+          markerId: const MarkerId('trip_origen'),
+          position: LatLng(origenRes.lat, origenRes.lon),
+          infoWindow: InfoWindow(
+            title: 'ORIGEN · Recogida',
+            snippet: origenRes.label.trim().isEmpty
+                ? (v.origen.trim().isEmpty ? 'Punto de recogida' : v.origen)
+                : origenRes.label,
+          ),
+          icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueAzure),
+          zIndexInt: 5,
+        ),
+      );
+    } else if (_coordsValid(v.latCliente, v.lonCliente)) {
       out.add(
         Marker(
           markerId: const MarkerId('trip_origen'),
@@ -3074,7 +3085,9 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
           markerId: MarkerId('trip_parada_$n'),
           position: LatLng(leg.lat, leg.lon),
           infoWindow: InfoWindow(
-            title: esFinal ? 'DESTINO $n' : 'PARADA $n',
+            title: esFinal
+                ? 'DESTINO FINAL'
+                : 'PARADA $n · Destino intermedio',
             snippet: leg.label,
           ),
           icon: BitmapDescriptor.defaultMarkerWithHue(

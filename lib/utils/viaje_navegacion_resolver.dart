@@ -15,6 +15,28 @@ abstract final class ViajeNavegacionResolver {
         destino: v.destino,
         latCliente: v.latCliente,
         lonCliente: v.lonCliente,
+        categoria: (v.extras?['categoria'] ?? '').toString(),
+        multiparadaLegsTotal: v.multiparadaLegsTotal,
+      );
+
+  static Iterable<({double lat, double lon})> coordsRutaCompletaParaMapa(
+    Viaje v,
+  ) sync* {
+    final ({double lat, double lon, String label})? o = origen(v);
+    if (o != null && coordsValidas(o.lat, o.lon)) {
+      yield (lat: o.lat, lon: o.lon);
+    }
+    for (final ({double lat, double lon, String label, bool esFinal}) leg
+        in legs(v)) {
+      if (coordsValidas(leg.lat, leg.lon)) {
+        yield (lat: leg.lat, lon: leg.lon);
+      }
+    }
+  }
+
+  static int totalLegsUi(Viaje v) => MultiparadaRutaHelper.totalLegsUiPreferido(
+        legsResueltosLocal: legs(v).length,
+        multiparadaLegsTotalServidor: v.multiparadaLegsTotal,
       );
 
   static List<({double lat, double lon, String label, bool esFinal})> legs(

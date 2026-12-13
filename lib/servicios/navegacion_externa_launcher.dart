@@ -145,8 +145,8 @@ class NavegacionExternaLauncher {
     var paradasUsar = paradas
         .where((p) => coordsValidas(p.lat, p.lon))
         .toList(growable: false);
-    if (paradas.length > maxParadasIntermediasGoogleMaps) {
-      paradasUsar = paradas.sublist(0, maxParadasIntermediasGoogleMaps);
+    if (paradasUsar.length > maxParadasIntermediasGoogleMaps) {
+      paradasUsar = paradasUsar.sublist(0, maxParadasIntermediasGoogleMaps);
       if (kDebugMode) {
         debugPrint(
           '[nav_ext] Maps: ${paradas.length} paradas → usando las primeras '
