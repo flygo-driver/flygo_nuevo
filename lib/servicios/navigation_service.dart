@@ -17,6 +17,8 @@ import 'package:flygo_nuevo/pantallas/taxista/viaje_en_curso_taxista.dart';
 import 'package:flygo_nuevo/servicios/active_trip_service.dart';
 import 'package:flygo_nuevo/servicios/bola_modo_operativo_policy.dart';
 import 'package:flygo_nuevo/servicios/cliente_shell_nav_bridge.dart';
+import 'package:flygo_nuevo/servicios/corporativo_compartido_coordinator.dart';
+import 'package:flygo_nuevo/servicios/corporativo_compartido_policy.dart';
 import 'package:flygo_nuevo/servicios/corporativo_taxista_service.dart';
 import 'package:flygo_nuevo/servicios/rai_local_read_cache.dart';
 import 'package:flygo_nuevo/servicios/viajes_repo.dart';
@@ -1436,45 +1438,6 @@ class NavigationService {
         return;
       }
       final d = snap.data() ?? <String, dynamic>{};
-      if (!CorporativoTaxistaService.esViajeCorporativoAsignado(d, uid)) {
-        _snackCorporativo(
-          'Esta ruta no está asignada a tu cuenta.',
-          context: snackContext,
-        );
-        return;
-      }
-      if (!await CorporativoTaxistaService.viajeCorporativoEmpresaVigente(d)) {
-        _snackCorporativo(
-          'Esta empresa ya no opera con RAI. La ruta fue retirada.',
-          backgroundColor: Colors.orange.shade800,
-          context: snackContext,
-        );
-        return;
-      }
-      if (CorporativoTaxistaService.viajeCorporativoSuperseded(d)) {
-        _snackCorporativo(
-          'Esta ruta fue reemplazada o cancelada.',
-          backgroundColor: Colors.orange.shade800,
-          context: snackContext,
-        );
-        return;
-      }
-      if (d['completado'] == true) {
-        _snackCorporativo(
-          'Esta ruta ya fue completada.',
-          backgroundColor: Colors.teal.shade800,
-          context: snackContext,
-        );
-        return;
-      }
-      if (CorporativoTaxistaService.viajeCorporativoInformativoCerradoParaChofer(d)) {
-        _snackCorporativo(
-          'Esta ruta de hoy ya está cerrada. Mañana se publica la nueva.',
-          backgroundColor: Colors.teal.shade800,
-          context: snackContext,
-        );
-        return;
-      }
       if (quedarseEnPantalla &&
           CorporativoTaxistaService.viajeCorporativoEnCursoReal(d)) {
         CorporativoTaxistaService.limpiarDismissRutaCorpInformativa(
@@ -1488,29 +1451,71 @@ class NavigationService {
           viajeIdResuelto,
         );
       }
-      if (!CorporativoTaxistaService.corporativoListoParaAbrirEnCurso(
-        d,
+
+      final plan =
+          await CorporativoTaxistaService.planificarNavegacionCorporativo(
+        uidTaxista: uid,
+        viajeId: viajeIdResuelto,
+        viajeData: d,
         listoSegunOperacion: listoSegunOperacion,
-      )) {
-        _snackCorporativo(
-          CorporativoTaxistaService.mensajeCorporativoAunNoEsHora(d),
-          backgroundColor: Colors.orange.shade800,
-          context: snackContext,
-        );
-        return;
-      }
-      if (await CorporativoTaxistaService
-          .taxistaTieneViajeNoCorporativoBloqueante(uid, exceptViajeId: viajeIdResuelto)) {
-        await CorporativoTaxistaService.encolarViajeCorporativoInformativo(
-          uidTaxista: uid,
-          viajeId: viajeIdResuelto,
-        );
-        _snackCorporativo(
-          'Tenés un viaje en curso. La ruta corporativa quedó en cola.',
-          backgroundColor: Colors.orange.shade800,
-          context: snackContext,
-        );
-        return;
+      );
+      switch (plan.accion) {
+        case AccionNavegacionCorporativoCompartido.abrirRutaCorporativa:
+          break;
+        case AccionNavegacionCorporativoCompartido.encolarRutaCorporativa:
+          await CorporativoTaxistaService.encolarViajeCorporativoInformativo(
+            uidTaxista: uid,
+            viajeId: viajeIdResuelto,
+          );
+          _snackCorporativo(
+            CorporativoTaxistaService.mensajeSnackPlanCorporativo(
+              plan,
+              viajeData: d,
+            ),
+            backgroundColor: Colors.orange.shade800,
+            context: snackContext,
+          );
+          return;
+        case AccionNavegacionCorporativoCompartido.irMisRutasCorporativas:
+          _snackCorporativo(
+            CorporativoTaxistaService.mensajeSnackPlanCorporativo(
+              plan,
+              viajeData: d,
+            ),
+            backgroundColor: Colors.teal.shade800,
+            context: snackContext,
+          );
+          return;
+        case AccionNavegacionCorporativoCompartido.mostrarMensajeBloqueo:
+          _snackCorporativo(
+            CorporativoTaxistaService.mensajeSnackPlanCorporativo(
+              plan,
+              viajeData: d,
+            ),
+            backgroundColor: Colors.orange.shade800,
+            context: snackContext,
+          );
+          return;
+        case AccionNavegacionCorporativoCompartido.permanecerEnPool:
+          if (plan.modo == ModoCorporativoCompartido.homeLibre &&
+              CorporativoTaxistaService
+                  .rutaCorpInformativaDismissedRecientemente(viajeIdResuelto)) {
+            return;
+          }
+          final msg = CorporativoTaxistaService.mensajeSnackPlanCorporativo(
+            plan,
+            viajeData: d,
+          );
+          if (msg.isNotEmpty) {
+            _snackCorporativo(
+              msg,
+              backgroundColor: Colors.orange.shade800,
+              context: snackContext,
+            );
+          }
+          return;
+        case AccionNavegacionCorporativoCompartido.ninguna:
+          return;
       }
     } catch (_) {
       _snackCorporativo(

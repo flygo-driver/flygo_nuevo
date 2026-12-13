@@ -26,7 +26,7 @@ void main() {
         minimoLocalRd: 175,
         condicionesAdversas: true,
       ),
-      400,
+      320,
     );
     expect(
       TarifasDinamicasConfig.pisoUrbanoCondicionesAdversas(

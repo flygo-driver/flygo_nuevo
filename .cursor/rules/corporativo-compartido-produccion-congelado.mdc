@@ -1,0 +1,30 @@
+---
+description: CANDADO producción — corporativo compartido (policy, coordinator, navegación, pago).
+alwaysApply: true
+---
+
+# ZONA CONGELADA — CORPORATIVO COMPARTIDO
+
+Los archivos de **policy**, **coordinator**, UI de viaje corporativo compartido y **lógica de pago corporativo** están **CONGELADOS**. Cursor debe pedir **`Desbloqueo autorizado`** (o `desbloqueo corporativo compartido`) antes de tocarlos.
+
+**No generar AAB** sin OK explícito del usuario.
+
+## Cerebro (contrato)
+
+`docs/CORPORATIVO_COMPARTIDO_CONTRATO.md`
+
+## Núcleo
+
+| Área | Rutas |
+|------|--------|
+| Policy | `lib/servicios/corporativo_compartido_policy.dart` |
+| Coordinator | `lib/servicios/corporativo_compartido_coordinator.dart` |
+| Tests | `test/corporativo_compartido_policy_test.dart` |
+
+## Wiring existente (Fase B+)
+
+Hasta integrar coordinator: `corporativo_taxista_service.dart`, `corporativo_auto_abrir_watcher.dart`, `navigation_service.dart` (`abrirViajeCorporativoTaxista`), `corporativo_ruta_detalle_informativo_page.dart`, `corporativo_pago_service.dart` — **no refactorizar** sin desbloqueo.
+
+## Desbloqueo
+
+`Desbloqueo autorizado`, cambio concreto aprobado en corporativo compartido, tests verdes en `corporativo_compartido_policy_test.dart`.

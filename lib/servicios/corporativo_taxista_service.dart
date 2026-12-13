@@ -8,6 +8,9 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'package:flygo_nuevo/config/plataforma_economia.dart';
 import 'package:flygo_nuevo/modelos/corporativo_models.dart';
+import 'package:flygo_nuevo/servicios/corporativo_compartido_context_builder.dart';
+import 'package:flygo_nuevo/servicios/corporativo_compartido_coordinator.dart';
+import 'package:flygo_nuevo/servicios/corporativo_compartido_policy.dart';
 import 'package:flygo_nuevo/servicios/corporativo_ruta_service.dart';
 import 'package:flygo_nuevo/utils/corporativo_ciclo_facturacion.dart';
 import 'package:flygo_nuevo/servicios/navegacion_externa_launcher.dart';
@@ -969,6 +972,95 @@ abstract final class CorporativoTaxistaService {
         'actualizadoEn': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
     } catch (_) {}
+  }
+
+  /// Policy + coordinator — decisión única de navegación corporativa.
+  static CorporativoCompartidoPlan planificarNavegacionCorporativoSync({
+    required String uidTaxista,
+    required String viajeId,
+    required Map<String, dynamic> viajeData,
+    Map<String, dynamic>? usuarioData,
+    Map<String, dynamic>? operacionData,
+    bool listoSegunOperacion = false,
+    bool empresaVigente = true,
+    bool poolNoCorporativoBloqueante = false,
+  }) {
+    final id = viajeId.trim();
+    final listo = corporativoListoParaAbrirEnCurso(
+      viajeData,
+      listoSegunOperacion: listoSegunOperacion,
+    );
+    final dismissed =
+        id.isNotEmpty && rutaCorpInformativaDismissedRecientemente(id);
+    final viajeSnap = CorporativoCompartidoContextBuilder.viajeDesdeDocumento(
+      viajeId: id,
+      data: viajeData,
+      uidTaxista: uidTaxista,
+      listoParaAbrir: listo,
+      empresaVigente: empresaVigente,
+      dismissedHoy: dismissed,
+      enCursoReal: viajeCorporativoEnCursoReal(viajeData),
+      cerradoParaChoferHoy:
+          CorporativoCompartidoContextBuilder.viajeCerradoParaChoferHoy(
+        viajeData,
+      ),
+    );
+    final ctx = CorporativoCompartidoContextBuilder.armar(
+      uidTaxista: uidTaxista,
+      viajePreferido: viajeSnap,
+      usuarioData: usuarioData,
+      operacionData: operacionData,
+      poolNoCorporativoBloqueante: poolNoCorporativoBloqueante,
+    );
+    return CorporativoCompartidoCoordinator.planificar(ctx);
+  }
+
+  static Future<CorporativoCompartidoPlan> planificarNavegacionCorporativo({
+    required String uidTaxista,
+    required String viajeId,
+    required Map<String, dynamic> viajeData,
+    Map<String, dynamic>? usuarioData,
+    Map<String, dynamic>? operacionData,
+    bool listoSegunOperacion = false,
+  }) async {
+    final vigente = await viajeCorporativoEmpresaVigente(viajeData);
+    final pool = await taxistaTieneViajeNoCorporativoBloqueante(
+      uidTaxista,
+      exceptViajeId: viajeId,
+    );
+    return planificarNavegacionCorporativoSync(
+      uidTaxista: uidTaxista,
+      viajeId: viajeId,
+      viajeData: viajeData,
+      usuarioData: usuarioData,
+      operacionData: operacionData,
+      listoSegunOperacion: listoSegunOperacion,
+      empresaVigente: vigente,
+      poolNoCorporativoBloqueante: pool,
+    );
+  }
+
+  static String mensajeSnackPlanCorporativo(
+    CorporativoCompartidoPlan plan, {
+    Map<String, dynamic>? viajeData,
+  }) {
+    if (plan.mensajeUsuario.isNotEmpty) return plan.mensajeUsuario;
+    switch (plan.modo) {
+      case ModoCorporativoCompartido.terminalCorp:
+        return 'Esta ruta ya fue completada.';
+      case ModoCorporativoCompartido.esperaAsignacionCorp:
+        if (viajeData != null) {
+          return mensajeCorporativoAunNoEsHora(viajeData);
+        }
+        return 'Tu ruta corporativa aún no está lista para abrir.';
+      case ModoCorporativoCompartido.bloqueado:
+        return plan.mensajeUsuario.isNotEmpty
+            ? plan.mensajeUsuario
+            : 'No podés abrir esta ruta corporativa ahora.';
+      case ModoCorporativoCompartido.rutaCorporativaEnCurso:
+      case ModoCorporativoCompartido.homeLibre:
+        return '';
+    }
   }
 
   /// Viaje corporativo abierto del chofer (pantalla destinos, sin overlay taxista).
@@ -2809,30 +2901,26 @@ abstract final class CorporativoTaxistaService {
         }
 
         final v = vSnap.data() ?? <String, dynamic>{};
-        if (!esViajeCorporativoAsignado(v, uid)) {
-          resultado = CorporativoAbrirResultado.noEncontrado;
-          return;
-        }
-        if (!estadoPermiteVerViajeCorporativo(v)) {
-          resultado = CorporativoAbrirResultado.noEncontrado;
-          return;
-        }
-        if (!corporativoListoParaAbrirEnCurso(
-              v,
-              listoSegunOperacion: opListo,
-            )) {
-          resultado = CorporativoAbrirResultado.aunNoEsHora;
-          return;
-        }
-
-        final activoOtro =
-            (uSnap.data()?['viajeActivoId'] ?? '').toString().trim();
+        final uData = uSnap.data() ?? <String, dynamic>{};
+        var poolBloqueante = false;
+        final activoOtro = (uData['viajeActivoId'] ?? '').toString().trim();
         if (activoOtro.isNotEmpty && activoOtro != id) {
           final otroSnap = await tx.get(_db.collection('viajes').doc(activoOtro));
           final otroData = otroSnap.data() ?? <String, dynamic>{};
-          final otroVigente = otroSnap.exists &&
+          poolBloqueante = otroSnap.exists &&
               ViajesRepo.viajeOperativoBloqueanteParaTaxista(otroData, uid);
-          if (otroVigente) {
+        }
+
+        final plan = planificarNavegacionCorporativoSync(
+          uidTaxista: uid,
+          viajeId: id,
+          viajeData: v,
+          usuarioData: uData,
+          listoSegunOperacion: opListo,
+          poolNoCorporativoBloqueante: poolBloqueante,
+        );
+        switch (plan.accion) {
+          case AccionNavegacionCorporativoCompartido.encolarRutaCorporativa:
             tx.set(uRef, {
               'siguienteViajeId': id,
               'updatedAt': FieldValue.serverTimestamp(),
@@ -2840,12 +2928,33 @@ abstract final class CorporativoTaxistaService {
             }, SetOptions(merge: true));
             resultado = CorporativoAbrirResultado.otroViajeActivo;
             return;
-          }
-          tx.set(uRef, {
-            'viajeActivoId': '',
-            'updatedAt': FieldValue.serverTimestamp(),
-            'actualizadoEn': FieldValue.serverTimestamp(),
-          }, SetOptions(merge: true));
+          case AccionNavegacionCorporativoCompartido.abrirRutaCorporativa:
+            if (activoOtro.isNotEmpty &&
+                activoOtro != id &&
+                !poolBloqueante) {
+              tx.set(uRef, {
+                'viajeActivoId': '',
+                'updatedAt': FieldValue.serverTimestamp(),
+                'actualizadoEn': FieldValue.serverTimestamp(),
+              }, SetOptions(merge: true));
+            }
+            break;
+          case AccionNavegacionCorporativoCompartido.permanecerEnPool:
+            if (plan.modo == ModoCorporativoCompartido.esperaAsignacionCorp) {
+              resultado = CorporativoAbrirResultado.aunNoEsHora;
+              return;
+            }
+            resultado = CorporativoAbrirResultado.noEncontrado;
+            return;
+          case AccionNavegacionCorporativoCompartido.mostrarMensajeBloqueo:
+          case AccionNavegacionCorporativoCompartido.irMisRutasCorporativas:
+          case AccionNavegacionCorporativoCompartido.ninguna:
+            resultado = CorporativoAbrirResultado.noEncontrado;
+            return;
+        }
+        if (!estadoPermiteVerViajeCorporativo(v)) {
+          resultado = CorporativoAbrirResultado.noEncontrado;
+          return;
         }
 
         tx.set(vRef, {

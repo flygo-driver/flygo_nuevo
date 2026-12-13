@@ -11,6 +11,8 @@ import 'package:flygo_nuevo/servicios/active_trip_service.dart';
 import 'package:flygo_nuevo/servicios/bola_push_deep_link.dart';
 import 'package:flygo_nuevo/servicios/corporativo_encargado_deep_link.dart';
 import 'package:flygo_nuevo/servicios/fcm_service.dart';
+import 'package:flygo_nuevo/servicios/corporativo_compartido_coordinator.dart';
+import 'package:flygo_nuevo/servicios/corporativo_taxista_service.dart';
 import 'package:flygo_nuevo/servicios/navigation_service.dart';
 import 'package:flygo_nuevo/shell/cliente_pool_deep_link_bridge.dart';
 
@@ -208,11 +210,26 @@ abstract final class PushOpenRouter {
     if (type == 'corporativo_ruta_operativa') {
       final viajeId = (data['viajeId'] ?? '').toString().trim();
       if (viajeId.isNotEmpty) {
-        await NavigationService.abrirViajeCorporativoTaxista(
-          uidTaxista: u.uid,
+        final puedeAbrir = await _pushDebeAbrirViajeCorporativo(
+          uid: u.uid,
           viajeId: viajeId,
-          preNav: preNav,
         );
+        if (puedeAbrir) {
+          await NavigationService.abrirViajeCorporativoTaxista(
+            uidTaxista: u.uid,
+            viajeId: viajeId,
+            preNav: preNav,
+          );
+        } else {
+          final nav = preNav ?? NavigationService.navigatorKey.currentState;
+          if (nav != null && nav.mounted) {
+            await nav.push(
+              MaterialPageRoute<void>(
+                builder: (_) => const MisRutasCorporativasPage(),
+              ),
+            );
+          }
+        }
       } else {
         final nav = preNav ?? NavigationService.navigatorKey.currentState;
         if (nav != null && nav.mounted) {
@@ -263,5 +280,29 @@ abstract final class PushOpenRouter {
     }
 
     await NavigationService.clearAndGo(const MisRutasCorporativasPage());
+  }
+
+  /// Coordinator: push operativa solo abre viaje si el plan es «abrir».
+  static Future<bool> _pushDebeAbrirViajeCorporativo({
+    required String uid,
+    required String viajeId,
+  }) async {
+    try {
+      final snap = await FirebaseFirestore.instance
+          .collection('viajes')
+          .doc(viajeId)
+          .get();
+      if (!snap.exists) return false;
+      final plan = await CorporativoTaxistaService.planificarNavegacionCorporativo(
+        uidTaxista: uid,
+        viajeId: viajeId,
+        viajeData: snap.data() ?? const <String, dynamic>{},
+      );
+      return plan.accion ==
+          AccionNavegacionCorporativoCompartido.abrirRutaCorporativa;
+    } catch (e) {
+      debugPrint('[CORP] push planificar: $e');
+      return true;
+    }
   }
 }

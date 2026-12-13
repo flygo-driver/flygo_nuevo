@@ -5,6 +5,8 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
 import 'package:flygo_nuevo/servicios/active_trip_service.dart';
+import 'package:flygo_nuevo/servicios/corporativo_compartido_coordinator.dart';
+import 'package:flygo_nuevo/servicios/corporativo_compartido_policy.dart';
 import 'package:flygo_nuevo/servicios/corporativo_taxista_service.dart';
 import 'package:flygo_nuevo/servicios/navigation_service.dart';
 import 'package:flygo_nuevo/servicios/rai_local_read_cache.dart';
@@ -28,6 +30,8 @@ class _CorporativoAutoAbrirWatcherState extends State<CorporativoAutoAbrirWatche
   bool _promoviendo = false;
   String _ultimoViajePromovido = '';
   DateTime _ultimaPromocion = DateTime.fromMillisecondsSinceEpoch(0);
+  Map<String, dynamic>? _ultimaOperacion;
+  Map<String, dynamic>? _ultimoUsuario;
 
   @override
   void initState() {
@@ -47,7 +51,8 @@ class _CorporativoAutoAbrirWatcherState extends State<CorporativoAutoAbrirWatche
         .doc(uid)
         .snapshots()
         .listen((snap) {
-      unawaited(_evaluarOperacion(uid, snap.data()));
+      _ultimaOperacion = snap.data();
+      unawaited(_evaluarOperacion(uid, _ultimaOperacion));
     });
 
     await _userSub?.cancel();
@@ -56,7 +61,8 @@ class _CorporativoAutoAbrirWatcherState extends State<CorporativoAutoAbrirWatche
         .doc(uid)
         .snapshots()
         .listen((snap) {
-      unawaited(_evaluarUsuario(uid, snap.data()));
+      _ultimoUsuario = snap.data();
+      unawaited(_evaluarUsuario(uid, _ultimoUsuario));
     });
   }
 
@@ -79,6 +85,8 @@ class _CorporativoAutoAbrirWatcherState extends State<CorporativoAutoAbrirWatche
             uid,
             id,
             listoSegunOperacion: m['listoParaAbrir'] == true,
+            operacionData: op,
+            usuarioData: _ultimoUsuario,
           );
         }
       }
@@ -98,6 +106,8 @@ class _CorporativoAutoAbrirWatcherState extends State<CorporativoAutoAbrirWatche
             uid,
             id,
             listoSegunOperacion: true,
+            operacionData: op,
+            usuarioData: _ultimoUsuario,
           );
         }
       }
@@ -115,7 +125,12 @@ class _CorporativoAutoAbrirWatcherState extends State<CorporativoAutoAbrirWatche
     for (final raw in [u['siguienteViajeId']]) {
       final id = (raw ?? '').toString().trim();
       if (id.isEmpty) continue;
-      await _intentarPromover(uid, id);
+      await _intentarPromover(
+        uid,
+        id,
+        operacionData: _ultimaOperacion,
+        usuarioData: u,
+      );
     }
   }
 
@@ -123,6 +138,8 @@ class _CorporativoAutoAbrirWatcherState extends State<CorporativoAutoAbrirWatche
     String uid,
     String viajeId, {
     bool listoSegunOperacion = false,
+    Map<String, dynamic>? operacionData,
+    Map<String, dynamic>? usuarioData,
   }) async {
     if (_promoviendo) return;
     final id = viajeId.trim();
@@ -142,62 +159,31 @@ class _CorporativoAutoAbrirWatcherState extends State<CorporativoAutoAbrirWatche
           .get();
       if (!vSnap.exists) return;
       final d = vSnap.data() ?? <String, dynamic>{};
-      if (!CorporativoTaxistaService.esViajeCorporativoAsignado(d, uid)) {
-        return;
-      }
-      if (CorporativoTaxistaService.viajeCorporativoInformativoCerradoParaChofer(d)) {
-        return;
-      }
-      if (CorporativoTaxistaService.viajeCorporativoSuperseded(d)) {
-        return;
-      }
-      if (!await CorporativoTaxistaService.viajeCorporativoEmpresaVigente(d)) {
-        return;
-      }
-      if (CorporativoTaxistaService.rutaCorpInformativaDismissedRecientemente(id)) {
-        return;
-      }
-      if (CorporativoTaxistaService.esModoInformativo(d)) {
-        if (!CorporativoTaxistaService.corporativoListoParaAbrirEnCurso(
-          d,
-          listoSegunOperacion: listoSegunOperacion,
-        )) {
-          return;
-        }
-        if (await CorporativoTaxistaService
-            .taxistaTieneViajeNoCorporativoBloqueante(uid, exceptViajeId: id)) {
-          await CorporativoTaxistaService.encolarViajeCorporativoInformativo(
-            uidTaxista: uid,
-            viajeId: id,
-          );
-          return;
-        }
-        _ultimoViajePromovido = id;
-        _ultimaPromocion = ahora;
-        ActiveTripService.cancelarMantenimientoOverlayViaje();
-        await ViajesRepo.limpiarViajeActivoSiNoOperativo(uid);
-        await RaiLocalReadCache.clearActiveTripId(uid);
-        ActiveTripService.notificarRebuildShell();
-        await NavigationService.abrirViajeCorporativoTaxista(
-          uidTaxista: uid,
-          viajeId: id,
-        );
-        return;
-      }
-      if (!CorporativoTaxistaService.corporativoListoParaAbrirEnCurso(
-        d,
+
+      final plan = await CorporativoTaxistaService.planificarNavegacionCorporativo(
+        uidTaxista: uid,
+        viajeId: id,
+        viajeData: d,
+        usuarioData: usuarioData,
+        operacionData: operacionData,
         listoSegunOperacion: listoSegunOperacion,
-      )) {
-        return;
-      }
-      if (await CorporativoTaxistaService
-          .taxistaTieneViajeNoCorporativoBloqueante(uid, exceptViajeId: id)) {
+      );
+
+      if (plan.accion == AccionNavegacionCorporativoCompartido.encolarRutaCorporativa) {
         await CorporativoTaxistaService.encolarViajeCorporativoInformativo(
           uidTaxista: uid,
           viajeId: id,
         );
         return;
       }
+      if (plan.accion != AccionNavegacionCorporativoCompartido.abrirRutaCorporativa) {
+        return;
+      }
+      if (plan.modo == ModoCorporativoCompartido.homeLibre &&
+          CorporativoTaxistaService.rutaCorpInformativaDismissedRecientemente(id)) {
+        return;
+      }
+
       _ultimoViajePromovido = id;
       _ultimaPromocion = ahora;
       ActiveTripService.cancelarMantenimientoOverlayViaje();
@@ -207,6 +193,7 @@ class _CorporativoAutoAbrirWatcherState extends State<CorporativoAutoAbrirWatche
       await NavigationService.abrirViajeCorporativoTaxista(
         uidTaxista: uid,
         viajeId: id,
+        listoSegunOperacion: listoSegunOperacion,
       );
     } catch (e) {
       debugPrint('[CORP] auto-abrir watcher: $e');
