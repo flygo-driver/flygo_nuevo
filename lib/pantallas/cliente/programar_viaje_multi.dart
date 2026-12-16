@@ -108,6 +108,7 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
   String _tipoVehiculo = 'Carro';
   bool _cargando = false;
   String _mensajeCarga = '';
+  bool _confirmandoCreacionViajeMulti = false;
 
   double _distKm = 0;
   double _precio = 0;
@@ -371,7 +372,13 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
         _invalidarCotizacionMulti();
       }
     });
-    if (campo == _CampoRutaMapa.destino && _paradasIntermediasCoherentes()) {
+    final bool rutaListaParaCotizar = _destino != null &&
+        _paradasIntermediasCoherentes() &&
+        _origen != null;
+    if (rutaListaParaCotizar &&
+        (campo == _CampoRutaMapa.destino ||
+            campo == _CampoRutaMapa.parada ||
+            campo == _CampoRutaMapa.origen)) {
       _programarCalculoAutomatico();
     }
   }
@@ -720,6 +727,7 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
       final _LugarSel p = puntos[i];
       final bool esPrimero = i == 0;
       final bool esUltimo = i == puntos.length - 1;
+      final int numeroParadaIntermedia = i;
       _mapMarkers.add(
         Marker(
           markerId: MarkerId('mp_$i'),
@@ -734,7 +742,9 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
           infoWindow: InfoWindow(
             title: esPrimero
                 ? 'Origen'
-                : (esUltimo ? 'Destino' : 'Parada $i'),
+                : (esUltimo
+                    ? 'Destino final'
+                    : 'Parada $numeroParadaIntermedia'),
             snippet: p.label,
           ),
         ),
@@ -1292,21 +1302,35 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
     return _paradas.whereType<_LugarSel>().length + 1;
   }
 
+  /// Misma tolerancia que al guardar (round6 + metros) para no bloquear confirmar.
+  static const double _kMetrosTolCotizacionMultiparada = 25;
+
+  bool _puntoCotizacionCoincide(
+    double? latA,
+    double? lonA,
+    double latB,
+    double lonB,
+  ) {
+    if (latA == null || lonA == null) return false;
+    return MultiparadaRutaHelper.coordsCercanas(
+      latA,
+      lonA,
+      latB,
+      lonB,
+      metros: _kMetrosTolCotizacionMultiparada,
+    );
+  }
+
   /// Cotización desfasada respecto a origen / paradas / destino actuales.
   bool _cotizacionDesfasadaDePuntos() {
     if (_origen == null || _destino == null) return true;
     final int tramos = _tramosEsperadosMulti();
     if (_segmentos.length != tramos) return true;
 
-    bool coordsCerca(double a, double b) => (a - b).abs() < 0.00005;
-
     final Map<String, dynamic> s0 = _segmentos.first;
     final double? lat0 = (s0['latOrigen'] as num?)?.toDouble();
     final double? lon0 = (s0['lonOrigen'] as num?)?.toDouble();
-    if (lat0 == null ||
-        lon0 == null ||
-        !coordsCerca(lat0, _origen!.lat) ||
-        !coordsCerca(lon0, _origen!.lon)) {
+    if (!_puntoCotizacionCoincide(lat0, lon0, _origen!.lat, _origen!.lon)) {
       return true;
     }
 
@@ -1315,10 +1339,12 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
       final Map<String, dynamic> seg = _segmentos[i];
       final double? latD = (seg['latDestino'] as num?)?.toDouble();
       final double? lonD = (seg['lonDestino'] as num?)?.toDouble();
-      if (latD == null ||
-          lonD == null ||
-          !coordsCerca(latD, paradas[i].lat) ||
-          !coordsCerca(lonD, paradas[i].lon)) {
+      if (!_puntoCotizacionCoincide(
+        latD,
+        lonD,
+        paradas[i].lat,
+        paradas[i].lon,
+      )) {
         return true;
       }
     }
@@ -1326,13 +1352,27 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
     final Map<String, dynamic> sLast = _segmentos.last;
     final double? latF = (sLast['latDestino'] as num?)?.toDouble();
     final double? lonF = (sLast['lonDestino'] as num?)?.toDouble();
-    if (latF == null ||
-        lonF == null ||
-        !coordsCerca(latF, _destino!.lat) ||
-        !coordsCerca(lonF, _destino!.lon)) {
+    if (!_puntoCotizacionCoincide(
+      latF,
+      lonF,
+      _destino!.lat,
+      _destino!.lon,
+    )) {
       return true;
     }
     return false;
+  }
+
+  bool get _cotizacionMultiCerrada {
+    if (_origen == null || _destino == null) return false;
+    if (!_precioCotizadoValidoParaValor(_precio) || _distKm <= 0) {
+      return false;
+    }
+    if (_segmentos.isEmpty) return false;
+    final int tramos = _tramosEsperadosMulti();
+    if (tramos <= 0 || _segmentos.length != tramos) return false;
+    if (_cotizacionDesfasadaDePuntos()) return false;
+    return true;
   }
 
   /// Antes de guardar: precio/distancia/segmentos alineados con la ruta visible.
@@ -1363,18 +1403,19 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
         _distKm > 0;
   }
 
-  /// RAI: solo confirmar con cotización cerrada y ruta alineada.
+  /// RAI: solo confirmar con cotización cerrada y ruta alineada (paridad viaje simple).
   bool get _puedeConfirmarViajeMulti {
     if (RaiOfflineCotizacionService.estaOffline) return false;
-    if (_cargando || (_calculoDebounce?.isActive ?? false)) return false;
+    if (_confirmandoCreacionViajeMulti) return false;
+    final bool cotizacionCerrada = _cotizacionMultiCerrada;
+    if (_cargando && !cotizacionCerrada) return false;
+    if ((_calculoDebounce?.isActive ?? false) && !cotizacionCerrada) {
+      return false;
+    }
     if (_origen == null || _destino == null) return false;
     if (!_paradasIntermediasCoherentes()) return false;
     if (_validarRutaMultiParaGuardar() != null) return false;
-    if (_precioCotizadoValidoParaValor(_precio) == false || _distKm <= 0 || _segmentos.isEmpty) return false;
-    final int tramos = _tramosEsperadosMulti();
-    if (tramos <= 0 || _segmentos.length != tramos) return false;
-    if (_cotizacionDesfasadaDePuntos()) return false;
-    return true;
+    return cotizacionCerrada;
   }
 
   VoidCallback? get _onConfirmarViajeMulti =>
@@ -1634,6 +1675,27 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
         );
         _normalizarPeajeMultiparada(segmentos, totalKm);
         totalPeaje = _peajeDesdeSegmentos(segmentos);
+
+        final List<({String label, double lat, double lon})> puntosAlinear =
+            ordenParadas
+                .map(
+                  (_LugarSel p) => (
+                    label: p.label,
+                    lat: p.lat,
+                    lon: p.lon,
+                  ),
+                )
+                .toList();
+        final List<Map<String, dynamic>> alineados =
+            MultiparadaRutaHelper.alinearSegmentosConPuntos(
+          segmentos: segmentos,
+          puntosOrdenados: puntosAlinear,
+        );
+        if (alineados.length == segmentos.length) {
+          segmentos
+            ..clear()
+            ..addAll(alineados);
+        }
       }
 
       final TarifaServiceUnificado servicio = TarifaServiceUnificado();
@@ -1697,6 +1759,8 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
         return;
       }
 
+      _calculoDebounce?.cancel();
+
       setState(() {
         _distKm = double.parse(totalKm.toStringAsFixed(2));
         _precio = precio;
@@ -1726,6 +1790,12 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
   }
 
   Future<void> _confirmar() async {
+    if (_confirmandoCreacionViajeMulti) return;
+    _confirmandoCreacionViajeMulti = true;
+    if (mounted) setState(() {});
+
+    bool navegoFuera = false;
+    try {
     PoolTimbreSessionGuard.activarSesionPasajero();
     if (RaiOfflineCotizacionService.estaOffline) {
       _snack(RaiOfflineCotizacionService.mensajeNoConfirmar);
@@ -1844,7 +1914,6 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
       setState(() => _mensajeCarga = 'Preparando tu viaje…');
     }
 
-    bool navegoFuera = false;
     final ({NavigatorState? tab, NavigatorState? raiz}) nav =
         NavigationService.capturarNavigadoresFormulario(context);
 
@@ -2084,6 +2153,12 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
         setState(() => _cargando = false);
       }
     }
+    } finally {
+      _confirmandoCreacionViajeMulti = false;
+      if (mounted && !navegoFuera) {
+        setState(() {});
+      }
+    }
   }
 
   Future<void> _seleccionarFechaHora() async {
@@ -2127,7 +2202,7 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
   bool get _mostrarResumenMulti =>
       _vistaResumenCotizada &&
       _precioCotizadoValidoParaValor(_precio) &&
-      !_cargando;
+      (!_cargando || _confirmandoCreacionViajeMulti);
 
   void _abrirFormularioCompletoMulti() {
     setState(() => _vistaResumenCotizada = false);
