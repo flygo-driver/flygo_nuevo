@@ -37,7 +37,7 @@ android {
         // Play (ago 2026): API objetivo 36 (Android 16). No depender de flutter.targetSdkVersion (35).
         targetSdk = 36
 
-        versionCode = 47
+        versionCode = 61
         versionName = "1.0.182"
 
         vectorDrawables {
