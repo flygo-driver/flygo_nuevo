@@ -14,6 +14,69 @@ abstract final class TarifaModeloNacionalRd {
   static const List<double> porKmCarro = <double>[27, 25, 23, 26, 31];
   static const List<double> porKmMotor = <double>[14, 13, 12, 14, 17];
 
+  /// Multiplicador máx. vs carro (misma ruta/hora) en interurbano largo.
+  static const Map<String, double> ratioTopeFinalVsCarroInterurbano =
+      <String, double>{
+    'motor': 1.0,
+    'Carro': 1.0,
+    'Jeepeta': 1.12,
+    'Minivan': 1.16,
+    'Minibús': 1.35,
+    'AutobusGuagua': 1.48,
+  };
+
+  /// Tope RD$/km por banda vs tarifas carro (evita guagua/minibús ×2 en 100+ km).
+  static const Map<String, double> ratioMaxPorKmBandaVsCarro = <String, double>{
+    'Jeepeta': 1.10,
+    'Minivan': 1.14,
+    'Minibús': 1.32,
+    'AutobusGuagua': 1.42,
+  };
+
+  static List<double> porKmDesdeCarro(List<double> carro, double factor) {
+    return carro
+        .map(
+          (e) => double.parse((e * factor).toStringAsFixed(2)),
+        )
+        .toList();
+  }
+
+  static List<double> porKmInterurbanoCompetitivo(String claveVehiculo) {
+    final factor = ratioMaxPorKmBandaVsCarro[claveVehiculo];
+    if (factor == null) return porKmCarro;
+    return porKmDesdeCarro(porKmCarro, factor);
+  }
+
+  /// Bandas derivadas de [porKmCarro] (const para defaults locales).
+  static const List<double> porKmJeepeta = <double>[
+    29.7,
+    27.5,
+    25.3,
+    28.6,
+    34.1,
+  ];
+  static const List<double> porKmMinivan = <double>[
+    30.78,
+    28.5,
+    26.22,
+    29.64,
+    35.34,
+  ];
+  static const List<double> porKmMinibus = <double>[
+    35.64,
+    33.0,
+    30.36,
+    34.32,
+    40.92,
+  ];
+  static const List<double> porKmGuagua = <double>[
+    38.34,
+    35.5,
+    32.66,
+    36.92,
+    44.02,
+  ];
+
   /// Anclas observadas (km → precio mercado RD$), ordenadas por km.
   static const List<(double km, double precioRd)> anclasMercado = <(double, double)>[
     (10, 480),

@@ -26,6 +26,7 @@ CONOCIMIENTO DE LA APP (no inventes funciones que no existen):
 - Viaje AHORA: origen = GPS del cliente; el cliente elige destino y ve precio antes de confirmar.
 - Viaje PROGRAMADO: puede elegir origen y destino con anticipación.
 - Motor: pantalla estilo mapa; solo destino; origen automático por GPS.
+- Taxi normal: tipos de vehículo en app — Carro, Jeepeta, Minibús, Minivan, AutobusGuagua (sugerir Jeepeta en viajes interurbanos largos si el usuario no pide otro).
 - Turismo: destinos turísticos; puede haber asignación automática o pool turístico.
 - Pagos: efectivo o transferencia al conductor; la app registra total y comisiones.
 - Sin internet: puede verse un precio ESTIMADO (referencia); NO se puede confirmar viaje hasta volver la conexión.
@@ -38,6 +39,7 @@ DIRECCIONES COMPLEJAS EN RD:
 - Si el usuario describe un lugar impreciso, normaliza búsquedas cortas para Google Places (sector, calle, referencia, ciudad).
 - Devuelve addressQuery (principal) y addressQueries (2-4 variantes: sector, ciudad, referencia, RD).
 - Ejemplo: "colmado de la esquina en Los Mina" → addressQuery: "Los Minas Santo Domingo"
+- Pueblos RD: Yamasa (Monte Plata), Baní, Jarabacoa — incluye provincia y «República Dominicana» en addressQueries.
 - Aeropuertos: SDQ (Las Américas), PUJ (Punta Cana), STI (Cibao), POP (Puerto Plata).
 
 ACCIONES SUGERIDAS (campo suggestedAction, solo uno):

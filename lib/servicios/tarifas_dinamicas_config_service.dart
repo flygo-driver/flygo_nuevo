@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 
+import '../modelo/tarifas_premium_overrides.dart';
+
 /// `config/tarifas_dinamicas` — lluvia, pico, tapón y pisos (admin + automático).
 abstract final class TarifasDinamicasConfigService {
   TarifasDinamicasConfigService._();
@@ -59,8 +61,16 @@ abstract final class TarifasDinamicasConfigService {
   /// Umbral Open-Meteo para marcar lluvia (mm/h).
   static double precipitacionLluviaMm = 0.3;
 
-  static double pisoAeropuertoSdqCarro = 980;
-  static double factorPremiumSdq = 1.22;
+  static double pisoAeropuertoSdqCarro = 1055;
+  static double factorPremiumSdq = 1.24;
+  static double radioPremiumSdqKm = 7.5;
+
+  /// Urbano valle + tráfico fluido (ajuste competitivo sin tocar pico/lluvia).
+  static double factorCompetitividadValleUrbano = 0.97;
+
+  /// `premiumAeropuertos.puj.pisoCarroRd` / `pctPremium` desde Firestore.
+  static Map<String, double> pisoPremiumCarroPorZona = <String, double>{};
+  static Map<String, double> factorPremiumPorZona = <String, double>{};
 
   static StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _sub;
   static bool _started = false;
@@ -72,6 +82,7 @@ abstract final class TarifasDinamicasConfigService {
       final snap = await FirebaseFirestore.instance.doc(docPath).get();
       applyFromFirestore(snap.data());
     } catch (_) {}
+    TarifasPremiumOverrides.radioSdqKm = radioPremiumSdqKm;
     _sub = FirebaseFirestore.instance.doc(docPath).snapshots().listen(
       (snap) => applyFromFirestore(snap.data()),
     );
@@ -170,8 +181,24 @@ abstract final class TarifasDinamicasConfigService {
         _doubleOr(data['precipitacionLluviaMm'], precipitacionLluviaMm);
     pisoAeropuertoSdqCarro =
         _doubleOr(data['pisoAeropuertoSdqCarro'], pisoAeropuertoSdqCarro);
+    radioPremiumSdqKm =
+        _doubleOr(data['radioPremiumSdqKm'], radioPremiumSdqKm);
+    TarifasPremiumOverrides.radioSdqKm = radioPremiumSdqKm;
     kmMinimoZonaPeriferica =
         _doubleOr(data['kmMinimoZonaPeriferica'], kmMinimoZonaPeriferica);
+    factorCompetitividadValleUrbano = _doubleOr(
+      data['factorCompetitividadValleUrbano'],
+      factorCompetitividadValleUrbano,
+    );
+  if (data['pctCompetitividadValleUrbano'] != null) {
+    factorCompetitividadValleUrbano = factorDesdePct(
+      _doubleOr(
+        data['pctCompetitividadValleUrbano'],
+        pctDesdeFactor(factorCompetitividadValleUrbano),
+      ),
+    );
+  }
+    _aplicarPremiumAeropuertosMap(data['premiumAeropuertos']);
 
     porMinutoFluidoCarro =
         _doubleOr(data['porMinutoFluidoCarro'], porMinutoFluidoCarro);
@@ -216,6 +243,12 @@ abstract final class TarifasDinamicasConfigService {
       'descuentoTraficoFluidoPct': descuentoTraficoFluidoPct,
       'precipitacionLluviaMm': precipitacionLluviaMm,
       'pisoAeropuertoSdqCarro': pisoAeropuertoSdqCarro,
+      'radioPremiumSdqKm': radioPremiumSdqKm,
+      'factorCompetitividadValleUrbano': factorCompetitividadValleUrbano,
+      'pctCompetitividadValleUrbano':
+          pctDesdeFactor(factorCompetitividadValleUrbano),
+      if (premiumAeropuertosParaFirestore().isNotEmpty)
+        'premiumAeropuertos': premiumAeropuertosParaFirestore(),
       'kmMinimoZonaPeriferica': kmMinimoZonaPeriferica,
       'porMinutoFluidoCarro': porMinutoFluidoCarro,
       'porMinutoLeveCarro': porMinutoLeveCarro,
@@ -229,13 +262,59 @@ abstract final class TarifasDinamicasConfigService {
   }
 
   static double pisoPremiumCarro(String zonaId, double? catalogoPiso) {
+    final override = pisoPremiumCarroPorZona[zonaId];
+    if (override != null && override > 0) return override;
     if (zonaId == 'sdq') return pisoAeropuertoSdqCarro;
     return catalogoPiso ?? 0;
   }
 
   static double factorPremiumZona(String zonaId, double catalogoFactor) {
+    final override = factorPremiumPorZona[zonaId];
+    if (override != null && override >= 1.0) return override;
     if (zonaId == 'sdq') return factorPremiumSdq;
     return catalogoFactor;
+  }
+
+  static void _aplicarPremiumAeropuertosMap(dynamic raw) {
+    pisoPremiumCarroPorZona = <String, double>{};
+    factorPremiumPorZona = <String, double>{};
+    if (raw is! Map) return;
+    for (final entry in raw.entries) {
+      final id = entry.key.toString().trim().toLowerCase();
+      if (id.isEmpty) continue;
+      final v = entry.value;
+      if (v is! Map) continue;
+      final m = Map<String, dynamic>.from(v);
+      if (m.containsKey('pisoCarroRd')) {
+        pisoPremiumCarroPorZona[id] =
+            _doubleOr(m['pisoCarroRd'], 0).clamp(0, 99999);
+      }
+      if (m.containsKey('factorPremium')) {
+        factorPremiumPorZona[id] = _doubleOr(m['factorPremium'], 1.0);
+      } else if (m.containsKey('pctPremium')) {
+        factorPremiumPorZona[id] = factorDesdePct(
+          _doubleOr(m['pctPremium'], 0),
+        );
+      }
+    }
+  }
+
+  static Map<String, dynamic> premiumAeropuertosParaFirestore() {
+    final ids = <String>{
+      ...pisoPremiumCarroPorZona.keys,
+      ...factorPremiumPorZona.keys,
+    };
+    if (ids.isEmpty) return <String, dynamic>{};
+    final out = <String, dynamic>{};
+    for (final id in ids) {
+      out[id] = <String, dynamic>{
+        if (pisoPremiumCarroPorZona.containsKey(id))
+          'pisoCarroRd': pisoPremiumCarroPorZona[id],
+        if (factorPremiumPorZona.containsKey(id))
+          'pctPremium': pctDesdeFactor(factorPremiumPorZona[id]!),
+      };
+    }
+    return out;
   }
 
   static double pctDesdeFactor(double factor) =>

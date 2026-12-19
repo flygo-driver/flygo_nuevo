@@ -18,7 +18,7 @@ class TarifaUrbanaTiempoResult {
 abstract final class TarifaUrbanaTiempo {
   TarifaUrbanaTiempo._();
 
-  /// Parte baja del tiempo en ruta (el km ya cubre la distancia; estilo Uber).
+  /// Parte baja del tiempo en ruta (el km ya cubre la distancia principal).
   static const double fraccionMinutosBase = 0.22;
 
   static double porMinutoParaVehiculo(String claveVehiculo, double ratio) {

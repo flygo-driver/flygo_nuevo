@@ -4,6 +4,7 @@
 // Métodos visibles y flags de pasarela: [FinanceConfigService] (config/finance).
 
 import 'package:flygo_nuevo/config/recarga_bancaria_config.dart';
+import 'package:flygo_nuevo/servicios/azul_acceso_service.dart';
 import 'package:flygo_nuevo/servicios/finance_config_service.dart';
 import 'package:flygo_nuevo/utils/viaje_referencia_recaudo.dart';
 
@@ -12,7 +13,7 @@ class PayConfig {
   static const bool pagosConTarjetaHabilitados = false;
 
   static bool get tarjetaHabilitada =>
-      FinanceConfigService.pagosConTarjetaAzulHabilitados;
+      AzulAccesoService.pagosViajeHabilitadosParaSesionActual();
 
   static List<String> get metodosReservaVisibles => <String>[
         'Efectivo',

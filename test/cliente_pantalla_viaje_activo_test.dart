@@ -39,7 +39,7 @@ void main() {
   });
 
   group('ClientePantallaViajeActivo — turismo espera ↔ en curso', () {
-    test('viajeTurismoEsperandoChofer elige rama esperaTurismo', () {
+    test('viajeTurismoEsperandoChofer abre viaje en curso (sin pantalla morada)', () {
       expect(
         ClientePantallaViajeActivo.debeMostrarEsperaTurismo(turismoEsperandoChofer),
         isTrue,
@@ -48,7 +48,7 @@ void main() {
         ClientePantallaViajeActivo.destinoShellParaViajeData(
           turismoEsperandoChofer,
         ),
-        ClienteShellViajeActivoDestino.esperaTurismo,
+        ClienteShellViajeActivoDestino.enCurso,
       );
     });
 
@@ -67,7 +67,7 @@ void main() {
       );
     });
 
-    testWidgets('shellChildForViajeDoc cambia de espera a en curso', (
+    testWidgets('shellChildForViajeDoc usa viaje en curso en espera y al asignar', (
       WidgetTester tester,
     ) async {
       Future<void> pumpDoc(Map<String, dynamic> data) async {
@@ -86,22 +86,14 @@ void main() {
 
       await pumpDoc(turismoEsperandoChofer);
       expect(
-        find.byKey(const ValueKey<String>('espera_turismo_$viajeId')),
-        findsOneWidget,
-      );
-      expect(
         find.byKey(const ValueKey<String>('viaje_curso_$viajeId')),
-        findsNothing,
+        findsOneWidget,
       );
 
       await pumpDoc(turismoChoferConfirmado);
       expect(
         find.byKey(const ValueKey<String>('viaje_curso_$viajeId')),
         findsOneWidget,
-      );
-      expect(
-        find.byKey(const ValueKey<String>('espera_turismo_$viajeId')),
-        findsNothing,
       );
     });
   });

@@ -16,6 +16,7 @@ import 'package:flygo_nuevo/servicios/viajes_en_cola_policy.dart';
 import 'package:flygo_nuevo/servicios/viajes_en_cola_repo.dart';
 import 'package:flygo_nuevo/servicios/viajes_repo.dart';
 import 'package:flygo_nuevo/widgets/taxista/viajes_en_cola_banner.dart';
+import 'package:flygo_nuevo/navegacion/taxista_operacion_nav.dart';
 import 'package:flygo_nuevo/servicios/taxista_operacion_gate.dart';
 import 'package:flygo_nuevo/utils/calculos/estados.dart';
 import 'package:flygo_nuevo/utils/formato_distancia_cercania.dart';
@@ -633,6 +634,10 @@ class _ViajesCercanosTaxistaLayerState
   Future<void> _encolar(String viajeId) async {
     final String? uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid == null) return;
+    if (!mounted) return;
+    if (await TaxistaOperacionNav.bloquearSiPostViajePendiente(context)) {
+      return;
+    }
     if (widget.controller.encoladoId != null &&
         widget.controller.encoladoId != viajeId) {
       if (!mounted) return;

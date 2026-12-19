@@ -75,3 +75,4 @@ export * from "./facturacion/fiscal_scheduled_retry.js";
 export * from "./facturacion/fiscal_admin_callables.js";
 export * from "./legal_terms_acceptance.js";
 export * from "./gastos_fiscales_606.js";
+export * from "./intrant/index.js";

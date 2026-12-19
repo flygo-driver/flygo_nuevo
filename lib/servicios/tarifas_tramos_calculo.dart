@@ -1,4 +1,6 @@
+import '../modelo/tarifa_modelo_nacional_rd.dart';
 import '../modelo/tarifas_tramos_config.dart';
+import 'tarifa_interurbano_seguridad_service.dart';
 
 /// Resultado del núcleo tarifario (antes peaje, ida/vuelta y promo).
 class TarifaNucleoResult {
@@ -125,10 +127,24 @@ abstract final class TarifasTramosCalculo {
         minimoDesdeUmbralUrbano: minimoUrbano,
         umbralMinimoUrbanoKm: umbralMinimoUrbanoKm,
       );
+      final claveLineal =
+          TarifasTramosConfig.normalizarClaveVehiculo(claveVehiculo);
+      final carroBands = tramos.ratesFor('Carro', porKmLocal: porKmLocal);
+      final porKmCarroRef = carroBands != null && carroBands.isNotEmpty
+          ? carroBands.last
+          : TarifaModeloNacionalRd.porKmCarro.last;
+      final porKmLineal = TarifaInterurbanoSeguridadService
+          .acotarPorKmLinealInterurbano(
+        claveVehiculo: claveLineal,
+        porKmVehiculo: porKmLocal,
+        porKmCarroReferencia: porKmCarroRef,
+        distanciaKm: km,
+        tramosKm: tramos.tramosKm,
+      );
       return _lineal(
         km: km,
         baseRd: baseRd,
-        porKm: porKmLocal,
+        porKm: porKmLineal,
         minimoRd: minimoRd,
         modo: 'lineal',
         esLargaDistancia: TarifasTramosConfig.esLargaDistanciaKm(
@@ -136,6 +152,9 @@ abstract final class TarifasTramosCalculo {
           tramos.tramosKm,
         ),
         tramosKm: tramos.tramosKm,
+        claveVehiculo: claveLineal,
+        porKmOriginal: porKmLocal,
+        porKmAcotadoInterurbano: porKmLineal != porKmLocal,
       );
     }
 
@@ -151,6 +170,22 @@ abstract final class TarifasTramosCalculo {
       rates: rawRates,
       expectedBands: expectedBands,
       porKmLocal: porKmLocal,
+      tramosKm: tramos.tramosKm,
+    );
+
+    final carroRates = tramos.ratesFor('Carro', porKmLocal: porKmLocal) ??
+        TarifaModeloNacionalRd.porKmCarro;
+    final carroBands = TarifasTramosConfig.normalizarRatesParaBandas(
+      rates: carroRates,
+      expectedBands: expectedBands,
+      porKmLocal: porKmLocal,
+      tramosKm: tramos.tramosKm,
+    );
+    rates = acotarRatesInterurbanoVsCarro(
+      km: km,
+      claveNorm: claveNorm,
+      rates: rates,
+      carroRates: carroBands,
       tramosKm: tramos.tramosKm,
     );
 
@@ -240,6 +275,27 @@ abstract final class TarifasTramosCalculo {
     );
   }
 
+  /// Misma distancia Google → mismo $/km; limita clases XL en 50+ km.
+  static List<double> acotarRatesInterurbanoVsCarro({
+    required double km,
+    required String claveNorm,
+    required List<double> rates,
+    required List<double> carroRates,
+    required List<double> tramosKm,
+  }) {
+    if (!TarifasTramosConfig.esLargaDistanciaKm(km, tramosKm)) return rates;
+    final factor =
+        TarifaModeloNacionalRd.ratioMaxPorKmBandaVsCarro[claveNorm];
+    if (factor == null || factor <= 1.01) return rates;
+    final out = <double>[];
+    for (var i = 0; i < rates.length; i++) {
+      final carro = i < carroRates.length ? carroRates[i] : carroRates.last;
+      final cap = carro * factor;
+      out.add(rates[i] > cap ? cap : rates[i]);
+    }
+    return out;
+  }
+
   static TarifaNucleoResult _lineal({
     required double km,
     required double baseRd,
@@ -248,6 +304,9 @@ abstract final class TarifasTramosCalculo {
     required String modo,
     required bool esLargaDistancia,
     required List<double> tramosKm,
+    String? claveVehiculo,
+    double? porKmOriginal,
+    bool porKmAcotadoInterurbano = false,
   }) {
     var nucleo = baseRd + (km * porKm);
     final antes = nucleo;
@@ -260,6 +319,11 @@ abstract final class TarifasTramosCalculo {
         'distanciaKm': double.parse(km.toStringAsFixed(2)),
         'baseRd': double.parse(baseRd.toStringAsFixed(2)),
         'porKm': porKm,
+        if (porKmOriginal != null && porKmOriginal != porKm)
+          'porKmAntesAcoteInterurbano': porKmOriginal,
+        if (porKmAcotadoInterurbano) 'porKmAcotadoInterurbano': true,
+        if (claveVehiculo != null && claveVehiculo.isNotEmpty)
+          'claveVehiculo': claveVehiculo,
         'subtotalKmRd': double.parse((km * porKm).toStringAsFixed(2)),
         'minimoAplicadoRd': double.parse(minimoRd.toStringAsFixed(2)),
         'minimoForzado': nucleo > antes + 1e-6,

@@ -89,7 +89,7 @@ void main() {
       );
     });
 
-    test('luperon a alcarrizos cerca uber 249-309', () {
+    test('luperon a alcarrizos cerca mercado 249-309', () {
       expect(refCentroPeriferia, greaterThanOrEqualTo(240));
       expect(refCentroPeriferia, lessThanOrEqualTo(320));
     });
@@ -122,7 +122,7 @@ void main() {
         latDestino: 18.483,
         lonDestino: -69.936,
       );
-      expect(precio, greaterThanOrEqualTo(220));
+      expect(precio, greaterThanOrEqualTo(210));
       expect(precio, lessThanOrEqualTo(310));
     });
 

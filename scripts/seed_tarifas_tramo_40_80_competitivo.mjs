@@ -1,5 +1,5 @@
 /**
- * Baja el tramo 40–80 km (~RD$5/km) para rutas interurbanas vs InDriver.
+ * Baja el tramo 40–80 km (~RD$5/km) para rutas interurbanas competitivas.
  * Solo toca config/tarifas_tramos — la app ya lee Firestore.
  *
  * Antes (Carro): [22, 40, 53, 63]

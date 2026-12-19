@@ -9,7 +9,9 @@ import 'package:flygo_nuevo/utils/rai_aplicar_destino_desde_voz.dart';
 import 'package:flygo_nuevo/utils/rai_destino_desde_voz.dart';
 import 'package:flygo_nuevo/widgets/rai_asistente_launcher.dart';
 import 'package:flygo_nuevo/widgets/rai_direccion_inteligente_sheet.dart';
+import 'package:flygo_nuevo/servicios/rai_asistente_viaje_voz.dart';
 import 'package:flygo_nuevo/servicios/rai_speech_busqueda_direccion.dart';
+import 'package:flygo_nuevo/utils/formatos_moneda.dart';
 
 /// Chat del asistente RAI: guía, direcciones y soporte (capa aditiva).
 class RaiAsistenteSheet extends StatefulWidget {
@@ -30,6 +32,11 @@ class _RaiAsistenteSheetState extends State<RaiAsistenteSheet> {
   bool _enviando = false;
   bool _escuchando = false;
   RaiPerfilClienteEstado? _perfil;
+  String _ultimoTextoPedidoViaje = '';
+  DetalleLugar? _ultimoLugarCotizado;
+  RaiDestinoDesdeVozAnalisis? _ultimoAnalisisCotizacion;
+  bool _mostrarDesambiguacionAeropuertos = false;
+  bool _aeropuertoModoCotizacion = false;
 
   static const _chipsRapidos = [
     '¿Cómo funciona RAI?',
@@ -164,6 +171,9 @@ class _RaiAsistenteSheetState extends State<RaiAsistenteSheet> {
     if (text.isEmpty || _enviando) return;
 
     final analisis = RaiDestinoDesdeVoz.analizar(text);
+    if (analisis.tieneDestinoParaBuscar || analisis.esPedidoDestino) {
+      _ultimoTextoPedidoViaje = text;
+    }
     final buscarDestino = analisis.tieneDestinoParaBuscar ||
         analisis.esDireccionDirecta ||
         analisis.esPedidoDestino;
@@ -175,6 +185,37 @@ class _RaiAsistenteSheetState extends State<RaiAsistenteSheet> {
       _inputCtrl.clear();
     });
     _scrollAlFinal();
+
+    if (RaiDestinoDesdeVoz.esRecotizacionMismoDestino(text) &&
+        _ultimoLugarCotizado != null &&
+        _ultimoAnalisisCotizacion != null) {
+      await _recotizarUltimoDestino(text, _ultimoAnalisisCotizacion!);
+      return;
+    }
+
+    final destinoCotizacion = RaiDestinoDesdeVoz.extraerDestinoCotizacion(text);
+    final consultaViaje = analisis.tieneDestinoParaBuscar
+        ? analisis.consultaPlaces
+        : null;
+
+    if (destinoCotizacion != null &&
+        RaiDestinoDesdeVoz.esAeropuertoGenerico(destinoCotizacion)) {
+      await _mostrarDesambiguacionAeropuerto(cotizacion: true);
+      return;
+    }
+    if (destinoCotizacion != null) {
+      await _cotizarPrecioDestinoEnChat(
+        textoOriginal: text,
+        analisis: analisis,
+        destinoConsulta: destinoCotizacion,
+      );
+      return;
+    }
+    if (consultaViaje != null &&
+        RaiDestinoDesdeVoz.esAeropuertoGenerico(consultaViaje)) {
+      await _mostrarDesambiguacionAeropuerto(cotizacion: false);
+      return;
+    }
 
     if (buscarDestino) {
       await _resolverDestinoYContinuar(
@@ -238,6 +279,7 @@ class _RaiAsistenteSheetState extends State<RaiAsistenteSheet> {
     final consulta = analisis.consultaPlaces;
     final resVoz = await RaiAplicarDestinoDesdeVoz.resolver(
       textoReconocido: consulta,
+      desdeVoz: fromVoice,
     );
 
     if (!mounted) return;
@@ -248,14 +290,35 @@ class _RaiAsistenteSheetState extends State<RaiAsistenteSheet> {
     final autoAplicar = fromVoice && mejor != null && resVoz.lugarConfiable != null;
 
     if (autoAplicar) {
+      final String tipoServicio =
+          RaiAsistenteViajeVoz.tipoServicioDesdeAnalisis(analisis);
+      final String tipoVehiculo = motor
+          ? 'Carro'
+          : RaiAsistenteViajeVoz.tipoVehiculoParaUi(
+              tipoServicio: tipoServicio,
+              textoUsuario: analisis.textoOriginal,
+            );
+      RaiAsistenteCotizacionVoz? cot;
+      if (!motor) {
+        cot = await RaiAsistenteViajeVoz.cotizarAhora(
+          destino: mejor,
+          tipoServicio: tipoServicio,
+          tipoVehiculo: tipoVehiculo,
+        );
+      }
+      final String bloqueCot = _bloqueTextoCotizacion(
+        cot: cot,
+        tipoVehiculo: tipoVehiculo,
+        motor: motor,
+      );
       setState(() {
         _mensajes.add(
           RaiAsistenteMensaje(
             role: 'assistant',
             text:
                 '${mensajeAsistentePrevio ?? 'Perfecto, entendí tu destino.'}\n\n'
-                'Destino exacto: ${mejor.displayLabel}\n'
-                'Te llevo a ${motor ? 'motor' : 'taxi'} para cotizar con coordenadas.',
+                'Destino exacto: ${mejor.displayLabel}$bloqueCot\n\n'
+                'Te abro ${motor ? 'motor' : 'taxi'} para que confirmes.',
             respuesta: const RaiAsistenteRespuesta(
               reply: '',
               source: RaiAsistenteSource.local,
@@ -265,7 +328,11 @@ class _RaiAsistenteSheetState extends State<RaiAsistenteSheet> {
         _enviando = false;
       });
       _scrollAlFinal();
-      await _usarDestino(mejor, motor: motor);
+      await _usarDestino(
+        mejor,
+        motor: motor,
+        tipoVehiculo: motor ? null : tipoVehiculo,
+      );
       return;
     }
 
@@ -285,6 +352,194 @@ class _RaiAsistenteSheetState extends State<RaiAsistenteSheet> {
           respuesta: const RaiAsistenteRespuesta(
             reply: '',
             source: RaiAsistenteSource.local,
+          ),
+        ),
+      );
+      _enviando = false;
+    });
+    _scrollAlFinal();
+  }
+
+  Future<void> _mostrarDesambiguacionAeropuerto({required bool cotizacion}) async {
+    setState(() {
+      _mostrarDesambiguacionAeropuertos = true;
+      _aeropuertoModoCotizacion = cotizacion;
+      _mensajes.add(
+        const RaiAsistenteMensaje(
+          role: 'assistant',
+          text: RaiDestinoDesdeVoz.mensajeDesambiguacionAeropuertos,
+          respuesta: RaiAsistenteRespuesta(
+            reply: '',
+            source: RaiAsistenteSource.local,
+          ),
+        ),
+      );
+      _enviando = false;
+    });
+    _scrollAlFinal();
+  }
+
+  Future<void> _onElegirAeropuerto(RaiAeropuertoRd opcion) async {
+    if (_enviando) return;
+    final query = RaiDestinoDesdeVoz.consultaAeropuertoDesambiguado(opcion);
+    setState(() {
+      _mostrarDesambiguacionAeropuertos = false;
+      _enviando = true;
+    });
+    if (_aeropuertoModoCotizacion) {
+      await _cotizarPrecioDestinoEnChat(
+        textoOriginal: query,
+        analisis: RaiDestinoDesdeVoz.analizar(query),
+        destinoConsulta: query,
+      );
+      return;
+    }
+    await _resolverDestinoYContinuar(
+      analisis: RaiDestinoDesdeVozAnalisis(
+        textoOriginal: query,
+        destinoExtraido: query,
+        preferTaxi: true,
+        esPedidoDestino: true,
+      ),
+      fromVoice: false,
+    );
+  }
+
+  Future<void> _recotizarUltimoDestino(
+    String text,
+    RaiDestinoDesdeVozAnalisis analisisBase,
+  ) async {
+    final lugar = _ultimoLugarCotizado;
+    if (lugar == null) return;
+
+    final analisisRec = RaiDestinoDesdeVozAnalisis(
+      textoOriginal: text,
+      destinoExtraido: lugar.displayLabel,
+      preferMotor: RaiDestinoDesdeVoz.analizar(text).preferMotor ||
+          analisisBase.preferMotor,
+      preferTaxi: analisisBase.preferTaxi,
+      preferTurismo: analisisBase.preferTurismo,
+      esPedidoDestino: true,
+    );
+
+    setState(() => _enviando = true);
+    await _emitirCotizacionChat(
+      lugar: lugar,
+      analisis: analisisRec,
+      textoUsuario: text,
+    );
+  }
+
+  Future<void> _cotizarPrecioDestinoEnChat({
+    required String textoOriginal,
+    required RaiDestinoDesdeVozAnalisis analisis,
+    required String destinoConsulta,
+  }) async {
+    final resVoz = await RaiAplicarDestinoDesdeVoz.resolver(
+      textoReconocido: destinoConsulta,
+      desdeVoz: false,
+    );
+
+    if (!mounted) return;
+
+    final mejor = resVoz.lugarConfiable ??
+        (resVoz.candidatos.isNotEmpty &&
+                RaiDestinoDesdeVoz.confianzaAltaEnPrimerResultado(
+                  consulta: destinoConsulta,
+                  displayLabel: resVoz.candidatos.first.displayLabel,
+                  totalResultados: resVoz.candidatos.length,
+                )
+            ? resVoz.candidatos.first
+            : null);
+
+    if (mejor == null) {
+      setState(() {
+        _direcciones = resVoz.candidatos;
+        _mensajes.add(
+          RaiAsistenteMensaje(
+            role: 'assistant',
+            text: resVoz.encontroAlgo
+                ? 'Para cotizar necesito el destino exacto. '
+                    'Elige una dirección de la lista:'
+                : 'No encontré coordenadas para «$destinoConsulta». '
+                    'Prueba con sector y ciudad.',
+            respuesta: const RaiAsistenteRespuesta(
+              reply: '',
+              source: RaiAsistenteSource.local,
+            ),
+          ),
+        );
+        _enviando = false;
+      });
+      _scrollAlFinal();
+      return;
+    }
+
+    await _emitirCotizacionChat(
+      lugar: mejor,
+      analisis: analisis,
+      textoUsuario: textoOriginal,
+    );
+  }
+
+  Future<void> _emitirCotizacionChat({
+    required DetalleLugar lugar,
+    required RaiDestinoDesdeVozAnalisis analisis,
+    required String textoUsuario,
+  }) async {
+    final textoAnalisis = RaiDestinoDesdeVoz.analizar(textoUsuario);
+    final motor = analisis.preferMotor || textoAnalisis.preferMotor;
+    final tipoServicio = RaiAsistenteViajeVoz.tipoServicioDesdeAnalisis(analisis);
+    final tipoVehiculo = motor
+        ? 'Carro'
+        : RaiAsistenteViajeVoz.tipoVehiculoParaUi(
+            tipoServicio: tipoServicio,
+            textoUsuario: textoUsuario,
+          );
+
+    final RaiAsistenteCotizacionVoz? cot = await RaiAsistenteViajeVoz.cotizarAhora(
+      destino: lugar,
+      tipoServicio: motor ? 'motor' : tipoServicio,
+      tipoVehiculo: tipoVehiculo,
+    );
+
+    if (!mounted) return;
+
+    _ultimoLugarCotizado = lugar;
+    _ultimoAnalisisCotizacion = analisis;
+
+    final String vehLabel = cot?.tipoVehiculo ?? tipoVehiculo;
+    final String servicioLabel = motor ? 'Motor' : vehLabel;
+
+    String texto;
+    if (cot != null) {
+      texto =
+          'De tu ubicación a ${lugar.displayLabel} son '
+          '≈ ${FormatosMoneda.km(cot.distanciaKm)}. '
+          'Tarifa estimada: ${FormatosMoneda.rd(cot.precioRd)} '
+          '(vehículo $servicioLabel).';
+      if (cot.estimadoOffline) {
+        texto += '\n(Estimado sin internet; confirma con conexión.)';
+      }
+    } else {
+      texto =
+          'Ubiqué ${lugar.displayLabel}, pero no pude calcular la tarifa '
+          '(revisa GPS o conexión). Puedes cotizar en Programar viaje.';
+    }
+
+    setState(() {
+      _mensajes.add(
+        RaiAsistenteMensaje(
+          role: 'assistant',
+          text: texto,
+          respuesta: RaiAsistenteRespuesta(
+            reply: texto,
+            suggestedAction: motor
+                ? RaiAsistenteAction.openMotor
+                : RaiAsistenteAction.openTaxi,
+            source: RaiAsistenteSource.local,
+            destinoParaLauncher: lugar,
+            tipoVehiculoParaLauncher: motor ? null : vehLabel,
           ),
         ),
       );
@@ -339,13 +594,44 @@ class _RaiAsistenteSheetState extends State<RaiAsistenteSheet> {
     }
   }
 
-  Future<void> _usarDestino(DetalleLugar d, {required bool motor}) async {
+  String _bloqueTextoCotizacion({
+    required RaiAsistenteCotizacionVoz? cot,
+    required String tipoVehiculo,
+    required bool motor,
+  }) {
+    if (motor) return '';
+    final String veh =
+        cot?.tipoVehiculo.trim().isNotEmpty == true ? cot!.tipoVehiculo : tipoVehiculo;
+    final buf = StringBuffer('\nVehículo sugerido: $veh');
+    if (cot != null) {
+      buf.write('\nDistancia ≈ ${FormatosMoneda.km(cot.distanciaKm)}');
+      buf.write('\nTarifa estimada: ${FormatosMoneda.rd(cot.precioRd)}');
+      if (cot.estimadoOffline) {
+        buf.write(' (referencia sin internet)');
+      }
+    }
+    return buf.toString();
+  }
+
+  Future<void> _usarDestino(
+    DetalleLugar d, {
+    required bool motor,
+    String? tipoVehiculo,
+  }) async {
+    final String? veh = tipoVehiculo ??
+        (motor
+            ? null
+            : RaiAsistenteViajeVoz.tipoVehiculoParaUi(
+                tipoServicio: 'normal',
+                textoUsuario: _ultimoTextoPedidoViaje,
+              ));
     final nav = Navigator.of(context);
     nav.pop();
     await RaiAsistenteLauncher.ejecutarAccion(
       context,
       motor ? RaiAsistenteAction.openMotor : RaiAsistenteAction.openTaxi,
       destino: d,
+      tipoVehiculo: veh,
     );
   }
 
@@ -378,6 +664,8 @@ class _RaiAsistenteSheetState extends State<RaiAsistenteSheet> {
                     ..._mensajes.map(_bubble),
                     if (_perfil != null && _perfil!.faltantes.isNotEmpty)
                       _bannerPerfilPendiente(context),
+                    if (_mostrarDesambiguacionAeropuertos)
+                      _aeropuertosDesambiguacionCard(context),
                     if (_direcciones.isNotEmpty) _direccionesCard(context),
                     if (_enviando)
                       Padding(
@@ -579,6 +867,32 @@ class _RaiAsistenteSheetState extends State<RaiAsistenteSheet> {
   }
 
   Widget _accionesRespuesta(RaiAsistenteRespuesta r) {
+    if (r.destinoParaLauncher != null &&
+        (r.suggestedAction == RaiAsistenteAction.openTaxi ||
+            r.suggestedAction == RaiAsistenteAction.openMotor)) {
+      final dest = r.destinoParaLauncher!;
+      final motor = r.suggestedAction == RaiAsistenteAction.openMotor;
+      final veh = r.tipoVehiculoParaLauncher;
+      return Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton.icon(
+          onPressed: () {
+            Navigator.pop(context);
+            unawaited(
+              RaiAsistenteLauncher.ejecutarAccion(
+                context,
+                motor ? RaiAsistenteAction.openMotor : RaiAsistenteAction.openTaxi,
+                destino: dest,
+                tipoVehiculo: veh,
+              ),
+            );
+          },
+          icon: const Icon(Icons.calculate_outlined, size: 18),
+          label: const Text('Cotizar en la app'),
+        ),
+      );
+    }
+
     final action = r.suggestedAction;
     if (action == RaiAsistenteAction.none) return const SizedBox.shrink();
 
@@ -658,6 +972,49 @@ class _RaiAsistenteSheetState extends State<RaiAsistenteSheet> {
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _aeropuertosDesambiguacionCard(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    const opciones = <(RaiAeropuertoRd, String)>[
+      (RaiAeropuertoRd.lasAmericas, '1) Las Américas (AILA / SDQ)'),
+      (RaiAeropuertoRd.puntaCana, '2) Punta Cana (PUJ)'),
+      (RaiAeropuertoRd.laIsabela, '3) La Isabela (JBQ)'),
+    ];
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      color: cs.primaryContainer.withValues(alpha: 0.35),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Elige aeropuerto',
+              style: TextStyle(
+                fontWeight: FontWeight.w800,
+                color: cs.onSurface,
+                fontSize: 13,
+              ),
+            ),
+            const SizedBox(height: 8),
+            ...opciones.map(
+              (e) => Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: OutlinedButton(
+                  onPressed:
+                      _enviando ? null : () => unawaited(_onElegirAeropuerto(e.$1)),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(e.$2),
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );

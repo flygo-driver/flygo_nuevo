@@ -96,6 +96,8 @@ let _financeCfgCache: {
   qrRecaudoPopularHabilitado: boolean;
   pagosConTarjetaAzulHabilitados: boolean;
   recargaPrepagoAzulHabilitados: boolean;
+  azulEcommerceValidacionActiva: boolean;
+  azulEcommerceValidacionUids: string[];
 } | null = null;
 
 type AnyMap = Record<string, unknown>;
@@ -199,6 +201,8 @@ export async function getFinanceConfig(): Promise<{
   qrRecaudoPopularHabilitado: boolean;
   pagosConTarjetaAzulHabilitados: boolean;
   recargaPrepagoAzulHabilitados: boolean;
+  azulEcommerceValidacionActiva: boolean;
+  azulEcommerceValidacionUids: string[];
 }> {
   const now = Date.now();
   if (_financeCfgCache && now - _financeCfgCache.loadedAt < COMISION_PREPAGO_CONFIG_TTL_MS) {
@@ -214,6 +218,8 @@ export async function getFinanceConfig(): Promise<{
       qrRecaudoPopularHabilitado: _financeCfgCache.qrRecaudoPopularHabilitado,
       pagosConTarjetaAzulHabilitados: _financeCfgCache.pagosConTarjetaAzulHabilitados,
       recargaPrepagoAzulHabilitados: _financeCfgCache.recargaPrepagoAzulHabilitados,
+      azulEcommerceValidacionActiva: _financeCfgCache.azulEcommerceValidacionActiva,
+      azulEcommerceValidacionUids: _financeCfgCache.azulEcommerceValidacionUids,
     };
   }
   try {
@@ -233,6 +239,12 @@ export async function getFinanceConfig(): Promise<{
       qrRecaudoPopularHabilitado: financeBool(data.qrRecaudoPopularHabilitado, false),
       pagosConTarjetaAzulHabilitados: financeBool(data.pagosConTarjetaAzulHabilitados, false),
       recargaPrepagoAzulHabilitados: financeBool(data.recargaPrepagoAzulHabilitados, false),
+      azulEcommerceValidacionActiva: financeBool(data.azulEcommerceValidacionActiva, false),
+      azulEcommerceValidacionUids: Array.isArray(data.azulEcommerceValidacionUids)
+        ? (data.azulEcommerceValidacionUids as unknown[])
+            .map((x) => String(x ?? "").trim())
+            .filter((x) => x.length > 0)
+        : [],
     };
     _financeCfgCache = { loadedAt: now, ...cfg };
     return cfg;
@@ -249,6 +261,8 @@ export async function getFinanceConfig(): Promise<{
       qrRecaudoPopularHabilitado: false,
       pagosConTarjetaAzulHabilitados: false,
       recargaPrepagoAzulHabilitados: false,
+      azulEcommerceValidacionActiva: false,
+      azulEcommerceValidacionUids: [],
     };
   }
 }

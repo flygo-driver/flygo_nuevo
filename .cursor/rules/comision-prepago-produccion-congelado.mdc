@@ -1,0 +1,39 @@
+---
+description: CANDADO producción — comisión prepago taxista (policy, bloqueo, recarga).
+alwaysApply: true
+---
+
+# ZONA CONGELADA — COMISIÓN / PREPAGO TAXISTA
+
+**Estado:** Dinero operativo. No romper pool, aceptar viaje, Mis pagos ni desbloqueo admin con refactors oportunistas.
+
+**Cerebro (contrato):** `docs/COMISION_PREPAGO_CONTRATO.md`
+
+**Cruce:** `zona-congelada-fiscal-finanzas.mdc` protege `functions/src/finance.ts`, billetera triggers, facturación. Esta regla protege **policy cliente** y paridad con `prepago_comision_viaje.ts`.
+
+## Desbloqueo
+
+- **`Desbloqueo autorizado`** (finanzas/backend) para tocar ledger / `finance.ts`
+- **`desbloqueo comision prepago`** para cambios en policy Flutter o contrato
+
+## Archivos protegidos (núcleo policy)
+
+| Área | Rutas |
+|------|--------|
+| Policy | `lib/servicios/taxista_comision_prepago_policy.dart` |
+| Config | `lib/servicios/comision_prepago_config_service.dart` |
+| Repo prepago (reglas → policy) | `lib/servicios/pagos_taxista_repo.dart` (solo métodos prepago/bloqueo) |
+| Ledger cliente | `lib/servicios/taxista_prepago_ledger.dart` |
+| Tests | `test/taxista_comision_prepago_policy_test.dart`, `test/prepago_estricto_viaje_test.dart` |
+| CF reglas | `functions/src/prepago_comision_viaje.ts` |
+| CF tests | `functions/test/prepago_*.test.mjs`, `functions/test/impago_comision_prepago.test.mjs` |
+
+## No mezclar
+
+- **AZUL viaje pasajero** → `azul-pago-produccion-congelado.mdc`
+- **Post-viaje comprobante** → `taxista_post_viaje_policy.dart`
+- **INTRANT / bloqueo documental** → pantallas INTRANT (otro dominio)
+
+## Si dudás
+
+Asumir **no tocar**. Nuevas funciones deben **llamar** policy/repo, no reimplementar bloqueo.

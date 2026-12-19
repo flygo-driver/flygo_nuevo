@@ -229,6 +229,15 @@ class _BolaPostFacturaListenerState extends State<BolaPostFacturaListener> {
         role: role,
         uid: uid,
       );
+      if (role == 'taxista' && nav.mounted) {
+        final String vid = bolaData != null
+            ? BolaPostFacturaCierreSync.viajeEspejoDesdeBola(bolaData)
+            : '';
+        await NavigationService.irAlInicioTaxista(
+          context: nav.context,
+          viajeIdCompletado: vid.isNotEmpty ? vid : null,
+        );
+      }
       mostrada = true;
     } catch (_) {
     } finally {

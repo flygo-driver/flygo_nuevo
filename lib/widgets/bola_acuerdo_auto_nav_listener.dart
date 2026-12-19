@@ -32,18 +32,24 @@ class _BolaAcuerdoAutoNavListenerState
   void initState() {
     super.initState();
     if (!BolaAhorroPoolIsolation.activo) return;
-    if (!isPasajeroCapableFlavor) return;
 
     final String? uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid == null || uid.trim().isEmpty) return;
 
-    _sub = BolaPuebloRepo.streamBolaActivaCliente(uid.trim()).listen(
-      _onBolaActiva,
-      onError: (_) {},
-    );
+    if (isPasajeroCapableFlavor) {
+      _sub = BolaPuebloRepo.streamBolaActivaCliente(uid.trim()).listen(
+        (Map<String, String>? a) => _onBolaActiva(a, uid.trim()),
+        onError: (_) {},
+      );
+    } else if (isConductorFlavor) {
+      _sub = BolaPuebloRepo.streamBolaActivaTaxista(uid.trim()).listen(
+        (Map<String, String>? a) => _onBolaActiva(a, uid.trim()),
+        onError: (_) {},
+      );
+    }
   }
 
-  void _onBolaActiva(Map<String, String>? activa) {
+  void _onBolaActiva(Map<String, String>? activa, String uid) {
     if (!mounted) return;
 
     if (activa == null) {
@@ -76,8 +82,6 @@ class _BolaAcuerdoAutoNavListenerState
       }
       unawaited(() async {
         try {
-          final User? u = FirebaseAuth.instance.currentUser;
-          final String uid = (u?.uid ?? '').trim();
           if (uid.isEmpty) return;
           final DocumentSnapshot<Map<String, dynamic>> bolaSnap =
               await FirebaseFirestore.instance

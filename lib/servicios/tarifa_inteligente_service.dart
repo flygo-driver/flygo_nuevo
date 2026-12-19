@@ -1,5 +1,6 @@
 import '../modelo/franjas_horarias_tarifa.dart';
 import '../modelo/tarifas_dinamicas_config.dart';
+import 'recargo_condiciones_service.dart';
 import 'tarifas_dinamicas_config_service.dart';
 import '../modelo/tarifas_tramos_config.dart';
 import '../modelo/zonas_premium_rd.dart';
@@ -88,6 +89,8 @@ abstract final class TarifaInteligenteService {
     bool esLargaDistancia = false,
     /// Si ya se usó urbano_tiempo (km+min), no volver a subir por distancia.
     bool incluirFactorDistancia = true,
+    /// Solo fallback SDQ con demanda off: franja [FranjasHorariasTarifa], sin lluvia/tapón.
+    bool incluirFactorHorarioMercado = false,
   }) {
     if (!precioRd.isFinite || precioRd <= 0) {
       return TarifaInteligenteResult(
@@ -137,6 +140,13 @@ abstract final class TarifaInteligenteService {
 
     // Hora pico/lluvia van por demanda unificada; aquí solo zona premium + km suave.
     var factorMercado = factorKm * factorZona;
+    final bool horaPicoFallback = incluirFactorHorarioMercado &&
+        RecargoCondicionesService.esHoraPico(momento);
+    if (incluirFactorHorarioMercado &&
+        factorHora > 1.0 &&
+        !horaPicoFallback) {
+      factorMercado *= factorHora;
+    }
     final double tope = zonaPremium != null
         ? TarifasDinamicasConfig.factorMaximoMercadoConPremium
         : TarifasDinamicasConfig.factorMaximoMercadoUrbano;
@@ -179,6 +189,9 @@ abstract final class TarifaInteligenteService {
         'factorHora': factorHora,
         'factorDistancia': factorKm,
         'factorDistanciaOmitido': !incluirFactorDistancia,
+        'factorHorarioEnMercado': incluirFactorHorarioMercado &&
+            factorHora > 1.0 &&
+            !horaPicoFallback,
         'factorZonaPremium': factorZona,
         if (zonaPremium != null) 'zonaPremiumId': zonaPremium.id,
         if (zonaPremium != null) 'zonaPremiumNombre': zonaPremium.nombre,

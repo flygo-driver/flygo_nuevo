@@ -89,6 +89,32 @@ service cloud.firestore {
       return isAuth() && rolUsuarioSesion() == "taxista";
     }
 
+  /// INTRANT (NT 001-2021): el cliente no puede marcar cumplimiento ni aprobar identidad.
+    function intrantCumpleIntocable() {
+      return !('intrantCumple' in request.resource.data) ||
+        request.resource.data.intrantCumple == resource.data.intrantCumple;
+    }
+
+    function intrantCesionSinEscaladaAdmin() {
+      return (
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['intrantCesionCuenta']) ||
+        (
+          (!(request.resource.data.intrantCesionCuenta.verificado == true) ||
+            resource.data.intrantCesionCuenta.verificado == true) &&
+          (request.resource.data.intrantCesionCuenta.estado != 'aprobado' ||
+            resource.data.intrantCesionCuenta.estado == 'aprobado')
+        )
+      );
+    }
+
+    function intrantEstadoRevisionSinAprobacionCliente() {
+      return (
+        !('intrantEstadoRevision' in request.resource.data) ||
+        request.resource.data.intrantEstadoRevision != 'aprobado' ||
+        resource.data.intrantEstadoRevision == 'aprobado'
+      );
+    }
+
     /// Chofer habilitado en el pool corporativo (lectura de logo/nombre empresa).
     function esChoferCorporativoAprobado() {
       return isTaxista() &&
@@ -1020,6 +1046,18 @@ service cloud.firestore {
         request.resource.data.negocioPromoVenceAt > request.time &&
         request.resource.data.negocioPromoVenceAt <
           request.time + duration.value(91, 'd');
+      allow update: if isOwner(uid) &&
+        (
+          resource.data.rol == 'taxista' ||
+          resource.data.rol == 'driver'
+        ) &&
+        intrantCumpleIntocable() &&
+        intrantCesionSinEscaladaAdmin() &&
+        intrantEstadoRevisionSinAprobacionCliente() &&
+        changedOnly([
+          'intrantCarnet', 'intrantDocumentos', 'intrantVehiculo', 'intrantCesionCuenta',
+          'intrantEstadoRevision', 'updatedAt', 'actualizadoEn'
+        ]);
       allow update: if isAdmin();
       allow delete: if isAdmin();
 
@@ -1597,7 +1635,13 @@ service cloud.firestore {
         docId != "promo_3x1" &&
         docId != "promociones" &&
         docId != "tarifas_tramos" &&
-        docId != "tarifas_dinamicas";
+        docId != "tarifas_dinamicas" &&
+        docId != "intrant";
+    }
+
+    match /config/intrant {
+      allow read: if isAuth();
+      allow create, update, delete: if isAdmin();
     }
 
     // Porcentaje global de comisión viaje efectivo (solo callable admin + Admin SDK).
@@ -2249,6 +2293,11 @@ service cloud.firestore {
       );
       allow create, update, delete: if false;
     }
+
+  match /intrant_padrones_historial/{id} {
+    allow read: if isAdmin();
+    allow write: if false;
+  }
 
     match /{document=**} {
       allow read, write: if false;

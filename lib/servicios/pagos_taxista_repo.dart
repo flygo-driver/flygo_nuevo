@@ -13,6 +13,7 @@ import 'pool_repo.dart';
 import 'package:flygo_nuevo/servicios/comision_prepago_config_service.dart';
 import 'finance_config_service.dart';
 import 'taxista_billetera_gira_prepago.dart';
+import 'taxista_comision_prepago_policy.dart';
 import 'taxista_prepago_ledger.dart';
 import '../utils/liquidacion_semanal_viaje.dart';
 import '../utils/metodo_pago_viaje.dart';
@@ -46,19 +47,11 @@ class PagosTaxistaRepo {
 
   /// Cierra o reabre `viajes_pool` del taxista según la bandera (misma regla que [TaxistaEntry]).
   /// Comisión efectivo acumulada (RD$) en `billeteras_taxista`.
-  static double comisionPendienteDesdeBilletera(Map<String, dynamic>? data) {
-    final v = data?['comisionPendiente'];
-    if (v == null) return 0;
-    if (v is num) return v.toDouble();
-    return double.tryParse(v.toString()) ?? 0;
-  }
+  static double comisionPendienteDesdeBilletera(Map<String, dynamic>? data) =>
+      TaxistaComisionPrepagoPolicy.comisionPendienteDesdeBilletera(data);
 
-  static double saldoPrepagoComisionDesdeBilletera(Map<String, dynamic>? data) {
-    final v = data?['saldoPrepagoComisionRd'];
-    if (v == null) return 0;
-    if (v is num) return v.toDouble();
-    return double.tryParse(v.toString()) ?? 0;
-  }
+  static double saldoPrepagoComisionDesdeBilletera(Map<String, dynamic>? data) =>
+      TaxistaComisionPrepagoPolicy.saldoPrepagoComisionDesdeBilletera(data);
 
   /// Monto de prepago **reservado** para giras por cupos en curso (no disponible hasta devolución/cierre).
   static double saldoReservadoParaGirasDesdeBilletera(Map<String, dynamic>? data) =>
@@ -84,9 +77,8 @@ class PagosTaxistaRepo {
   /// Mínimo de giras creadas en el mes para evaluar el ratio (evita bloqueo con 1–2 datos).
   static const int giraAbusoMinCreadasParaEvaluar = 3;
 
-  static bool primerViajeComisionGratisConsumido(Map<String, dynamic>? data) {
-    return data?['primerViajeComisionGratisConsumido'] == true;
-  }
+  static bool primerViajeComisionGratisConsumido(Map<String, dynamic>? data) =>
+      TaxistaComisionPrepagoPolicy.primerViajeComisionGratisConsumido(data);
 
   /// Deuda legacy en billetera (ya no sube con viajes nuevos): mismo tope que Cloud Functions.
   static const double umbralComisionLegacyBloqueoRd = 500;
@@ -203,18 +195,15 @@ class PagosTaxistaRepo {
     return double.parse(comisionPendienteRd.clamp(0, 1e9).toStringAsFixed(2));
   }
 
-  static double deudaPoolPendienteRdDesdeUsuario(Map<String, dynamic>? usuarioData) {
-    final v = usuarioData?['deudaPoolPendienteRd'];
-    if (v is num && v.isFinite) return v.toDouble();
-    return double.tryParse(v?.toString() ?? '') ?? 0;
-  }
+  static double deudaPoolPendienteRdDesdeUsuario(Map<String, dynamic>? usuarioData) =>
+      TaxistaComisionPrepagoPolicy.deudaPoolPendienteRdDesdeUsuario(usuarioData);
 
   /// Misma regla que [sumarDeudaPoolComisionPendienteAdmin] + umbral, usando snapshot en `usuarios`.
   static bool bloqueoPorDeudaPoolAdminDesdeUsuario(
-      Map<String, dynamic>? usuarioData) {
-    return deudaPoolPendienteRdDesdeUsuario(usuarioData) + 1e-9 >=
-        umbralDeudaPoolComisionAdminRd;
-  }
+          Map<String, dynamic>? usuarioData) =>
+      TaxistaComisionPrepagoPolicy.bloqueoPorDeudaPoolAdminDesdeUsuario(
+        usuarioData,
+      );
 
   /// Texto principal de pantalla “cuenta bloqueada”: prioridad semanal → legacy → prepago → pool → genérico.
   static String mensajeCuentaBloqueadaOperativo({
@@ -247,60 +236,28 @@ class PagosTaxistaRepo {
   static bool puedeOperarPrepagoDesdeSnapshots({
     Map<String, dynamic>? usuarioData,
     Map<String, dynamic>? billeData,
-  }) {
-    if (usuarioData == null) return false;
-    if (usuarioData['bloqueado'] == true) return false;
-    if (usuarioData['tienePagoPendiente'] == true) return false;
-    if (bloqueoOperativoPorComisionEfectivo(billeData)) return false;
-    if (bloqueoPorDeudaPoolAdminDesdeUsuario(usuarioData)) return false;
-    return true;
-  }
+  }) =>
+      TaxistaComisionPrepagoPolicy.puedeOperarPrepagoDesdeSnapshots(
+        usuarioData: usuarioData,
+        billeData: billeData,
+      );
 
   /// Misma regla que `bloqueoOperativoPrepago` en Cloud Functions.
   static bool bloqueoOperativoPorComisionEfectivo(
     Map<String, dynamic>? billeData, {
     double? minimoOperativoRd,
     bool? permitirViajeConPrepagoParcial,
-  }) {
-    final pend = comisionPendienteDesdeBilletera(billeData);
-    if (pend > 1e-6) return true;
-    if (!primerViajeComisionGratisConsumido(billeData)) return false;
-    final disp = saldoDisponiblePrepagoComisionDesdeBilletera(billeData);
-    final partial = permitirViajeConPrepagoParcial ??
-        ComisionPrepagoConfigService.permitirViajeConPrepagoParcial;
-    if (partial) {
-      return disp <= 1e-9;
-    }
-    final minimo = minimoOperativoRd ?? minSaldoPrepagoComisionRd;
-    return disp + 1e-9 < minimo;
-  }
+  }) =>
+      TaxistaComisionPrepagoPolicy.bloqueoOperativoPorComisionEfectivo(
+        billeData,
+        minimoOperativoRd: minimoOperativoRd,
+        permitirViajeConPrepagoParcial: permitirViajeConPrepagoParcial,
+      );
 
   /// Efectivo o transferencia al conductor: comisión desde prepago.
   /// Tarjeta / recaudo en cuenta RAI → liquidación semanal (RAI paga neto al taxista).
-  static bool viajeAplicaComisionPrepago(Map<String, dynamic> viajeData) {
-    if (viajeData['corporativo'] == true) return false;
-    if ((viajeData['recaudoDestino'] ?? '').toString() ==
-        'empresa_corporativa') {
-      return false;
-    }
-    if ((viajeData['canalAsignacion'] ?? '').toString() ==
-        'corporativo_fijo') {
-      return false;
-    }
-    if (viajeData['exentoBloqueoPrepago'] == true) return false;
-    if ((viajeData['categoria'] ?? '').toString().trim().toLowerCase() ==
-        'corporativo') {
-      return false;
-    }
-    final String tipo =
-        (viajeData['tipoServicio'] ?? 'normal').toString().trim().toLowerCase();
-    if (tipo == 'bola_ahorro') return false;
-    if (MetodoPagoViaje.viajeRecaudoEnCuentaRai(viajeData)) return false;
-    final String? metodo = viajeData['metodoPago']?.toString();
-    if (MetodoPagoViaje.esEfectivo(metodo)) return true;
-    if (MetodoPagoViaje.esTransferencia(metodo)) return true;
-    return (metodo ?? '').trim().isEmpty;
-  }
+  static bool viajeAplicaComisionPrepago(Map<String, dynamic> viajeData) =>
+      TaxistaComisionPrepagoPolicy.viajeAplicaComisionPrepago(viajeData);
 
   static bool viajeEsEfectivoParaComisionPrepago(
     Map<String, dynamic> viajeData,
@@ -377,58 +334,29 @@ class PagosTaxistaRepo {
   static double pctComisionDesdeViaje(
     Map<String, dynamic> viajeData,
     double globalPct,
-  ) {
-    final dynamic raw = viajeData['comisionPorcentaje'];
-    if (raw is num && raw.isFinite && raw > 0) {
-      final double v = raw.toDouble();
-      return v <= 1 ? v * 100 : v;
-    }
-    return globalPct;
-  }
+  ) =>
+      TaxistaComisionPrepagoPolicy.pctComisionDesdeViaje(viajeData, globalPct);
 
   static double comisionEstimadaRdDesdeViaje(
     Map<String, dynamic> viajeData, {
     double? pctComision,
-  }) {
-    final double total = totalNominalRdParaComision(viajeData);
-    if (total <= 0) return 0;
-    final double pct = pctComision ??
-        pctComisionDesdeViaje(
-          viajeData,
-          PlataformaEconomia.comisionViajePorcentaje,
-        );
-    return double.parse((total * (pct / 100)).toStringAsFixed(2));
-  }
+  }) =>
+      TaxistaComisionPrepagoPolicy.comisionEstimadaRdDesdeViaje(
+        viajeData,
+        pctComision: pctComision,
+      );
 
   /// Código de rechazo al aceptar viaje en efectivo sin prepago para la comisión estimada.
   static String? codigoRechazoPrepagoInsuficienteComisionViaje({
     required Map<String, dynamic>? billeData,
     required Map<String, dynamic> viajeData,
     double? pctComision,
-  }) {
-    if (ComisionPrepagoConfigService.permitirViajeConPrepagoParcial) {
-      return null;
-    }
-    // Turismo: aceptar → viaje → descontar prepago; el faltante va a comisionPendiente.
-    final String tipoSrv =
-        (viajeData['tipoServicio'] ?? '').toString().trim().toLowerCase();
-    if (!viajeAplicaComisionPrepago(viajeData)) return null;
-    final double pend = comisionPendienteDesdeBilletera(billeData);
-    final exigeComision15 = viajeEsNegocioAliadoReferido(viajeData);
-    if (!exigeComision15 &&
-        !primerViajeComisionGratisConsumido(billeData) &&
-        pend <= 1e-6) {
-      return null;
-    }
-    final double comision = comisionEstimadaRdDesdeViaje(
-      viajeData,
-      pctComision: pctComision,
-    );
-    if (comision <= 1e-6) return null;
-    final double disp = saldoDisponiblePrepagoComisionDesdeBilletera(billeData);
-    if (disp + 1e-9 >= comision) return null;
-    return 'prepago-insuficiente-comision-viaje';
-  }
+  }) =>
+      TaxistaComisionPrepagoPolicy.codigoRechazoPrepagoInsuficienteComisionViaje(
+        billeData: billeData,
+        viajeData: viajeData,
+        pctComision: pctComision,
+      );
 
   static String mensajePrepagoInsuficienteComisionViaje({
     required Map<String, dynamic> viajeData,
@@ -454,11 +382,11 @@ class PagosTaxistaRepo {
   static bool taxistaSinBloqueoPrepagoOperativo(
     Map<String, dynamic>? uData,
     Map<String, dynamic>? billeData,
-  ) {
-    if (uData != null && uData['tienePagoPendiente'] == true) return false;
-    if (bloqueoOperativoPorComisionEfectivo(billeData)) return false;
-    return true;
-  }
+  ) =>
+      TaxistaComisionPrepagoPolicy.taxistaSinBloqueoPrepagoOperativo(
+        uData,
+        billeData,
+      );
 
   /// Panel Mis pagos: mostrar recarga si aplica bloqueo operativo o aún hay deuda legacy > 0.
   static bool debeMostrarPanelRecargaComisionEfectivo(

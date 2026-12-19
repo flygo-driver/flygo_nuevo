@@ -35,9 +35,9 @@ class _TermsPolicyScreenState extends State<TermsPolicyScreen> {
         await LegalAcceptanceService.saveAcceptance(uid: uid);
       }
       if (!mounted) return;
-      if (widget.onAccepted != null) {
-        widget.onAccepted!.call();
-      } else if (widget.requireAcceptance) {
+      // Siempre navegar desde esta pantalla: el callback suele apuntar a un
+      // contexto ya desmontado (p. ej. AuthCheck reemplazado por pushAndRemoveUntil).
+      if (widget.requireAcceptance) {
         Navigator.of(context).pushNamedAndRemoveUntil(
           '/auth_check',
           (route) => false,
@@ -45,6 +45,7 @@ class _TermsPolicyScreenState extends State<TermsPolicyScreen> {
       } else {
         Navigator.of(context).maybePop();
       }
+      widget.onAccepted?.call();
     } catch (e) {
       if (!mounted) return;
       final String msg = e is StateError && (e.message?.isNotEmpty ?? false)

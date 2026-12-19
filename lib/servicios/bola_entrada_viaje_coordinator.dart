@@ -16,7 +16,11 @@ import 'package:flygo_nuevo/utils/calculos/estados.dart';
 import 'package:flygo_nuevo/servicios/cliente_shell_nav_bridge.dart';
 import 'package:flygo_nuevo/servicios/cliente_viaje_activo_gate.dart';
 import 'package:flygo_nuevo/servicios/navigation_service.dart';
+import 'package:flygo_nuevo/servicios/rai_local_read_cache.dart';
 import 'package:flygo_nuevo/servicios/viajes_repo.dart';
+import 'package:flygo_nuevo/shell/taxista_shell.dart';
+import 'package:flygo_nuevo/utils/viaje_pool_taxista_gate.dart';
+import 'package:flygo_nuevo/widgets/shell_tab_nav.dart';
 
 /// Única entrada de navegación operativa Bola (shell, tablero, post-acuerdo).
 abstract final class BolaEntradaViajeCoordinator {
@@ -174,7 +178,8 @@ abstract final class BolaEntradaViajeCoordinator {
               .doc(bolaId)
               .get(const GetOptions(source: Source.server));
       final Map<String, dynamic> bd = bolaSnap.data() ?? <String, dynamic>{};
-      final String uidTx = (bd['uidTaxista'] ?? '').toString().trim();
+      final String uidTx =
+          (bd['uidTaxista'] ?? bd['taxistaId'] ?? '').toString().trim();
       esTaxista = uid.isNotEmpty && uid == uidTx;
     } catch (_) {}
     await _irViajeEnCursoRai(
@@ -243,7 +248,9 @@ abstract final class BolaEntradaViajeCoordinator {
     }
 
     final String uid = (FirebaseAuth.instance.currentUser?.uid ?? '').trim();
-    final String uidTx = (bolaDoc['uidTaxista'] ?? '').toString().trim();
+    final String uidTx = (bolaDoc['uidTaxista'] ?? bolaDoc['taxistaId'] ?? '')
+        .toString()
+        .trim();
     final bool esTaxista = uid.isNotEmpty && uid == uidTx;
 
     final BolaModoOperativo modo =
@@ -451,19 +458,15 @@ abstract final class BolaEntradaViajeCoordinator {
       } catch (_) {}
     }
     if (viajeId == null || viajeId.trim().isEmpty) {
-      _log('_irViajeEnCursoRai: sin espejo bola=$bolaId');
-      final BuildContext? navCtx = nav.context;
-      if (navCtx != null && navCtx.mounted) {
-        ScaffoldMessenger.of(navCtx).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Aún sincronizando tu acuerdo Bola. Reintentá en unos segundos.',
-            ),
-            duration: Duration(seconds: 4),
-          ),
-        );
-      }
-      await NavigationService.clearAndGoBolaTablero(preNav: nav);
+      _log('_irViajeEnCursoRai: sin espejo bola=$bolaId → BolaPuebloViajeActivoPage');
+      await NavigationService.cerrarTableroBolaParaViajeOperativo(
+        nav: nav,
+        esTaxista: esTaxista,
+      );
+      await NavigationService.clearAndGoPage(
+        preNav: nav,
+        page: BolaPuebloViajeActivoPage(bolaId: bolaId),
+      );
       ActiveTripService.notificarRebuildShell();
       return;
     }
@@ -477,24 +480,79 @@ abstract final class BolaEntradaViajeCoordinator {
 
     ActiveTripService.mantenerOverlayViajeEnShell(const Duration(seconds: 90));
 
+    await NavigationService.cerrarTableroBolaParaViajeOperativo(
+      nav: nav,
+      esTaxista: esTaxista,
+    );
+
     if (esTaxista) {
-      ActiveTripService.bloquearShellTaxistaTrasAceptar(const Duration(seconds: 90));
+      final String vid = viajeId.trim();
       final String uid =
           (FirebaseAuth.instance.currentUser?.uid ?? '').trim();
+      ActiveTripService.registrarViajeOperativoTaxista(vid);
+      ActiveTripService.bloquearShellTaxistaTrasAceptar(
+        const Duration(minutes: 3),
+        viajeId: vid,
+      );
+      ActiveTripService.mantenerOverlayViajeEnShell(const Duration(minutes: 30));
       if (uid.isNotEmpty) {
+        unawaited(RaiLocalReadCache.rememberActiveTripId(uid, vid));
+      }
+      ShellTabController.taxistaIrARecibir();
+
+      Map<String, dynamic>? vd;
+      if (vid.isNotEmpty) {
+        vd = await ViajesRepo.refrescarDocViajeEspejoBola(viajeId: vid);
+        vd ??= await _cargarViajeEspejoServer(viajeId: vid);
+      }
+
+      if (uid.isNotEmpty && vid.isNotEmpty) {
         await NavigationService.esperarViajeAsignadoAlTaxista(
-          viajeId: viajeId,
+          viajeId: vid,
           uidTaxista: uid,
-          timeout: const Duration(seconds: 10),
+          timeout: const Duration(seconds: 12),
         );
-        await NavigationService.irAViajeEnCursoTaxistaTrasAceptar(
-          viajeId: viajeId,
-          uidTaxista: uid,
+      }
+
+      final bool listoViajeEnCursoRai = vd != null &&
+          vd.isNotEmpty &&
+          uid.isNotEmpty &&
+          !ViajePoolTaxistaGate.debeUsarFlujoBolaPuebloEnLugarDeViajeEnCurso(
+            vd,
+          ) &&
+          ViajesRepo.viajeVisibleEnCursoTaxista(vd, uid);
+
+      if (!listoViajeEnCursoRai) {
+        _log(
+          '_irViajeEnCursoRai taxista → BolaPuebloViajeActivoPage '
+          '(espejo/sync recogida)',
+        );
+        await NavigationService.clearAndGoPage(
           preNav: nav,
+          page: BolaPuebloViajeActivoPage(bolaId: bolaId),
+        );
+        ActiveTripService.notificarRebuildShell();
+        return;
+      }
+
+      if (uid.isNotEmpty) {
+        await NavigationService.irAViajeEnCursoTaxistaTrasAceptar(
+          viajeId: vid,
+          uidTaxista: uid,
+          preNav: NavigationService.navigatorKey.currentState ?? nav,
+        );
+        await NavigationService.esperarViajeVisibleTaxistaEnCurso(
+          viajeId: vid,
+          uidTaxista: uid,
+          timeout: const Duration(seconds: 8),
         );
       } else {
         await NavigationService.clearAndGoViajeEnCursoTaxista(preNav: nav);
       }
+      ActiveTripService.bloquearShellTaxistaTrasAceptar(
+        const Duration(minutes: 3),
+        viajeId: vid,
+      );
       ActiveTripService.notificarRebuildShell();
       return;
     }

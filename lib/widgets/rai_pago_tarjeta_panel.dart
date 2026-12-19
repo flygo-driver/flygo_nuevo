@@ -1,11 +1,14 @@
+import 'dart:async';
+
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'package:flygo_nuevo/design_system/rai_ds_colors.dart';
+import 'package:flygo_nuevo/servicios/azul_viaje_pago_coordinator.dart';
+import 'package:flygo_nuevo/servicios/azul_viaje_pago_policy.dart';
 import 'package:flygo_nuevo/servicios/cliente_deuda_tarjeta_regularizar.dart';
-import 'package:flygo_nuevo/servicios/finance_config_service.dart';
 import 'package:flygo_nuevo/servicios/pagos/azul_payment_service.dart';
 import 'package:flygo_nuevo/utils/formatos_moneda.dart';
 import 'package:flygo_nuevo/utils/metodo_pago_viaje.dart';
@@ -42,8 +45,17 @@ class _RaiPagoTarjetaPanelState extends State<RaiPagoTarjetaPanel>
   bool _cargando = false;
   bool _verificando = false;
   bool _cambiandoEfectivo = false;
+  /// Hasta que el stream del viaje refleje `verificado` tras volver de AZUL.
+  bool _pagoConfirmadoUi = false;
 
-  bool get _pagado => MetodoPagoViaje.tarjetaPagadoVerificado(widget.viajeData);
+  bool get _pagado => AzulViajePagoPolicy.capturadoEnDocumento(widget.viajeData);
+
+  bool get _mostrarComoPagado => AzulViajePagoPolicy.capturadoParaUi(
+        widget.viajeData,
+        confirmadoLocalTrasVerify: _pagoConfirmadoUi,
+      );
+
+  bool get _cobroHabilitado => PagoTarjetaClienteGate.cobroHabilitado;
 
   bool get _fallido => MetodoPagoViaje.tarjetaPagoFallido(widget.viajeData);
 
@@ -60,6 +72,26 @@ class _RaiPagoTarjetaPanelState extends State<RaiPagoTarjetaPanel>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (AzulViajePagoPolicy.debeReconciliarAlResume(
+      viajeId: widget.viajeId,
+      viajeData: widget.viajeData,
+      viajePagoEnCursoId: AzulPaymentService.viajePagoEnCursoId,
+      confirmadoLocalTrasVerify: _pagoConfirmadoUi,
+      reconciliacionEnCurso: false,
+    )) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(_verificarPagoAlVolver());
+      });
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant RaiPagoTarjetaPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_pagado) {
+      _pagoConfirmadoUi = false;
+      AzulViajePagoCoordinator.limpiarTrasCaptura(widget.viajeId);
+    }
   }
 
   @override
@@ -70,41 +102,40 @@ class _RaiPagoTarjetaPanelState extends State<RaiPagoTarjetaPanel>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && !_pagado && !_verificando) {
-      _verificarPagoAlVolver();
+    if (state == AppLifecycleState.resumed &&
+        AzulViajePagoPolicy.debeReconciliarAlResume(
+          viajeId: widget.viajeId,
+          viajeData: widget.viajeData,
+          viajePagoEnCursoId: AzulPaymentService.viajePagoEnCursoId,
+          confirmadoLocalTrasVerify: _pagoConfirmadoUi,
+          reconciliacionEnCurso: _verificando,
+        )) {
+      unawaited(_verificarPagoAlVolver());
     }
   }
 
+  Future<void> _marcarPagoConfirmado({String? mensaje}) async {
+    if (!mounted) return;
+    setState(() => _pagoConfirmadoUi = true);
+    AzulViajePagoCoordinator.limpiarTrasCaptura(widget.viajeId);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(mensaje ?? 'Pago con tarjeta confirmado.'),
+        backgroundColor: Colors.green,
+      ),
+    );
+  }
+
   Future<void> _verificarPagoAlVolver() async {
-    if (!FinanceConfigService.pagosConTarjetaAzulHabilitados) return;
+    if (_mostrarComoPagado || _verificando) return;
     _verificando = true;
     try {
-      final res = await AzulPaymentService.verifyPayment(
-        viajeId: widget.viajeId,
-      );
-      if (!mounted) return;
-      final captured = res['captured'] == true ||
-          res['reconciled'] == true ||
-          res['estadoPago']?.toString().toLowerCase() == 'verificado';
-      if (kDebugMode) {
-        debugPrint(
-          '[AZUL] resume verify viajeId=${widget.viajeId} res=$res',
-        );
+      final res =
+          await AzulViajePagoCoordinator.reconciliarViaje(widget.viajeId);
+      if (!mounted || res.omitido) return;
+      if (res.capturado) {
+        await _marcarPagoConfirmado();
       }
-      if (captured) {
-        AzulPaymentService.limpiarViajePagoEnCurso(widget.viajeId);
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Pago con tarjeta confirmado.'),
-            backgroundColor: Colors.green,
-          ),
-        );
-      }
-    } catch (e) {
-      if (kDebugMode) {
-        debugPrint('[AZUL] resume verify error viajeId=${widget.viajeId} $e');
-      }
-      // Silencioso: el stream del viaje actualizará si AZUL ya capturó.
     } finally {
       _verificando = false;
     }
@@ -112,51 +143,86 @@ class _RaiPagoTarjetaPanelState extends State<RaiPagoTarjetaPanel>
 
   Future<void> _pagarConAzul() async {
     if (_cargando) return;
-    if (!PagoTarjetaClienteGate.cobroHabilitado) {
+    if (!AzulViajePagoPolicy.permiteNuevaSesionPasarela(
+      viajeData: widget.viajeData,
+      confirmadoLocalTrasVerify: _pagoConfirmadoUi,
+    )) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            AzulViajePagoPolicy.mensajeCobroYaConfirmado(),
+          ),
+          backgroundColor: Colors.green,
+        ),
+      );
+      return;
+    }
+    if (!_cobroHabilitado) {
       await PagoTarjetaClienteGate.avisarEnDesarrollo(context);
       return;
     }
     setState(() => _cargando = true);
     try {
-      final res = await AzulPaymentService.createSession(viajeId: widget.viajeId);
+      final res = await AzulViajePagoCoordinator.iniciarPagoViaje(
+        viajeId: widget.viajeId,
+        viajeData: widget.viajeData,
+        confirmadoLocalTrasVerify: _pagoConfirmadoUi,
+      );
       if (!mounted) return;
-      AzulPaymentService.logSessionResult('_pagarConAzul', res);
-      if (res.omitido) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Pagos con tarjeta aún no activos (flag OFF).'),
-            backgroundColor: Colors.orange,
-          ),
-        );
-        return;
-      }
-      if (res.notConfigured) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              res.message ??
-                  'AZUL cableado: falta configurar credenciales en servidor.',
-            ),
-            backgroundColor: Colors.orange,
-          ),
-        );
-        return;
-      }
-      final url = res.launchUrl ?? '';
-      if (url.isNotEmpty) {
-        AzulPaymentService.registrarViajePagoEnCurso(widget.viajeId);
-        final uri = Uri.parse(url);
-        if (await canLaunchUrl(uri)) {
-          await launchUrl(uri, mode: LaunchMode.externalApplication);
-        } else if (mounted) {
+
+      switch (res.tipo) {
+        case AzulIniciarPagoViajeTipo.yaPagado:
+          await _marcarPagoConfirmado(mensaje: res.mensaje);
+          return;
+        case AzulIniciarPagoViajeTipo.bloqueadoSesion:
+          await PagoTarjetaClienteGate.avisarEnDesarrollo(context);
+          return;
+        case AzulIniciarPagoViajeTipo.omitido:
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
-              content: Text('No se pudo abrir el navegador para el pago.'),
+              content: Text('Pagos con tarjeta aún no activos (flag OFF).'),
               backgroundColor: Colors.orange,
             ),
           );
           return;
-        }
+        case AzulIniciarPagoViajeTipo.noConfigurado:
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                res.mensaje ??
+                    'AZUL cableado: falta configurar credenciales en servidor.',
+              ),
+              backgroundColor: Colors.orange,
+            ),
+          );
+          return;
+        case AzulIniciarPagoViajeTipo.sinUrl:
+          return;
+        case AzulIniciarPagoViajeTipo.error:
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Error AZUL: ${res.error}'),
+              backgroundColor: Colors.red,
+            ),
+          );
+          return;
+        case AzulIniciarPagoViajeTipo.listoPasarela:
+          break;
+      }
+
+      final url = res.launchUrl ?? '';
+      AzulViajePagoCoordinator.registrarIdaAPasarela(widget.viajeId);
+      final uri = Uri.parse(url);
+      if (await canLaunchUrl(uri)) {
+        await launchUrl(uri, mode: LaunchMode.externalApplication);
+      } else if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('No se pudo abrir el navegador para el pago.'),
+            backgroundColor: Colors.orange,
+          ),
+        );
+        return;
       }
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -169,16 +235,6 @@ class _RaiPagoTarjetaPanelState extends State<RaiPagoTarjetaPanel>
           backgroundColor: Colors.green,
           duration: const Duration(seconds: 5),
         ),
-      );
-    } catch (e, st) {
-      if (kDebugMode) {
-        debugPrint(
-          '[AZUL] _pagarConAzul excepción viajeId=${widget.viajeId} $e\n$st',
-        );
-      }
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Error AZUL: $e'), backgroundColor: Colors.red),
       );
     } finally {
       if (mounted) setState(() => _cargando = false);
@@ -254,7 +310,12 @@ class _RaiPagoTarjetaPanelState extends State<RaiPagoTarjetaPanel>
     final cs = Theme.of(context).colorScheme;
     final bool dark = widget.fondoOscuro ||
         Theme.of(context).brightness == Brightness.dark;
-    final habilitado = PagoTarjetaClienteGate.cobroHabilitado;
+    final habilitado = _cobroHabilitado;
+    final mostrarBotonCobro = AzulViajePagoPolicy.debeMostrarBotonCobro(
+      viajeData: widget.viajeData,
+      cobroSesionHabilitado: habilitado,
+      confirmadoLocalTrasVerify: _pagoConfirmadoUi,
+    );
     final Color accent = widget.modoViajeEnCurso
         ? RaiDsColors.neon
         : (dark ? RaiDsColors.neonSoft : cs.primary);
@@ -325,7 +386,7 @@ class _RaiPagoTarjetaPanelState extends State<RaiPagoTarjetaPanel>
                           ),
                         ),
                         child: Icon(
-                          _pagado
+                          _mostrarComoPagado
                               ? Icons.check_circle_outline_rounded
                               : Icons.credit_card_rounded,
                           color: accent,
@@ -407,7 +468,7 @@ class _RaiPagoTarjetaPanelState extends State<RaiPagoTarjetaPanel>
                     ),
                   ),
                   const SizedBox(height: 12),
-                  if (_pagado)
+                  if (_mostrarComoPagado)
                     _StatusBanner(
                       icon: Icons.verified_rounded,
                       color: RaiDsColors.neon,
@@ -443,7 +504,7 @@ class _RaiPagoTarjetaPanelState extends State<RaiPagoTarjetaPanel>
                           ? 'Estás a bordo: pagá antes de llegar. Se abre la pasarela AZUL en el navegador y volvés a la app al terminar.'
                           : 'Pagá con crédito o débito. Recibirás recibo digital en RD\$.',
                     ),
-                  if (!_pagado && habilitado) ...[
+                  if (mostrarBotonCobro) ...[
                     const SizedBox(height: 12),
                     _PaymentStepsRow(dark: dark),
                   ],
@@ -452,7 +513,7 @@ class _RaiPagoTarjetaPanelState extends State<RaiPagoTarjetaPanel>
                     compact: true,
                     darkSurface: dark,
                   ),
-                  if (!_pagado && habilitado) ...[
+                  if (mostrarBotonCobro) ...[
                     const SizedBox(height: 14),
                     _PayButton(
                       loading: _cargando,

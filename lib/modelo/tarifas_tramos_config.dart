@@ -89,15 +89,15 @@ class TarifasTramosConfig {
         distanciaMaximaCotizableKm: distanciaMaximaDefaultKm,
         porVehiculo: <String, List<double>>{
           'Carro': TarifaModeloNacionalRd.porKmCarro,
-          'Jeepeta': <double>[29, 27, 25, 29, 35],
-          'Minivan': <double>[31, 29, 27, 32, 38],
-          'Minibús': <double>[34, 48, 56, 66, 78],
-          'AutobusGuagua': <double>[42, 55, 65, 78, 92],
+          'Jeepeta': TarifaModeloNacionalRd.porKmJeepeta,
+          'Minivan': TarifaModeloNacionalRd.porKmMinivan,
+          'Minibús': TarifaModeloNacionalRd.porKmMinibus,
+          'AutobusGuagua': TarifaModeloNacionalRd.porKmGuagua,
           'motor': TarifaModeloNacionalRd.porKmMotor,
           'carro': TarifaModeloNacionalRd.porKmCarro,
-          'jeepeta': <double>[29, 27, 25, 29, 35],
-          'minivan': <double>[31, 29, 27, 32, 38],
-          'bus': <double>[42, 55, 65, 78, 92],
+          'jeepeta': TarifaModeloNacionalRd.porKmJeepeta,
+          'minivan': TarifaModeloNacionalRd.porKmMinivan,
+          'bus': TarifaModeloNacionalRd.porKmGuagua,
         },
       );
 

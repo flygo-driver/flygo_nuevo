@@ -14,6 +14,7 @@ import 'package:flygo_nuevo/servicios/corporativo_taxista_service.dart';
 import 'package:flygo_nuevo/servicios/navigation_service.dart';
 import 'package:flygo_nuevo/servicios/pagos_taxista_repo.dart';
 import 'package:flygo_nuevo/servicios/taxista_operacion_gate.dart';
+import 'package:flygo_nuevo/servicios/taxista_post_viaje_policy.dart';
 import 'package:flygo_nuevo/servicios/taxista_registro_perfil_data.dart';
 import 'package:flygo_nuevo/servicios/viajes_repo.dart';
 import 'package:flygo_nuevo/utils/calculos/estados.dart';
@@ -23,6 +24,27 @@ import 'package:flygo_nuevo/utils/viaje_pool_taxista_gate.dart';
 /// el taxista no puede operar en pool (aceptar viaje, etc.).
 abstract final class TaxistaOperacionNav {
   TaxistaOperacionNav._();
+
+  /// `true` si bloqueó (mostró SnackBar). Usar antes de aceptar o encolar viaje.
+  static Future<bool> bloquearSiPostViajePendiente(BuildContext context) async {
+    final TaxistaPostViajeDecision decision =
+        await TaxistaPostViajePolicy.evaluarActual();
+    if (decision.permitido) return false;
+    if (!context.mounted) return true;
+    final TaxistaPostViajeBloqueoMotivo? motivo = decision.motivo;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          motivo == null
+              ? 'Cerrá el comprobante del viaje anterior antes de continuar.'
+              : TaxistaPostViajePolicy.mensajeUsuario(motivo),
+        ),
+        backgroundColor: Colors.deepOrange,
+        duration: const Duration(seconds: 6),
+      ),
+    );
+    return true;
+  }
 
   static bool _codigoRequierePantallaCorreccion(String codigo) {
     switch (codigo) {

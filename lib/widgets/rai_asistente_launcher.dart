@@ -21,6 +21,7 @@ class RaiAsistenteLauncher {
   static ProgramarViaje _programarViajeDesdeAsistente({
     String? tipoServicio,
     DetalleLugar? destino,
+    String? tipoVehiculo,
   }) {
     return ProgramarViaje(
       modoAhora: true,
@@ -28,6 +29,7 @@ class RaiAsistenteLauncher {
       destinoPrecargado: destino?.displayLabel,
       latDestinoPrecargado: destino?.lat,
       lonDestinoPrecargado: destino?.lon,
+      tipoVehiculoPrecargado: tipoVehiculo,
     );
   }
 
@@ -35,6 +37,7 @@ class RaiAsistenteLauncher {
     BuildContext context,
     RaiAsistenteAction action, {
     DetalleLugar? destino,
+    String? tipoVehiculo,
   }) async {
     if (!context.mounted) return;
 
@@ -51,6 +54,7 @@ class RaiAsistenteLauncher {
           _programarViajeDesdeAsistente(
             tipoServicio: 'motor',
             destino: destino,
+            tipoVehiculo: null,
           ),
         );
         break;
@@ -63,7 +67,10 @@ class RaiAsistenteLauncher {
         if (!context.mounted) return;
         await NavigationService.pushEnTabShell(
           context,
-          _programarViajeDesdeAsistente(destino: destino),
+          _programarViajeDesdeAsistente(
+            destino: destino,
+            tipoVehiculo: tipoVehiculo,
+          ),
         );
         break;
       case RaiAsistenteAction.openTurismo:
@@ -121,7 +128,10 @@ class RaiAsistenteLauncher {
           if (!context.mounted) return;
           await NavigationService.pushEnTabShell(
             context,
-            _programarViajeDesdeAsistente(destino: destino),
+            _programarViajeDesdeAsistente(
+              destino: destino,
+              tipoVehiculo: tipoVehiculo,
+            ),
           );
         }
         break;

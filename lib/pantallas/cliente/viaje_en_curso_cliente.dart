@@ -54,6 +54,7 @@ import 'package:flygo_nuevo/servicios/drivers_location_nearby_config.dart';
 import 'package:flygo_nuevo/servicios/drivers_location_nearby_repo.dart';
 import 'package:flygo_nuevo/servicios/gps_service.dart';
 import 'package:flygo_nuevo/widgets/cliente_espera_taxista_panel.dart';
+import 'package:flygo_nuevo/widgets/cliente/cliente_espera_turismo_chofer_panel.dart';
 import 'package:flygo_nuevo/widgets/cliente_viaje_conductor_asignado_panel.dart';
 import 'package:flygo_nuevo/widgets/cliente_viaje_espera_cronometro.dart';
 import 'package:flygo_nuevo/widgets/cliente_viaje_live_conductores.dart';
@@ -1679,8 +1680,7 @@ class _ViajeEnCursoClienteState extends State<ViajeEnCursoCliente>
         (estadoBase == EstadosViaje.pendiente ||
             estadoBase == EstadosViaje.pendientePago);
     final bool turismoSinConductor = v.esTurismo &&
-        v.uidTaxista.isEmpty &&
-        !widget.delegarEsperaTurismoAlRouter;
+        (v.uidTaxista.isEmpty || !v.aceptado);
     final bool fasePickup = v.uidTaxista.isNotEmpty &&
         !faseAbordoPin &&
         !codigoVerificado &&
@@ -2522,9 +2522,8 @@ class _ViajeEnCursoClienteState extends State<ViajeEnCursoCliente>
           !v.codigoVerificado &&
         (estadoBase == EstadosViaje.aceptado ||
               estadoBase == EstadosViaje.enCaminoPickup),
-      esperandoConductor: v.uidTaxista.isEmpty &&
-          (estadoBase == EstadosViaje.pendiente ||
-              estadoBase == EstadosViaje.pendientePago),
+      esperandoConductor:
+          _clienteEsperandoChoferEnSheet(v: v, estadoBase: estadoBase),
     );
   }
 
@@ -5281,6 +5280,31 @@ class _ViajeEnCursoClienteState extends State<ViajeEnCursoCliente>
     await _salirTrasCancelacionExitosa();
   }
 
+  bool _clienteEsperandoChoferEnSheet({
+    required Viaje v,
+    required String estadoBase,
+    Map<String, dynamic>? data,
+  }) {
+    if (v.esTurismo) {
+      final Map<String, dynamic> doc = data ??
+          <String, dynamic>{
+            'tipoServicio': v.tipoServicio,
+            'estado': estadoBase,
+            'uidTaxista': v.uidTaxista,
+            'taxistaId': v.uidTaxista,
+            'aceptado': v.aceptado,
+            'completado': false,
+            'esAhora': v.esAhora,
+            'programado': v.programado,
+          };
+      return AsignacionTurismoRepo.viajeTurismoEsperandoChofer(doc);
+    }
+    return v.uidTaxista.isEmpty &&
+        (estadoBase == EstadosViaje.pendiente ||
+            estadoBase == EstadosViaje.pendientePago ||
+            estadoBase == 'pendiente_admin');
+  }
+
   // Watch viaje doc
   void _stopTurismoReasignacionTimer() {
     _turismoReasignacionTimer?.cancel();
@@ -5289,7 +5313,7 @@ class _ViajeEnCursoClienteState extends State<ViajeEnCursoCliente>
   }
 
   void _syncTurismoReasignacion(String viajeId, Map<String, dynamic> d) {
-    if (ClientePantallaViajeActivo.debeMostrarEsperaTurismo(d)) {
+    if (!AsignacionTurismoRepo.viajeTurismoEsperandoChofer(d)) {
       _stopTurismoReasignacionTimer();
       return;
     }
@@ -7867,12 +7891,14 @@ return PopScope(
                         mostrarCodigoCliente: mostrarCodigoCliente,
                       );
 
-                      final bool esperandoConductor = v.uidTaxista.isEmpty &&
-                          (estadoBase == EstadosViaje.pendiente ||
-                              estadoBase == EstadosViaje.pendientePago ||
-                            estadoBase == 'pendiente_admin' ||
-                            (v.esTurismo &&
-                                !widget.delegarEsperaTurismoAlRouter));
+                      final bool esperandoConductor =
+                          _clienteEsperandoChoferEnSheet(
+                        v: v,
+                        estadoBase: estadoBase,
+                        data: data,
+                      );
+                      final bool esperandoChoferTurismo = v.esTurismo &&
+                          esperandoConductor;
                       final bool panelConductorAsignado =
                           v.uidTaxista.isNotEmpty &&
                               !EstadosViaje.esTerminal(estadoEfectivo);
@@ -9070,6 +9096,13 @@ return PopScope(
                                             driversSortedMapa.length,
                                         docsOrdenados: driversSortedMapa,
                                         fotoPorUid: _driverFotoPorUid,
+                                        inicioEspera: inicioEsperaBusqueda,
+                                      ),
+
+                                    if (esperandoChoferTurismo)
+                                      ClienteEsperaTurismoChoferPanel(
+                                        viajeId: v.id,
+                                        viajeData: data,
                                         inicioEspera: inicioEsperaBusqueda,
                                       ),
 

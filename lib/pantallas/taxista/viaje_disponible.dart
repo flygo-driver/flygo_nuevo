@@ -29,6 +29,7 @@ import 'package:flygo_nuevo/servicios/active_trip_service.dart';
 import 'package:flygo_nuevo/servicios/navigation_service.dart';
 import 'package:flygo_nuevo/servicios/pagos_taxista_repo.dart';
 import 'package:flygo_nuevo/servicios/pool_timbre_reentrada_guard.dart';
+import 'package:flygo_nuevo/servicios/pool_timbre_session_guard.dart';
 import 'package:flygo_nuevo/servicios/taxista_pool_timbre_coalesce.dart';
 import 'package:flygo_nuevo/servicios/taxista_pool_timbre_dedupe.dart';
 import 'package:flygo_nuevo/navegacion/taxista_finanzas_nav.dart';
@@ -50,6 +51,9 @@ import 'package:flygo_nuevo/widgets/rai_pool_offline_hint.dart';
 import 'package:flygo_nuevo/navegacion/taxista_operacion_nav.dart';
 import 'package:flygo_nuevo/servicios/taxista_operacion_gate.dart';
 import 'package:flygo_nuevo/pantallas/taxista/completar_vehiculo_taxista.dart';
+import 'package:flygo_nuevo/servicios/intrant_taxista_service.dart';
+import 'package:flygo_nuevo/widgets/taxista/intrant_bloqueo_banner.dart';
+import 'package:flygo_nuevo/widgets/taxista_recibo_pendiente_banner.dart';
 
 class _Item {
   final Viaje v;
@@ -254,6 +258,20 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
   bool _ubicacionActualizacionIniciada = false;
   DateTime? _ultimaPersistenciaUbicacion;
 
+  void _syncPestanaCompartidosBolaTimbre() {
+    if (_sinCompartidos) {
+      PoolTimbreSessionGuard.marcarPestanaCompartidosBolaAbierta(false);
+      return;
+    }
+    final bool enTabViajes = ShellTabController.taxistaIndex.value ==
+        ShellTabController.taxistaTabViajes;
+    PoolTimbreSessionGuard.marcarPestanaCompartidosBolaAbierta(
+      enTabViajes && _tabLogico == 0,
+    );
+  }
+
+  void _onTaxistaShellTabForBolaTimbre() => _syncPestanaCompartidosBolaTimbre();
+
   void _onTaxistaPoolSubTabRequest() {
     final int? destino = ShellTabController.taxistaPoolSubTab.value;
     if (destino == null || !mounted) return;
@@ -287,6 +305,10 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
     ShellTabController.taxistaPoolSubTab.addListener(_onTaxistaPoolSubTabRequest);
     ShellTabController.taxistaPoolSembrarSinTimbreTick
         .addListener(_onSembrarPoolSinTimbreTrasFinalizar);
+    ShellTabController.taxistaIndex.addListener(_onTaxistaShellTabForBolaTimbre);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _syncPestanaCompartidosBolaTimbre();
+    });
 
     FirebaseAuth.instance.currentUser?.getIdToken(true);
 
@@ -503,6 +525,9 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
         .removeListener(_onTaxistaPoolSubTabRequest);
     ShellTabController.taxistaPoolSembrarSinTimbreTick
         .removeListener(_onSembrarPoolSinTimbreTrasFinalizar);
+    ShellTabController.taxistaIndex
+        .removeListener(_onTaxistaShellTabForBolaTimbre);
+    PoolTimbreSessionGuard.marcarPestanaCompartidosBolaAbierta(false);
     _tabPool.removeListener(_onPoolTabChanged);
     _tabPool.dispose();
     WidgetsBinding.instance.removeObserver(this);
@@ -534,6 +559,7 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
 
   void _onPoolTabChanged() {
     if (_tabPool.indexIsChanging || !mounted) return;
+    _syncPestanaCompartidosBolaTimbre();
     // Solo marcar vistas: el timbre suena con viajes nuevos en el stream, no al cambiar pestaña.
     unawaited(_marcarOfertasTabVistasSinTimbre(_tabPool.index));
   }
@@ -721,6 +747,7 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
     // Bola (tab 0): solo si esa pestaña está activa (o sin compartidos).
     // AHORA y PROGRAMADOS suenan siempre, aunque el taxista esté en otra sub-pestaña.
     if (tabIndex == 0) {
+      if (!PoolTimbreSessionGuard.timbreBolaPoolPermitido) return;
       final bool tabActivo = _tabLogico == 0 || _sinCompartidos;
       if (!tabActivo) return;
     }
@@ -1112,9 +1139,10 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
       await _procesarNuevasOfertasEnTabActivo(2, myUid, nuevas);
     });
 
+    // Stream siempre activo (COMPARTIDOS oculto → timbre Bola solo con tablero abierto vía guard).
     _subTimbreBola = BolaPuebloRepo.streamTablero().listen((snap) async {
       _snapTimbreBola = snap;
-      _refrescarListaPoolUi();
+      if (!_sinCompartidos) _refrescarListaPoolUi();
       if (!_appEnForeground) return;
       final myUid = FirebaseAuth.instance.currentUser?.uid ?? '';
       if (myUid.isEmpty) return;
@@ -1209,7 +1237,10 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
     )) {
       return true;
     }
-    return _esViajeEspejoBolaEnVentana(data, myUid);
+    if (_esViajeEspejoBolaEnVentana(data, myUid)) {
+      return PoolTimbreSessionGuard.timbreBolaPoolPermitido;
+    }
+    return false;
   }
 
   /// Misma clave que el tablero `bola_{id}` para no doblar timbre si llega espejo + publicación.
@@ -1362,6 +1393,9 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
           backgroundColor: Colors.orangeAccent,
         ),
       );
+      return;
+    }
+    if (await TaxistaOperacionNav.bloquearSiPostViajePendiente(context)) {
       return;
     }
     if (_aceptandoIds.contains(v.id)) return;
@@ -1900,20 +1934,34 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
     required bool disponible,
     required bool disponibilidadCargando,
     required bool usarFallbackIndice,
+    Map<String, dynamic>? userData,
   }) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _buildPoolScrollHeader(
-          uidTaxista: uidTaxista,
-          bloqueadoPago: bloqueadoPago,
-          deudaSemanal: deudaSemanal,
-          disponible: disponible,
-          disponibilidadCargando: disponibilidadCargando,
-        ),
-        _bannerFallback(usarFallbackIndice),
-        _buildColaSiguienteBanner(uidTaxista),
-      ],
+    return StreamBuilder<fs.DocumentSnapshot<Map<String, dynamic>>>(
+      stream: IntrantTaxistaService.streamConfig(),
+      builder: (context, intrantCfgSnap) {
+        final bloqueoIntrant = IntrantTaxistaService.bloqueoActivoDesdeSnapshot(
+          intrantCfgSnap.data,
+        );
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _buildPoolScrollHeader(
+              uidTaxista: uidTaxista,
+              bloqueadoPago: bloqueadoPago,
+              deudaSemanal: deudaSemanal,
+              disponible: disponible,
+              disponibilidadCargando: disponibilidadCargando,
+            ),
+            _bannerFallback(usarFallbackIndice),
+            IntrantBloqueoBanner(
+              userData: userData,
+              intrantBloqueoActivo: bloqueoIntrant,
+            ),
+            _buildColaSiguienteBanner(uidTaxista),
+            const TaxistaReciboPendienteBanner(),
+          ],
+        );
+      },
     );
   }
 
@@ -1974,6 +2022,7 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
     required String tipoVehiculoConductor,
     required double latTaxista,
     required double lonTaxista,
+    required bool intrantBloqueaAceptar,
   }) {
     final listaAhora = _buildLista(
       stream: streamAhora,
@@ -1989,6 +2038,7 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
       lonTaxista: lonTaxista,
       poolModoConductor: poolModo,
       tipoVehiculoConductor: tipoVehiculoConductor,
+      intrantBloqueaAceptar: intrantBloqueaAceptar,
     );
     final listaProg = _buildLista(
       stream: streamProg,
@@ -2004,6 +2054,7 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
       lonTaxista: lonTaxista,
       poolModoConductor: poolModo,
       tipoVehiculoConductor: tipoVehiculoConductor,
+      intrantBloqueaAceptar: intrantBloqueaAceptar,
     );
     if (_sinCompartidos) {
       return [listaAhora, listaProg];
@@ -2331,6 +2382,7 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
     required String poolModoConductor,
     String tipoVehiculoConductor = '',
     bool nestedScrollChild = false,
+    bool intrantBloqueaAceptar = false,
   }) {
     final String poolNotaVehiculo =
         ViajePoolTaxistaGate.notaFiltroTipoVehiculoConductor(
@@ -2901,7 +2953,8 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
                             onPressed: (aceptando ||
                                     disponibilidadCargando ||
                                     !disponible ||
-                                    !puedeAceptar)
+                                    !puedeAceptar ||
+                                    intrantBloqueaAceptar)
                                 ? null
                                 : () =>
                                     _aceptarViaje(v, disponible: disponible),
@@ -2924,11 +2977,13 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
                             label: Text(
                               aceptando
                                   ? "Aceptando..."
-                                  : (!disponible
-                                      ? "No disponible"
-                                      : (!esAhora && !puedeAceptar
-                                          ? "En ${acceptAfter.difference(DateTime.now()).inMinutes} min"
-                                          : "Aceptar")),
+                                  : (intrantBloqueaAceptar
+                                      ? "INTRANT requerido"
+                                      : (!disponible
+                                          ? "No disponible"
+                                          : (!esAhora && !puedeAceptar
+                                              ? "En ${acceptAfter.difference(DateTime.now()).inMinutes} min"
+                                              : "Aceptar"))),
                               style: const TextStyle(
                                 color: Colors.white,
                                 fontWeight: FontWeight.bold,
@@ -3202,47 +3257,65 @@ class _ViajeDisponibleState extends State<ViajeDisponible>
                       final bool usarFallbackIndice =
                           _usarFallbackSinIndiceAhora ||
                               _usarFallbackSinIndiceProg;
-                      if (bloqueadoPago) {
-                        return _buildPoolCuerpoConTabs(
-                          context: context,
-                          encabezado: _buildPoolEncabezadoOperativo(
-                            uidTaxista: u.uid,
-                            bloqueadoPago: true,
-                            deudaSemanal: deudaSemanal,
-                            disponible: disponible,
-                            disponibilidadCargando: disponibilidadCargando,
-                            usarFallbackIndice: usarFallbackIndice,
-                          ),
-                          contenidoTabs: _panelBloqueoConOpcionesPago(
-                            deudaSemanal: deudaSemanal,
-                            deudaComision: deudaComision,
-                          ),
-                        );
-                      }
-                      return _buildPoolCuerpoConTabs(
-                        context: context,
-                        encabezado: _buildPoolEncabezadoOperativo(
-                          uidTaxista: u.uid,
-                          bloqueadoPago: false,
-                          deudaSemanal: deudaSemanal,
-                          disponible: disponible,
-                          disponibilidadCargando: disponibilidadCargando,
-                          usarFallbackIndice: usarFallbackIndice,
-                        ),
-                        contenidoTabs: TabBarView(
-                          controller: _tabPool,
-                          children: _buildPoolTabViewChildren(
-                            user: u,
-                            disponible: disponible,
-                            disponibilidadCargando: disponibilidadCargando,
-                            streamAhora: streamAhora,
-                            streamProg: streamProg,
-                            poolModo: poolModo,
-                            tipoVehiculoConductor: tipoCond,
-                            latTaxista: pos.latitude,
-                            lonTaxista: pos.longitude,
-                          ),
-                        ),
+                      return StreamBuilder<
+                          fs.DocumentSnapshot<Map<String, dynamic>>>(
+                        stream: IntrantTaxistaService.streamConfig(),
+                        builder: (context, intrantCfgSnap) {
+                          final bloqueoIntrantConfig =
+                              IntrantTaxistaService.bloqueoActivoDesdeSnapshot(
+                            intrantCfgSnap.data,
+                          );
+                          final bool intrantBloqueaAceptar =
+                              IntrantTaxistaService.bloqueaAceptarViajes(
+                            intrantBloqueoActivo: bloqueoIntrantConfig,
+                            userData: uData,
+                          );
+                          if (bloqueadoPago) {
+                            return _buildPoolCuerpoConTabs(
+                              context: context,
+                              encabezado: _buildPoolEncabezadoOperativo(
+                                uidTaxista: u.uid,
+                                bloqueadoPago: true,
+                                deudaSemanal: deudaSemanal,
+                                disponible: disponible,
+                                disponibilidadCargando: disponibilidadCargando,
+                                usarFallbackIndice: usarFallbackIndice,
+                                userData: uData,
+                              ),
+                              contenidoTabs: _panelBloqueoConOpcionesPago(
+                                deudaSemanal: deudaSemanal,
+                                deudaComision: deudaComision,
+                              ),
+                            );
+                          }
+                          return _buildPoolCuerpoConTabs(
+                            context: context,
+                            encabezado: _buildPoolEncabezadoOperativo(
+                              uidTaxista: u.uid,
+                              bloqueadoPago: false,
+                              deudaSemanal: deudaSemanal,
+                              disponible: disponible,
+                              disponibilidadCargando: disponibilidadCargando,
+                              usarFallbackIndice: usarFallbackIndice,
+                              userData: uData,
+                            ),
+                            contenidoTabs: TabBarView(
+                              controller: _tabPool,
+                              children: _buildPoolTabViewChildren(
+                                user: u,
+                                disponible: disponible,
+                                disponibilidadCargando: disponibilidadCargando,
+                                streamAhora: streamAhora,
+                                streamProg: streamProg,
+                                poolModo: poolModo,
+                                tipoVehiculoConductor: tipoCond,
+                                latTaxista: pos.latitude,
+                                lonTaxista: pos.longitude,
+                                intrantBloqueaAceptar: intrantBloqueaAceptar,
+                              ),
+                            ),
+                          );
+                        },
                       );
                         },
                       );

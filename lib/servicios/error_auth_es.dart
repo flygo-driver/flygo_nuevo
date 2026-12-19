@@ -46,7 +46,9 @@ String errorAuthEs(Object e) {
         return 'No existe una cuenta con ese correo.';
       case 'wrong-password':
       case 'invalid-credential':
-        return 'Contraseña incorrecta.';
+        return 'Correo o contraseña incorrectos. '
+            'Usá «Entrá con correo» (no SMS/Google), sin espacios extra, '
+            'y la pestaña Pasajero si la app es unificada.';
       case 'too-many-requests':
         return 'Demasiados intentos. Intenta más tarde.';
       case 'operation-not-allowed':

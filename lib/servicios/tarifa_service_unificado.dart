@@ -13,6 +13,11 @@ import '../modelo/franjas_horarias_tarifa.dart';
 import 'tarifa_demanda_service.dart';
 import 'tarifa_urbana_tiempo.dart';
 import 'tarifas_tramos_calculo.dart';
+import 'tarifa_interurbano_seguridad_service.dart';
+import 'tarifa_inteligente_service.dart';
+import '../modelo/zonas_premium_rd.dart';
+import 'tarifa_trayecto_geo_orquestador.dart';
+import 'tarifa_mercado_rd_service.dart';
 
 class TarifaServiceUnificado {
   static final TarifaServiceUnificado _instance =
@@ -78,18 +83,18 @@ class TarifaServiceUnificado {
   static const Map<String, Map<String, double>> _tarifasVehiculos = {
     'Carro': {'base': 50.0, 'porKm': 22.0, 'minimo': 150.0},
     'Jeepeta': {'base': 80.0, 'porKm': 30.0, 'minimo': 200.0},
-    'Minibús': {'base': 120.0, 'porKm': 35.0, 'minimo': 300.0},
-    'Minivan': {'base': 100.0, 'porKm': 32.0, 'minimo': 250.0},
-    'AutobusGuagua': {'base': 200.0, 'porKm': 45.0, 'minimo': 500.0},
+    'Minibús': {'base': 85.0, 'porKm': 32.0, 'minimo': 280.0},
+    'Minivan': {'base': 100.0, 'porKm': 31.0, 'minimo': 250.0},
+    'AutobusGuagua': {'base': 95.0, 'porKm': 34.0, 'minimo': 320.0},
   };
 
   // Fallbacks para servicios generales (combinado)
   static const Map<String, Map<String, double>> _fallbackGeneral = {
     'Carro': {'base': 50.0, 'porKm': 22.0, 'minimo': 150.0},
     'Jeepeta': {'base': 80.0, 'porKm': 30.0, 'minimo': 200.0},
-    'Minibús': {'base': 120.0, 'porKm': 35.0, 'minimo': 300.0},
-    'Minivan': {'base': 100.0, 'porKm': 32.0, 'minimo': 250.0},
-    'AutobusGuagua': {'base': 200.0, 'porKm': 45.0, 'minimo': 500.0},
+    'Minibús': {'base': 85.0, 'porKm': 32.0, 'minimo': 280.0},
+    'Minivan': {'base': 100.0, 'porKm': 31.0, 'minimo': 250.0},
+    'AutobusGuagua': {'base': 95.0, 'porKm': 34.0, 'minimo': 320.0},
     'motor': {'base': 30.0, 'porKm': 12.0, 'minimo': 80.0},
   };
 
@@ -539,6 +544,7 @@ class TarifaServiceUnificado {
     bool aplicarPromo = true,
     bool forzarTarifaUrbanaLocal = false,
     bool aplicarRecargoCondiciones = true,
+    bool aplicarTopeInterurbanoSeguridad = true,
     DirectionsResult? directionsCotizacion,
     double? latOrigenCotizacion,
     double? lonOrigenCotizacion,
@@ -803,6 +809,8 @@ class TarifaServiceUnificado {
         latOrigenCotizacion!.isFinite &&
         lonOrigenCotizacion!.isFinite;
 
+    double? referenciaCarroInterurbanoPrecalculada;
+
     if (puedeDemandaUnificada) {
       final tarifasGen = await _getTarifasGenerales();
       final Map<String, double> carroRef =
@@ -864,10 +872,7 @@ class TarifaServiceUnificado {
       );
 
       double? precioTopeCarroLarga;
-      if (tipoServicio == 'motor' &&
-          esLargaDistancia &&
-          tramos.activo &&
-          servicioConRecargoDinamico) {
+      if (esLargaDistancia && servicioConRecargoDinamico) {
         final carroMin =
             tarifaNormalVehiculo('Carro', tarifasGen)['minimo'] ?? 180;
         final nucleoCarro = TarifasTramosCalculo.calcularConAntifalloInterurbano(
@@ -896,8 +901,10 @@ class TarifaServiceUnificado {
           incluirFactorDistancia: !usoTarifaUrbanoTiempo,
           urbanoTiempo: usoTarifaUrbanoTiempo,
           minimoLocalRd: carroMin,
+          tramosKmCortes: tramos.tramosKm,
         );
         precioTopeCarroLarga = demandaCarro.precioRd;
+        referenciaCarroInterurbanoPrecalculada = precioTopeCarroLarga;
       }
 
       final demanda = TarifaDemandaService.aplicar(
@@ -920,6 +927,7 @@ class TarifaServiceUnificado {
         urbanoTiempo: usoTarifaUrbanoTiempo,
         minimoLocalRd: minimoDemandaPiso,
         precioReferenciaCarroLargaRd: precioTopeCarroLarga,
+        tramosKmCortes: tramos.tramosKm,
       );
 
       if (demanda.desglose['activo'] == true) {
@@ -929,6 +937,95 @@ class TarifaServiceUnificado {
           precioBase = demanda.precioRd;
         }
         recargoCondiciones = demanda.recargo;
+      }
+    } else if (servicioConRecargoDinamico &&
+        cotizacionRealCliente &&
+        !forzarTarifaUrbanaLocal &&
+        !esLargaDistancia) {
+      final String? subTur =
+          tipoServicio == 'turismo' ? subtipoTurismo : null;
+      final zonaMercado = TarifaMercadoRdService.zonaPremiumTrayecto(
+        latOrigen: latOrigenCotizacion,
+        lonOrigen: lonOrigenCotizacion,
+        latDestino: latDestinoCotizacion,
+        lonDestino: lonDestinoCotizacion,
+        subtipoTurismo: subTur,
+      );
+      final bool enRd = TarifaMercadoRdService.coordenadasEnTerritorioRd(
+        latOrigen: latOrigenCotizacion,
+        lonOrigen: lonOrigenCotizacion,
+        latDestino: latDestinoCotizacion,
+        lonDestino: lonDestinoCotizacion,
+      );
+      final bool aplicarFallbackMercado =
+          zonaMercado != null || (enRd && distanciaKm <= 28);
+
+      if (aplicarFallbackMercado) {
+        // Demanda OFF: mercado nacional (aeropuertos + franja horaria urbano).
+        final tarifasGen = await _getTarifasGenerales();
+        final Map<String, double> carroRef =
+            tarifaNormalVehiculo('Carro', tarifasGen);
+        final DateTime momentoCotizacion =
+            momentoRecogidaHoraPico ?? DateTime.now();
+        final intel = TarifaInteligenteService.aplicar(
+          precioRd: precioBase,
+          distanciaKm: distanciaKm,
+          claveVehiculo: claveVehiculoCotizacion,
+          momentoRd: momentoCotizacion,
+          latOrigen: latOrigenCotizacion,
+          lonOrigen: lonOrigenCotizacion,
+          latDestino: latDestinoCotizacion,
+          lonDestino: lonDestinoCotizacion,
+          subtipoTurismo: subTur,
+          baseCarro: carroRef['base']!,
+          porKmCarro: carroRef['porKm']!,
+          baseVehiculo: baseVehiculoCot,
+          porKmVehiculo: porKmVehiculoCot,
+          incluirFactorDistancia: !usoTarifaUrbanoTiempo,
+          incluirFactorHorarioMercado: zonaMercado != null || enRd,
+        );
+        final bool subePremium = intel.desglose['zonaPremiumId'] != null &&
+            intel.precioRd > precioBase + 0.5;
+        final bool ajusteHorario = intel.desglose['factorHorarioEnMercado'] ==
+                true &&
+            intel.precioRd > precioBase + 0.5;
+        if (subePremium || ajusteHorario) {
+          desgloseNucleo['tarifaInteligenteSinDemanda'] = intel.desglose;
+          desgloseNucleo['antesTarifaInteligenteSinDemandaRd'] =
+              intel.precioAntesRd;
+          precioBase = intel.precioRd;
+        }
+      }
+    }
+
+    if (aplicarTopeInterurbanoSeguridad &&
+        servicioConRecargoDinamico &&
+        TarifaInterurbanoSeguridadService.requiereProteccionInterurbana(
+          distanciaKm: distanciaKm,
+          tramosKm: tramos.tramosKm,
+          forzarTarifaUrbanaLocal: forzarTarifaUrbanaLocal,
+        )) {
+      final referenciaCarro = referenciaCarroInterurbanoPrecalculada ??
+          await _nucleoCarroInterurbanoReferenciaRd(
+            distanciaKm: distanciaKm,
+            tramos: tramos,
+            tarifasGen: _cacheGeneral ?? await _getTarifasGenerales(),
+          );
+      final topeSeg = TarifaInterurbanoSeguridadService.aplicarTopeFinalVsCarro(
+        precioRd: precioBase,
+        claveVehiculo: claveVehiculoCotizacion,
+        referenciaCarroRd: referenciaCarro,
+      );
+      desgloseNucleo['topeInterurbanoSeguridad'] = <String, dynamic>{
+        'referenciaCarroRd': referenciaCarro,
+        'ratioTope': topeSeg.ratioTope,
+        'topeMaxRd': topeSeg.topeMaxRd,
+        'aplicado': topeSeg.topeAplicado,
+        'demandaEnReferencia': puedeDemandaUnificada &&
+            TarifasDinamicasConfigService.demandaAutomaticaActiva,
+      };
+      if (topeSeg.topeAplicado) {
+        precioBase = topeSeg.precioRd;
       }
     }
 
@@ -958,6 +1055,33 @@ class TarifaServiceUnificado {
     } else if (usoTarifaUrbanoTiempo) {
       desglose['precioBloqueado'] = true;
     }
+
+    if (latOrigenCotizacion != null &&
+        lonOrigenCotizacion != null &&
+        latDestinoCotizacion != null &&
+        lonDestinoCotizacion != null) {
+      final trayectoGeo = TarifaTrayectoGeoOrquestador.clasificarParaCotizacion(
+        distanciaRutaKm: distanciaKm,
+        latOrigen: latOrigenCotizacion,
+        lonOrigen: lonOrigenCotizacion,
+        latDestino: latDestinoCotizacion,
+        lonDestino: lonDestinoCotizacion,
+        duracionRutaSegundos: directionsCotizacion?.seconds,
+        tipoServicio: tipoServicio,
+        subtipoTurismo: tipoServicio == 'turismo' ? subtipoTurismo : null,
+        tramosKm: tramos.tramosKm,
+      );
+      TarifaTrayectoGeoOrquestador.anexarDesgloseDiagnostico(
+        desglose,
+        trayectoGeo,
+      );
+    }
+
+    desglose['mercadoRd'] = TarifaMercadoRdService.bandaNegociacionSugerida(
+      precioCerradoRd: precioFinal,
+      distanciaKm: distanciaKm,
+      esLargaDistancia: esLargaDistancia,
+    );
 
     ultimoDesgloseCotizacion = desglose;
     return (precio: precioFinal, desglose: desglose);
@@ -1005,6 +1129,7 @@ class TarifaServiceUnificado {
           peaje: peaje,
           aplicarPromo: false,
           aplicarRecargoCondiciones: false,
+          aplicarTopeInterurbanoSeguridad: true,
           forzarTarifaUrbanaLocal: forzarTarifaUrbanaLocal,
         );
         if (res.precio.isFinite && res.precio > 0) crudos[tipo] = res.precio;
@@ -1123,6 +1248,7 @@ class TarifaServiceUnificado {
     bool aplicarPromo = true,
     bool forzarTarifaUrbanaLocal = false,
     bool aplicarRecargoCondiciones = true,
+    bool aplicarTopeInterurbanoSeguridad = true,
     DirectionsResult? directionsCotizacion,
     double? latOrigenCotizacion,
     double? lonOrigenCotizacion,
@@ -1141,6 +1267,7 @@ class TarifaServiceUnificado {
       aplicarPromo: aplicarPromo,
       forzarTarifaUrbanaLocal: forzarTarifaUrbanaLocal,
       aplicarRecargoCondiciones: aplicarRecargoCondiciones,
+      aplicarTopeInterurbanoSeguridad: aplicarTopeInterurbanoSeguridad,
       directionsCotizacion: directionsCotizacion,
       latOrigenCotizacion: latOrigenCotizacion,
       lonOrigenCotizacion: lonOrigenCotizacion,
@@ -1149,6 +1276,26 @@ class TarifaServiceUnificado {
       momentoRecogidaHoraPico: momentoRecogidaHoraPico,
     );
     return r.precio;
+  }
+
+  /// Núcleo carro interurbano (antifallo tramos); sin tope XL ni referencia circular.
+  Future<double> _nucleoCarroInterurbanoReferenciaRd({
+    required double distanciaKm,
+    required TarifasTramosConfig tramos,
+    required Map<String, dynamic> tarifasGen,
+  }) async {
+    final Map<String, double> carroRef =
+        tarifaNormalVehiculo('Carro', tarifasGen);
+    final carroMin = carroRef['minimo'] ?? 180;
+    final nucleoCarro = TarifasTramosCalculo.calcularConAntifalloInterurbano(
+      distanciaKm: distanciaKm,
+      baseRd: carroRef['base']!,
+      porKmLocal: carroRef['porKm']!,
+      minimoLocalRd: carroMin,
+      tramos: tramos,
+      claveVehiculo: 'Carro',
+    );
+    return nucleoCarro.nucleoRd;
   }
 
   /// 🔥 Función de normalización de subtipos

@@ -211,6 +211,9 @@ class _DetalleViajeState extends State<DetalleViaje> {
         );
         return;
       }
+      if (await TaxistaOperacionNav.bloquearSiPostViajePendiente(context)) {
+        return;
+      }
       if (await PagosTaxistaRepo.tieneBloqueoOperativo(user.uid)) {
         if (!mounted) return;
         await TaxistaOperacionNav.guiarTrasRecargaPrepagoOperativa(

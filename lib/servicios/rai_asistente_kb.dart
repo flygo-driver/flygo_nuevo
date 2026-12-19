@@ -1,13 +1,17 @@
+import 'package:flygo_nuevo/servicios/lugares_service.dart';
 import 'package:flygo_nuevo/servicios/rai_perfil_cliente_estado.dart';
 import 'package:flygo_nuevo/utils/rai_destino_desde_voz.dart';
 
 /// Respuesta del asistente RAI (nube Gemini o conocimiento local gratuito).
-class RaiAsistenteRespuesta {  const RaiAsistenteRespuesta({
+class RaiAsistenteRespuesta {
+  const RaiAsistenteRespuesta({
     required this.reply,
     this.addressQuery,
     this.addressQueries = const [],
     this.suggestedAction = RaiAsistenteAction.none,
     this.source = RaiAsistenteSource.local,
+    this.destinoParaLauncher,
+    this.tipoVehiculoParaLauncher,
   });
 
   final String reply;
@@ -15,6 +19,9 @@ class RaiAsistenteRespuesta {  const RaiAsistenteRespuesta({
   final List<String> addressQueries;
   final RaiAsistenteAction suggestedAction;
   final RaiAsistenteSource source;
+  /// Destino resuelto para abrir Programar viaje desde el chat (cotización).
+  final DetalleLugar? destinoParaLauncher;
+  final String? tipoVehiculoParaLauncher;
 }
 
 enum RaiAsistenteSource { gemini, local, cloudFallback }
@@ -85,6 +92,29 @@ class RaiAsistenteKb {
       );
     }
 
+    final destinoCotizacion = RaiDestinoDesdeVoz.extraerDestinoCotizacion(raw);
+    final destinoAmbiguo = destinoCotizacion ??
+        (destinoVoz.tieneDestinoParaBuscar ? destinoVoz.consultaPlaces : null);
+    if (destinoAmbiguo != null &&
+        RaiDestinoDesdeVoz.esAeropuertoGenerico(destinoAmbiguo)) {
+      return RaiAsistenteRespuesta(
+        reply: RaiDestinoDesdeVoz.mensajeDesambiguacionAeropuertos,
+        addressQuery: destinoAmbiguo,
+        addressQueries: [destinoAmbiguo],
+      );
+    }
+
+    if (destinoCotizacion != null) {
+      return RaiAsistenteRespuesta(
+        reply:
+            'Voy a calcular la tarifa desde tu ubicación GPS hasta «$destinoCotizacion» '
+            '(distancia + tipo de vehículo).',
+        addressQuery: destinoCotizacion,
+        addressQueries: [destinoCotizacion, raw.trim()],
+        suggestedAction: RaiAsistenteAction.openTaxi,
+      );
+    }
+
     if (_match(q, [
       'como funciona',
       'cómo funciona',
@@ -139,6 +169,16 @@ class RaiAsistenteKb {
     }
 
     if (_match(q, ['precio', 'tarifa', 'cuanto cuesta', 'cuánto cuesta', 'cobran'])) {
+      final destinoEnFrase = RaiDestinoDesdeVoz.extraerDestinoCotizacion(raw);
+      if (destinoEnFrase != null) {
+        return RaiAsistenteRespuesta(
+          reply:
+              'Calculando tarifa hacia «$destinoEnFrase» desde tu GPS…',
+          addressQuery: destinoEnFrase,
+          addressQueries: [destinoEnFrase],
+          suggestedAction: RaiAsistenteAction.openTaxi,
+        );
+      }
       return const RaiAsistenteRespuesta(
         reply:
             'El precio se calcula por distancia y tipo de vehículo antes de confirmar. '

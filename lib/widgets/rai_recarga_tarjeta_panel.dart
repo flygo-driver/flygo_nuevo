@@ -6,7 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'package:flygo_nuevo/modelo/recarga_comision_taxista.dart';
-import 'package:flygo_nuevo/servicios/finance_config_service.dart';
+import 'package:flygo_nuevo/servicios/azul_acceso_service.dart';
 import 'package:flygo_nuevo/servicios/pagos/azul_payment_service.dart';
 import 'package:flygo_nuevo/navegacion/taxista_recarga_azul_nav.dart';
 import 'package:flygo_nuevo/servicios/pagos_taxista_repo.dart';
@@ -80,7 +80,7 @@ class _RaiRecargaTarjetaPanelState extends State<RaiRecargaTarjetaPanel>
   Future<void> _verificarRecargaAlVolver() async {
     final recargaId = _recargaIdPendiente;
     if (recargaId == null || recargaId.isEmpty || _verificando) return;
-    if (!FinanceConfigService.recargaPrepagoAzulHabilitados) return;
+    if (!AzulAccesoService.recargaPrepagoHabilitadaParaSesionActual()) return;
 
     _verificando = true;
     try {
@@ -336,7 +336,7 @@ class _RaiRecargaTarjetaPanelState extends State<RaiRecargaTarjetaPanel>
 
   @override
   Widget build(BuildContext context) {
-    if (!FinanceConfigService.recargaPrepagoAzulHabilitados) {
+    if (!AzulAccesoService.recargaPrepagoHabilitadaParaSesionActual()) {
       return const SizedBox.shrink();
     }
 

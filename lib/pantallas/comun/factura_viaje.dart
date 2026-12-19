@@ -874,11 +874,15 @@ class _FacturaContentState extends State<_FacturaContent> {
         ? (taxistaCobroPendiente
             ? 'Confirmá cobro o incidencia'
             : 'Continuar')
-        : impagoCliente
-            ? 'Entendido, tengo deuda pendiente'
-            : tarjetaPendienteCliente
-                ? 'Pagá con tarjeta o efectivo'
-                : 'Entendido, cerrar comprobante';
+        : role == 'taxista'
+            ? (taxistaCobroPendiente
+                ? 'Confirmar cobro en efectivo'
+                : 'Continuar al resumen del viaje')
+            : impagoCliente
+                ? 'Entendido, tengo deuda pendiente'
+                : tarjetaPendienteCliente
+                    ? 'Pagá con tarjeta o efectivo'
+                    : 'Entendido, cerrar comprobante';
 
     return PopScope(
       canPop: !bloqueaCierreCliente,

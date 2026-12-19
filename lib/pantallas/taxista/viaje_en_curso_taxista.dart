@@ -33,6 +33,7 @@ import 'package:flygo_nuevo/servicios/gps_service.dart';
 import 'package:flygo_nuevo/servicios/error_reporting.dart';
 import 'package:flygo_nuevo/servicios/error_auth_es.dart';
 import 'package:flygo_nuevo/navegacion/post_viaje_taxista_nav.dart';
+import 'package:flygo_nuevo/servicios/taxista_recibo_pendiente_store.dart';
 import 'package:flygo_nuevo/servicios/notification_service.dart';
 import 'package:flygo_nuevo/servicios/pool_timbre_reentrada_guard.dart';
 import 'package:flygo_nuevo/widgets/shell_tab_nav.dart';
@@ -43,7 +44,9 @@ import 'package:flygo_nuevo/utils/viaje_navegacion_resolver.dart';
 import 'package:flygo_nuevo/widgets/multiparada_navegacion_tarjetas.dart';
 import 'package:flygo_nuevo/servicios/corporativo_fase_a_service.dart';
 import 'package:flygo_nuevo/servicios/viajes_repo.dart'; // 🔥 ESTA LÍNEA
+import 'package:flygo_nuevo/servicios/bola_modo_operativo_policy.dart';
 import 'package:flygo_nuevo/servicios/asignacion_turismo_repo.dart';
+import 'package:flygo_nuevo/utils/viaje_pool_taxista_gate.dart';
 import 'package:flygo_nuevo/utils/calculos/estados.dart';
 import 'package:flygo_nuevo/utils/corporativo_espera_codigo_constants.dart';
 import 'package:flygo_nuevo/utils/metodo_pago_viaje.dart';
@@ -288,6 +291,10 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
   bool _multiparadaForzandoFactura = false;
   Timer? _multiparadaAutoFacturaWatchdog;
   static const int _kMaxIntentosAutoFacturaMultiparada = 5;
+  /// Evita doble apertura al detectar viaje ya completado en servidor.
+  String? _viajeIdRecuperacionFacturaEnCurso;
+  /// Una factura/post-viaje por cierre (multiparada no dispara dos push).
+  String? _facturaPostViajeTaxistaAbiertaViajeId;
 
   /// Un solo ticker para "tiempo en ruta" (evita recrear Stream.periodic en cada rebuild).
   late final Stream<DateTime> _duracionEnRutaTicker =
@@ -687,25 +694,68 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
     }
   }
 
-  Future<void> _abrirFacturaMultiparadaDirecta(Viaje v) async {
+  /// Factura taxista + post-viaje (comisión prepago, cobro efectivo, calificación).
+  Future<void> _abrirFacturaPostViajeTaxista({
+    required String viajeId,
+    Map<String, dynamic>? viajeDataSemilla,
+    bool permitirReabrirMismaSesion = false,
+  }) async {
+    final String vid = viajeId.trim();
     final String? uid = FirebaseAuth.instance.currentUser?.uid;
-    if (uid == null || !mounted) return;
-    ActiveTripService.mantenerOverlayViajeEnShell(const Duration(minutes: 5));
-    ActiveTripService.bloquearShellTaxistaTrasAceptar(
-      const Duration(minutes: 5),
-      viajeId: v.id,
-    );
-    final Map<String, dynamic>? semilla = await FirebaseFirestore.instance
-        .collection('viajes')
-        .doc(v.id)
-        .get()
-        .then((DocumentSnapshot<Map<String, dynamic>> s) => s.data());
+    if (vid.isEmpty || uid == null || !mounted) return;
+    if (!permitirReabrirMismaSesion &&
+        _facturaPostViajeTaxistaAbiertaViajeId == vid) {
+      return;
+    }
+    _facturaPostViajeTaxistaAbiertaViajeId = vid;
+    Map<String, dynamic>? sem = viajeDataSemilla;
+    if (sem == null) {
+      try {
+        sem = await FirebaseFirestore.instance
+            .collection('viajes')
+            .doc(vid)
+            .get()
+            .then((DocumentSnapshot<Map<String, dynamic>> s) => s.data());
+      } catch (_) {}
+    }
     if (!mounted) return;
-    await PostViajeTaxistaNav.abrirFacturaYFlujo(
-      context: null,
+    try {
+      print('[FINALIZAR] abriendo factura post-viaje taxista viajeId=$vid');
+      if (!PostViajeTaxistaNav.flujoPostViajeCompletadoEnSesion(vid)) {
+        final String destino = (sem?['destino'] ?? sem?['destinoLabel'] ?? '')
+            .toString()
+            .trim();
+        final bool cobroManual = sem != null &&
+            MetodoPagoViaje.taxistaDebeResolverCobroEnFactura(sem);
+        await TaxistaReciboPendienteStore.instance.markPending(
+          viajeId: vid,
+          destino: destino.isEmpty ? null : destino,
+          cobroManualPendiente: cobroManual,
+        );
+      }
+      await PostViajeTaxistaNav.abrirFacturaYFlujo(
+        context: mounted ? context : null,
+        viajeId: vid,
+        uidTaxista: uid,
+        viajeDataSemilla: sem,
+        evitarOverlayViajeEnCurso: true,
+        forzarApertura: permitirReabrirMismaSesion,
+      );
+    } catch (e, st) {
+      _facturaPostViajeTaxistaAbiertaViajeId = null;
+      await ErrorReporting.reportError(
+        e,
+        stack: st,
+        context: 'viaje_en_curso_taxista: abrirFacturaPostViajeTaxista',
+      );
+      rethrow;
+    }
+  }
+
+  Future<void> _abrirFacturaMultiparadaDirecta(Viaje v) async {
+    await _abrirFacturaPostViajeTaxista(
       viajeId: v.id,
-      uidTaxista: uid,
-      viajeDataSemilla: semilla,
+      viajeDataSemilla: v.toMap(),
     );
   }
 
@@ -744,24 +794,33 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
           trasConfirmarUltimaParadaMultiparada: true,
         );
 
+        final Viaje? post = await _refrescarViajeMultiparadaDoc(v.id);
+        if (post?.completado == true) {
+          // _finalizarViaje ya abrió factura; no segundo push (rompía navigator).
+          return;
+        }
         await Future<void>.delayed(
           Duration(milliseconds: 450 + intento * 300),
         );
-        final Viaje? post = await _refrescarViajeMultiparadaDoc(v.id);
-        if (post?.completado == true) {
-          await _abrirFacturaMultiparadaDirecta(post!);
-          return;
-        }
       }
 
       final Viaje? ultimo = await _refrescarViajeMultiparadaDoc(v.id) ?? v;
       if (!mounted || ultimo == null) return;
-      if (ultimo.completado || ultimo.multiparadaCompleta) {
+      if (ultimo.completado) {
         _tripFlowSnack(
           'Abriendo factura para cerrar el viaje…',
           backgroundColor: Colors.orangeAccent,
         );
-        await _abrirFacturaMultiparadaDirecta(ultimo);
+        await _abrirFacturaPostViajeTaxista(
+          viajeId: ultimo.id,
+          viajeDataSemilla: ultimo.toMap(),
+          permitirReabrirMismaSesion: true,
+        );
+      } else if (ultimo.multiparadaCompleta) {
+        await _finalizarViaje(
+          ultimo,
+          trasConfirmarUltimaParadaMultiparada: true,
+        );
       } else if (mounted) {
         _tripFlowSnack(
           'Tocá COBRAR para cerrar y volver a recibir viajes.',
@@ -961,6 +1020,12 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
     String uid,
   ) {
     if (ViajesRepo.viajeVisibleEnCursoTaxista(d, uid)) return true;
+    if (ViajePoolTaxistaGate.esViajeEspejoBolaParaFlujo(d) &&
+        BolaModoOperativoPolicy.espejoListo(d)) {
+      final String uidTx =
+          (d['uidTaxista'] ?? d['taxistaId'] ?? '').toString().trim();
+      return uidTx == uid;
+    }
     if (AsignacionTurismoRepo.esDocumentoViajeTurismo(d)) return false;
     if (CorporativoTaxistaService.esViajeCorporativoAsignado(d, uid)) {
       return false;
@@ -2227,6 +2292,32 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
     }
   }
 
+  Future<void> _bootstrapViajeTaxistaAlAbrir() async {
+    if (_cachedViaje != null) return;
+    final String? uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null || uid.isEmpty || !mounted) return;
+    try {
+      final DocumentSnapshot<Map<String, dynamic>> us =
+          await FirebaseFirestore.instance
+              .collection('usuarios')
+              .doc(uid)
+              .get(const GetOptions(source: Source.server));
+      final String vid =
+          (us.data()?['viajeActivoId'] ?? '').toString().trim();
+      if (vid.isEmpty) return;
+      final Map<String, dynamic>? d =
+          await ViajesRepo.refrescarDocViajeEspejoBola(viajeId: vid);
+      if (d == null || !mounted) return;
+      if (!ViajesRepo.viajeVisibleEnCursoTaxista(d, uid) &&
+          !_docListoParaSembrarEnCursoTaxista(d, uid)) {
+        return;
+      }
+      _aplicarViajeRescatadoEnCache(Viaje.fromMap(vid, d));
+    } catch (e, st) {
+      debugPrint('[VIAJE_ACTIVO] bootstrap taxista bola: $e\n$st');
+    }
+  }
+
   Future<void> _sembrarViajeActivoDesdeServidor() async {
     final String? uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid == null || uid.isEmpty || _cachedViaje != null) return;
@@ -2249,7 +2340,15 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
                 .doc(vid)
                 .get(const GetOptions(source: Source.server));
         if (!vs.exists || !mounted) continue;
-        final Map<String, dynamic> d = vs.data() ?? <String, dynamic>{};
+        Map<String, dynamic> d = vs.data() ?? <String, dynamic>{};
+        if (ViajePoolTaxistaGate.bolaPuebloIdDesdeViajeDoc(d).isNotEmpty) {
+          final Map<String, dynamic>? refreshed =
+              await ViajesRepo.refrescarDocViajeEspejoBola(
+            viajeId: vid,
+            hint: d,
+          );
+          if (refreshed != null) d = refreshed;
+        }
         if (AsignacionTurismoRepo.esDocumentoViajeTurismo(d)) {
           if (!ViajesRepo.viajeVisibleEnCursoTaxista(d, uid)) continue;
         } else if (!_docListoParaSembrarEnCursoTaxista(d, uid)) {
@@ -2307,6 +2406,12 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
       _recalcDistanciaDestino();
       print(
           '[VIAJE_ACTIVO] resume refresh OK estado=${fresh.estado} completado=${fresh.completado}');
+      if (fresh.completado ||
+          EstadosViaje.normalizar(fresh.estado) == EstadosViaje.completado) {
+        unawaited(
+          _intentarRecuperarFacturaViajeCompletado(viajeIdHint: fresh.id),
+        );
+      }
     } catch (e, st) {
       print('[VIAJE_ACTIVO] resume refresh error $e $st');
     }
@@ -3567,6 +3672,7 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       unawaited(_sembrarViajeActivoDesdeServidor());
+      unawaited(_bootstrapViajeTaxistaAlAbrir());
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -4000,6 +4106,92 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
     );
   }
 
+  static bool _docViajeCompletadoParaTaxista(
+    Map<String, dynamic> d,
+    String uid,
+  ) {
+    final String uidTx =
+        (d['uidTaxista'] ?? d['taxistaId'] ?? '').toString().trim();
+    if (uidTx != uid) return false;
+    if (d['completado'] == true) return true;
+    final String st =
+        EstadosViaje.normalizar((d['estado'] ?? '').toString());
+    return st == EstadosViaje.completado;
+  }
+
+  /// Viaje ya finalizado en CF pero el chofer quedó en «Cargando…» (p. ej. volvió de Waze).
+  Future<bool> _intentarRecuperarFacturaViajeCompletado({
+    String? viajeIdHint,
+    bool forzarTrasFinalizar = false,
+  }) async {
+    if (_viajeIdRecuperacionFacturaEnCurso != null) return true;
+    if (_actionBusy && !forzarTrasFinalizar) return false;
+    final String? uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null || !mounted) return false;
+
+    String vid = (viajeIdHint ?? '').trim();
+    if (vid.isEmpty) {
+      vid = (_cachedViaje?.id ?? '').trim();
+    }
+    if (vid.isEmpty) {
+      try {
+        final DocumentSnapshot<Map<String, dynamic>> us =
+            await FirebaseFirestore.instance
+                .collection('usuarios')
+                .doc(uid)
+                .get(const GetOptions(source: Source.server));
+        final Map<String, dynamic> u = us.data() ?? <String, dynamic>{};
+        for (final dynamic raw in <dynamic>[
+          u['viajeActivoId'],
+          u['siguienteViajeId'],
+        ]) {
+          final String cand = (raw ?? '').toString().trim();
+          if (cand.isNotEmpty) {
+            vid = cand;
+            break;
+          }
+        }
+      } catch (_) {}
+    }
+    if (vid.isEmpty) return false;
+
+    Map<String, dynamic>? d;
+    try {
+      final DocumentSnapshot<Map<String, dynamic>> vs =
+          await FirebaseFirestore.instance
+              .collection('viajes')
+              .doc(vid)
+              .get(const GetOptions(source: Source.server));
+      if (!vs.exists) return false;
+      d = vs.data();
+    } catch (_) {
+      return false;
+    }
+    if (d == null || !_docViajeCompletadoParaTaxista(d, uid)) return false;
+
+    _viajeIdRecuperacionFacturaEnCurso = vid;
+    print(
+      '[VIAJE_ACTIVO] taxista recuperar factura viaje completado id=$vid',
+    );
+    try {
+      _syncEsperaCargaViaje(false);
+      await _abrirFacturaPostViajeTaxista(
+        viajeId: vid,
+        viajeDataSemilla: d,
+        permitirReabrirMismaSesion: true,
+      );
+    } catch (e, st) {
+      await ErrorReporting.reportError(
+        e,
+        stack: st,
+        context: 'viaje_en_curso_taxista: recuperar factura completado',
+      );
+    } finally {
+      _viajeIdRecuperacionFacturaEnCurso = null;
+    }
+    return true;
+  }
+
   Future<void> _verificarViajeTerminadoAlEntrarTaxista() async {
     final uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid == null || !mounted) return;
@@ -4016,9 +4208,11 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
       if (!vs.exists || !mounted) return;
       final d = vs.data() ?? <String, dynamic>{};
       final st = EstadosViaje.normalizar((d['estado'] ?? '').toString());
-      final done = d['completado'] == true ||
-          st == EstadosViaje.completado ||
-          st == EstadosViaje.cancelado ||
+      if (_docViajeCompletadoParaTaxista(d, uid)) {
+        await _intentarRecuperarFacturaViajeCompletado(viajeIdHint: vid);
+        return;
+      }
+      final done = st == EstadosViaje.cancelado ||
           st == EstadosViaje.rechazado;
       if (done) {
         print('[VIAJE_ACTIVO] taxista init: viaje terminal → salir de pantalla');
@@ -4440,6 +4634,7 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
   Future<void> _manejarTimeoutCargaViaje() async {
     if (!mounted) return;
     if (_cachedViaje != null) return;
+    if (await _intentarRecuperarFacturaViajeCompletado()) return;
     await _intentarRescateViajeAtascado();
     if (!mounted || _cachedViaje != null) return;
     final String? uid = FirebaseAuth.instance.currentUser?.uid;
@@ -4549,6 +4744,7 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
     if (!mounted || _cachedViaje != null) return;
     final uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid == null) return;
+    if (await _intentarRecuperarFacturaViajeCompletado()) return;
     try {
       final us = await FirebaseFirestore.instance
           .collection('usuarios')
@@ -4566,7 +4762,26 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
             .doc(vid)
             .get(const GetOptions(source: Source.server));
         if (!vs.exists) continue;
-        final d = vs.data() ?? <String, dynamic>{};
+        Map<String, dynamic> d = vs.data() ?? <String, dynamic>{};
+        if (_docViajeCompletadoParaTaxista(d, uid)) {
+          if (!mounted) return;
+          await _intentarRecuperarFacturaViajeCompletado(viajeIdHint: vid);
+          return;
+        }
+        if (ViajePoolTaxistaGate.bolaPuebloIdDesdeViajeDoc(d).isNotEmpty) {
+          final Map<String, dynamic>? dBola =
+              await ViajesRepo.refrescarDocViajeEspejoBola(
+            viajeId: vid,
+            hint: d,
+          );
+          if (dBola != null) d = dBola;
+        }
+        if (ViajesRepo.viajeVisibleEnCursoTaxista(d, uid) ||
+            _docListoParaSembrarEnCursoTaxista(d, uid)) {
+          if (!mounted) return;
+          _aplicarViajeRescatadoEnCache(Viaje.fromMap(vid, d));
+          return;
+        }
         if (_docEsViajeTurismo(d)) {
           if (!ViajesRepo.viajeVisibleEnCursoTaxista(d, uid)) continue;
           if (!mounted) return;
@@ -5832,29 +6047,23 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
         print(
             '[FINALIZAR_ERROR] FirebaseFunctionsException viajeId=${viajeOperativo.id} '
             '${e.code} ${e.message} $st');
-        if (trasConfirmarUltimaParadaMultiparada &&
-            _esMultiparada(viajeOperativo)) {
-          try {
-            final DocumentSnapshot<Map<String, dynamic>> snapPost =
-                await FirebaseFirestore.instance
-                    .collection('viajes')
-                    .doc(viajeOperativo.id)
-                    .get();
-            final Map<String, dynamic>? d = snapPost.data();
-            if (d != null &&
-                (d['completado'] == true ||
-                    d['multiparadaCompleta'] == true)) {
-              final Viaje post = Viaje.fromMap(viajeOperativo.id, d);
-              if (mounted && post.completado) {
-                await _abrirFacturaMultiparadaDirecta(post);
-              } else if (mounted) {
-                await _abrirFacturaMultiparadaDirecta(viajeOperativo);
-              }
-              _actionBusy = false;
-              return;
-            }
-          } catch (_) {}
-        }
+        try {
+          final DocumentSnapshot<Map<String, dynamic>> snapPost =
+              await FirebaseFirestore.instance
+                  .collection('viajes')
+                  .doc(viajeOperativo.id)
+                  .get(const GetOptions(source: Source.server));
+          final Map<String, dynamic>? d = snapPost.data();
+          if (d != null && _docViajeCompletadoParaTaxista(d, uid) && mounted) {
+            await _abrirFacturaPostViajeTaxista(
+              viajeId: viajeOperativo.id,
+              viajeDataSemilla: d,
+              permitirReabrirMismaSesion: true,
+            );
+            _actionBusy = false;
+            return;
+          }
+        } catch (_) {}
         if (mounted) {
           messenger.showSnackBar(
             SnackBar(
@@ -5943,11 +6152,8 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
               .get()
               .then((DocumentSnapshot<Map<String, dynamic>> s) => s.data());
 
-      print('[FINALIZAR] abriendo factura + post-viaje taxista viajeId=${viajeOperativo.id}');
-      await PostViajeTaxistaNav.abrirFacturaYFlujo(
-        context: mounted ? context : null,
+      await _abrirFacturaPostViajeTaxista(
         viajeId: viajeOperativo.id,
-        uidTaxista: uid,
         viajeDataSemilla: semillaViaje,
       );
     } catch (e, st) {
@@ -5956,6 +6162,12 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
       if (trasConfirmarUltimaParadaMultiparada) {
         _liberarGuardAutoFacturaMultiparada(v.id);
       }
+      unawaited(
+        _intentarRecuperarFacturaViajeCompletado(
+          viajeIdHint: viajeOperativo.id,
+          forzarTrasFinalizar: true,
+        ),
+      );
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
           messenger
@@ -7376,7 +7588,9 @@ class _ViajeEnCursoTaxistaState extends State<ViajeEnCursoTaxista>
                   if (ActiveTripService.debeBloquearShellSinViajeTaxista ||
                       ActiveTripService.debeMantenerOverlayViajeEnShell) {
                     WidgetsBinding.instance.addPostFrameCallback((_) {
-                      if (mounted) unawaited(_salirSiSoloCorpInformativo());
+                      if (!mounted) return;
+                      unawaited(_intentarRecuperarFacturaViajeCompletado());
+                      unawaited(_salirSiSoloCorpInformativo());
                     });
                     _scheduleSyncEsperaCargaViaje(true);
                     return _buildCargandoViajeOError();

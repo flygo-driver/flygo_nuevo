@@ -89,7 +89,7 @@ class _RaiLoginCorreoPageState extends State<RaiLoginCorreoPage> {
           widget.entradaRol.trim().toLowerCase() == 'taxista' ? 'taxista' : 'cliente';
       await AuthService().loginUser(
         _email.text.trim(),
-        _pass.text,
+        _pass.text.trim(),
         rolSiFalta: rol,
       );
       if (!mounted) return;

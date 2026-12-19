@@ -8,7 +8,7 @@ import 'package:flygo_nuevo/widgets/cuenta_settings_tiles.dart';
 import 'package:flygo_nuevo/widgets/cuenta_legal_tiles.dart';
 import 'package:flygo_nuevo/widgets/cuenta_open_ask_deposito_panel.dart';
 import 'package:flygo_nuevo/pantallas/comun/configuracion_perfil.dart';
-import 'package:flygo_nuevo/pantallas/comun/soporte.dart';
+import 'package:flygo_nuevo/pantallas/comun/soporte_screen.dart';
 import 'package:flygo_nuevo/pantallas/taxista/billetera_taxista.dart';
 import 'package:flygo_nuevo/pantallas/taxista/billetera_taxista_screen.dart';
 import 'package:flygo_nuevo/pantallas/taxista/documentos_taxista.dart';
@@ -394,12 +394,12 @@ class TaxistaCuentaTab extends StatelessWidget {
               title: 'Ayuda',
               children: [
                 _CuentaMenuRow(
-                  icon: Icons.headset_mic_rounded,
+                  icon: Icons.support_agent,
                   iconBg: const Color(0xFFDB2777).withValues(alpha: 0.14),
                   iconFg: const Color(0xFFDB2777),
-                  title: 'Soporte',
-                  subtitle: 'Escríbenos si necesitas ayuda',
-                  onTap: () => _openPage(context, const Soporte()),
+                  title: 'Soporte y ayuda',
+                  subtitle: 'WhatsApp, correo y llamada',
+                  onTap: () => _openPage(context, const SoporteScreen()),
                   showDivider: false,
                 ),
               ],

@@ -41,6 +41,7 @@ import 'package:flygo_nuevo/pantallas/admin/admin_home.dart';
 import 'package:flygo_nuevo/pantallas/admin/panel_finanzas.dart';
 import 'package:flygo_nuevo/pantallas/admin/admin_fiscal_dgii_panel.dart';
 import 'package:flygo_nuevo/pantallas/admin/revision_documentos_admin.dart';
+import 'package:flygo_nuevo/pantallas/admin/admin_intrant_panel.dart';
 import 'package:flygo_nuevo/pantallas/admin/admin_verificacion_identidad_cliente.dart';
 import 'package:flygo_nuevo/pantallas/admin/gestionar_usuarios_admin.dart';
 import 'package:flygo_nuevo/pantallas/admin/admin_clientes_deuda_viajes.dart';
@@ -552,6 +553,16 @@ class AdminDrawer extends StatelessWidget {
             style: subtleStyle,
           ),
           onTap: () => _push(context, const AdminClientesDeudaViajes()),
+        ),
+        ListTile(
+          leading: Icon(Icons.badge_outlined, color: iconNeutral),
+          title: Text('Cumplimiento INTRANT',
+              style: titleStyle.copyWith(fontWeight: FontWeight.w500)),
+          subtitle: Text(
+            'Expediente NT 001-2021 · bloqueo pool',
+            style: subtleStyle,
+          ),
+          onTap: () => _push(context, const AdminIntrantPanel()),
         ),
         Divider(color: dividerColor),
         Padding(

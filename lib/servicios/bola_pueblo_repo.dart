@@ -218,6 +218,12 @@ class BolaPuebloRepo {
     return streamTablero().map((snap) => bolaActivaClienteDesdeTablero(snap, u));
   }
 
+  static Stream<Map<String, String>?> streamBolaActivaTaxista(String uid) {
+    final String u = uid.trim();
+    if (u.isEmpty) return Stream<Map<String, String>?>.value(null);
+    return streamTablero().map((snap) => bolaActivaTaxistaDesdeTablero(snap, u));
+  }
+
   /// Impide un segundo pedido mientras haya bola abierta/acordada/en curso.
   static Future<void> assertClientePuedePedirNuevaBola(String uid) async {
     final String u = uid.trim();

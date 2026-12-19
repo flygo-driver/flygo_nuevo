@@ -14,6 +14,7 @@ import 'package:cloud_functions/cloud_functions.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:flygo_nuevo/modelo/viaje.dart';
 import 'package:flygo_nuevo/servicios/asignacion_turismo_repo.dart';
+import 'package:flygo_nuevo/servicios/bola_modo_operativo_policy.dart';
 import 'package:flygo_nuevo/servicios/bola_pueblo_firestore_sync.dart';
 import 'package:flygo_nuevo/servicios/bola_pueblo_repo.dart';
 import 'package:flygo_nuevo/servicios/error_reporting.dart';
@@ -1181,12 +1182,17 @@ class ViajesRepo {
 
     // Viajes AHORA: pool y aceptación inmediatos.
     // Programados: pool desde `poolLeadMinutesProgramado` antes de la recogida (TripPublishWindows).
-    final DateTime publishAtDT = publishAt ??
+    DateTime publishAtDT = publishAt ??
         (esAhora ? now : poolOpensAtForScheduledPickup(fechaHora, now));
-    final DateTime acceptAfterDT = acceptAfter ??
+    DateTime acceptAfterDT = acceptAfter ??
         (esAhora
             ? now
             : TripPublishWindows.acceptAfterForScheduledPickup(fechaHora, now));
+    // Defensa: `esAhora` con ventana futura (p. ej. turismo tab Ahora + recogida lejana).
+    if (esAhora) {
+      if (publishAtDT.isAfter(now)) publishAtDT = now;
+      if (acceptAfterDT.isAfter(now)) acceptAfterDT = now;
+    }
     final DateTime startWindowDT = esAhora
         ? now
         : TripPublishWindows.startWindowAtForScheduledPickup(fechaHora, now);
@@ -3522,6 +3528,62 @@ class ViajesRepo {
     return null;
   }
 
+  static final Set<String> _bolaStreamReconcileEnCurso = <String>{};
+
+  /// Tras acordar Bola: parchea espejo + `viajeActivoId` y devuelve doc fresco.
+  static Future<Map<String, dynamic>?> refrescarDocViajeEspejoBola({
+    required String viajeId,
+    Map<String, dynamic>? hint,
+  }) async {
+    final String vid = viajeId.trim();
+    if (vid.isEmpty) return hint;
+
+    Map<String, dynamic>? d = hint;
+    if (d == null || d.isEmpty) {
+      try {
+        final DocumentSnapshot<Map<String, dynamic>> snap =
+            await _col.doc(vid).get(const GetOptions(source: Source.server));
+        if (snap.exists) d = snap.data();
+      } catch (_) {}
+    }
+    if (d == null || d.isEmpty) return hint;
+
+  final String bolaId = ViajePoolTaxistaGate.bolaPuebloIdDesdeViajeDoc(d);
+    if (bolaId.isEmpty) return d;
+
+    await enlazarViajeEspejoBolaOperativo(bolaId: bolaId);
+    try {
+      final DocumentSnapshot<Map<String, dynamic>> snap =
+          await _col.doc(vid).get(const GetOptions(source: Source.server));
+      if (snap.exists) return snap.data();
+    } catch (_) {}
+    return d;
+  }
+
+  /// Stream taxista: no vaciar UI mientras el espejo Bola se activa en servidor.
+  static Future<void> reconciliarEspejoBolaStreamTaxista({
+    required String viajeId,
+    required String uidTaxista,
+    required void Function(Viaje?) emit,
+  }) async {
+    final String vid = viajeId.trim();
+    final String uid = uidTaxista.trim();
+    if (vid.isEmpty || uid.isEmpty) return;
+    if (_bolaStreamReconcileEnCurso.contains(vid)) return;
+    _bolaStreamReconcileEnCurso.add(vid);
+    try {
+      final Map<String, dynamic>? d =
+          await refrescarDocViajeEspejoBola(viajeId: vid);
+      if (d == null || d.isEmpty) return;
+      if (!viajeVisibleEnCursoTaxista(d, uid)) return;
+      emit(Viaje.fromMap(vid, d));
+    } catch (e) {
+      _viajesRepoDebugLog('[BOLA_AHORRO] reconciliar stream taxista $vid: $e');
+    } finally {
+      _bolaStreamReconcileEnCurso.remove(vid);
+    }
+  }
+
   /// Cliente con espejo pool enlazado (`viajeActivoId` + viaje operativo).
   static Future<bool> clienteBolaListoParaOverlayPoolEnCurso({
     required String bolaId,
@@ -5110,6 +5172,15 @@ class ViajesRepo {
           estado == EstadosViaje.aBordo ||
           estado == EstadosViaje.enCurso;
     }
+    // Bola espejo: el shell puede abrir antes de que `estado` pase a aceptado.
+    if (ViajePoolTaxistaGate.esViajeEspejoBolaParaFlujo(data)) {
+      if (uidTxDoc != uid) return false;
+      if (data['completado'] == true) return false;
+      final String stRaw =
+          EstadosViaje.normalizar((data['estado'] ?? '').toString());
+      if (EstadosViaje.esTerminal(stRaw)) return false;
+      if (BolaModoOperativoPolicy.espejoListo(data)) return true;
+    }
     final bool estadoActivo = estado == EstadosViaje.aceptado ||
         estado == EstadosViaje.enCaminoPickup ||
         estado == EstadosViaje.aBordo ||
@@ -5185,7 +5256,15 @@ class ViajesRepo {
             .doc(viajeId)
             .get(const GetOptions(source: Source.server));
         if (!snap.exists) continue;
-        final Map<String, dynamic> data = snap.data() ?? <String, dynamic>{};
+        Map<String, dynamic> data = snap.data() ?? <String, dynamic>{};
+        if (ViajePoolTaxistaGate.bolaPuebloIdDesdeViajeDoc(data).isNotEmpty) {
+          final Map<String, dynamic>? refreshed =
+              await refrescarDocViajeEspejoBola(
+            viajeId: viajeId,
+            hint: data,
+          );
+          if (refreshed != null) data = refreshed;
+        }
         if (viajeVisibleEnCursoTaxista(data, uidTaxista)) {
           if (!controller.isClosed) {
             try {
@@ -5335,6 +5414,19 @@ class ViajesRepo {
             return;
           }
           if (!viajeVisibleEnCursoTaxista(data, uidTaxista)) {
+            final String bolaIdStream =
+                ViajePoolTaxistaGate.bolaPuebloIdDesdeViajeDoc(data);
+            if (bolaIdStream.isNotEmpty) {
+              _diag('taxista stream bola espejo sync doc=$id bola=$bolaIdStream');
+              unawaited(
+                reconciliarEspejoBolaStreamTaxista(
+                  viajeId: id,
+                  uidTaxista: uidTaxista,
+                  emit: emitViaje,
+                ),
+              );
+              return;
+            }
             final String uidTxDoc =
                 (data['uidTaxista'] ?? data['taxistaId'] ?? '')
                     .toString()

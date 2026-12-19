@@ -7,7 +7,7 @@ void main() {
   // Valle tarde 14:00 RD (UTC-4 → 18:00 UTC)
   final DateTime valleUtc = DateTime.utc(2026, 9, 17, 18, 0);
 
-  test('aeropuerto SDQ carro ~1099 desde nucleo 667', () {
+  test('aeropuerto SDQ carro ~1055 piso desde nucleo 667', () {
     final res = TarifaInteligenteService.aplicar(
       precioRd: 667,
       distanciaKm: 28,
@@ -20,8 +20,8 @@ void main() {
       baseVehiculo: 50,
       porKmVehiculo: 22,
     );
-    expect(res.precioRd, greaterThan(960));
-    expect(res.precioRd, lessThan(1020));
+    expect(res.precioRd, greaterThan(1020));
+    expect(res.precioRd, lessThan(1120));
   });
 
   test('aeropuerto SDQ minibus ~1940 desde nucleo 1100', () {
@@ -38,7 +38,7 @@ void main() {
       porKmVehiculo: 35,
     );
     expect(res.precioRd, greaterThan(1680));
-    expect(res.precioRd, lessThan(1800));
+    expect(res.precioRd, lessThan(1870));
   });
 
   test('hora pico sube mas que valle en trayecto urbano', () {

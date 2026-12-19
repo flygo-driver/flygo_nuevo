@@ -33,6 +33,11 @@ class FinanceConfigService {
   /// Fase 6b: taxista recarga prepago con tarjeta débito AZUL (default off).
   static bool recargaPrepagoAzulHabilitados = false;
 
+  /// Validación AZUL E-Commerce: sandbox solo para UIDs listados / flag usuario.
+  static bool azulEcommerceValidacionActiva = false;
+
+  static List<String> azulEcommerceValidacionUids = <String>[];
+
   /// Giras por cupos: cliente transfiere 100% a cuenta RAI (nuevas giras `recaudoModelo: central`).
   static bool poolRecaudoCentralHabilitado = false;
 
@@ -87,6 +92,17 @@ class FinanceConfigService {
     poolRecaudoAutoVerificarConciliacion =
         _boolOr(data['poolRecaudoAutoVerificarConciliacion'], false);
     girasAgenciaPagosV2 = _boolOr(data['girasAgenciaPagosV2'], false);
+    azulEcommerceValidacionActiva =
+        _boolOr(data['azulEcommerceValidacionActiva'], false);
+    final dynamic uids = data['azulEcommerceValidacionUids'];
+    if (uids is List<dynamic>) {
+      azulEcommerceValidacionUids = uids
+          .map((dynamic e) => e.toString().trim())
+          .where((String s) => s.isNotEmpty)
+          .toList();
+    } else {
+      azulEcommerceValidacionUids = <String>[];
+    }
   }
 
   static bool _boolOr(dynamic raw, bool defaultValue) {

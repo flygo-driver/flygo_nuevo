@@ -60,6 +60,7 @@ class ProgramarViajeListaVehiculosPrecio extends StatefulWidget {
     this.onConfirmarVehiculo,
     this.onConfirmarMotor,
     this.cotizarOpcion,
+    this.tiposVehiculoOverride,
   });
 
   final String tipoSeleccionado;
@@ -82,6 +83,8 @@ class ProgramarViajeListaVehiculosPrecio extends StatefulWidget {
   final ProgramarViajeConfirmarVehiculoTap? onConfirmarVehiculo;
   final VoidCallback? onConfirmarMotor;
   final CotizarOpcionVehiculoResumen? cotizarOpcion;
+  /// Turismo u otros flujos: misma UI, distinto conjunto (p. ej. 5 clases pool).
+  final List<String>? tiposVehiculoOverride;
 
   @override
   State<ProgramarViajeListaVehiculosPrecio> createState() =>
@@ -90,8 +93,11 @@ class ProgramarViajeListaVehiculosPrecio extends StatefulWidget {
 
 class _ProgramarViajeListaVehiculosPrecioState
     extends State<ProgramarViajeListaVehiculosPrecio> {
-  static const List<String> _tipos =
+  static const List<String> _tiposDefault =
       TarifaServiceUnificado.tiposVehiculoNormal;
+
+  List<String> get _tipos =>
+      widget.tiposVehiculoOverride ?? _tiposDefault;
 
   static const String _claveMotor = '__motor__';
 
@@ -127,6 +133,7 @@ class _ProgramarViajeListaVehiculosPrecioState
         widget.peaje,
         widget.metodoPagoCategoria,
         widget.incluirMotor,
+        widget.tiposVehiculoOverride,
       );
 
   double _totalMostradoAlCliente(double tarifaBase) =>

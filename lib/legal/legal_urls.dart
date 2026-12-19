@@ -25,3 +25,6 @@ Future<void> abrirEliminarCuentaWeb(BuildContext context) =>
 
 Future<void> abrirContratoCorporativoWeb(BuildContext context) =>
     abrirUrlLegal(context, kCorporativoContractPublicUrl);
+
+Future<void> abrirReembolsosCancelacionesWeb(BuildContext context) =>
+    abrirUrlLegal(context, kRefundsPolicyPublicUrl);

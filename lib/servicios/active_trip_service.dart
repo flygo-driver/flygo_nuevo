@@ -70,7 +70,8 @@ class ActiveTripService {
   }
 
   static bool get debeBloquearShellSinViajeTaxista =>
-      DateTime.now().millisecondsSinceEpoch < _bloquearShellSinViajeHastaMs;
+      DateTime.now().millisecondsSinceEpoch < _bloquearShellSinViajeHastaMs ||
+      taxistaBloqueadoPorConfirmarCobroEfectivo;
 
   static void cancelarBloqueoShellTaxista() {
     _bloquearShellSinViajeHastaMs = 0;

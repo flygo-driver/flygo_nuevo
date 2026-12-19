@@ -1,3 +1,10 @@
+/// Aeropuertos RD para desambiguación en el asistente.
+enum RaiAeropuertoRd {
+  lasAmericas,
+  puntaCana,
+  laIsabela,
+}
+
 /// Extrae destino y preferencia de servicio desde frases habladas o escritas.
 class RaiDestinoDesdeVozAnalisis {
   const RaiDestinoDesdeVozAnalisis({
@@ -31,6 +38,37 @@ class RaiDestinoDesdeVozAnalisis {
 
 class RaiDestinoDesdeVoz {
   RaiDestinoDesdeVoz._();
+
+  /// Sinónimos / códigos IATA → consulta canónica para Google Places.
+  static const Map<String, String> raiAliasDestinos = {
+    'aila': 'Aeropuerto Internacional de las Américas',
+    'sdq': 'Aeropuerto Internacional de las Américas',
+    'puj': 'Aeropuerto Internacional de Punta Cana',
+    'jbq': 'Aeropuerto La Isabela',
+    'aeropuerto las americas': 'Aeropuerto Internacional de las Américas',
+    'aeropuerto las américas': 'Aeropuerto Internacional de las Américas',
+    'aeropuerto internacional de las americas': 'Aeropuerto Internacional de las Américas',
+    'aeropuerto internacional de las américas':
+        'Aeropuerto Internacional de las Américas',
+  };
+
+  static const String mensajeDesambiguacionAeropuertos =
+      '¿Cuál aeropuerto?\n\n'
+      '1) Las Américas (AILA / SDQ)\n'
+      '2) Punta Cana (PUJ)\n'
+      '3) La Isabela (JBQ)';
+
+  static final List<RegExp> _patronesCotizacionPrecio = [
+    RegExp(
+      r'^(?:'
+      r'(?:cu[aá]nto|precio)\s+(?:cuesta|sale|vale|es|cobra|cobran)\s+'
+      r'(?:ir\s+)?(?:a|al|a la|a el|para|hacia)\s+(.+)|'
+      r'cu[aá]nto\s+me\s+sale\s+(?:a|al|a la|para|hacia)\s+(.+)|'
+      r'precio\s+(?:a|al|a la|para|hacia)\s+(.+)'
+      r')$',
+      caseSensitive: false,
+    ),
+  ];
 
   static final List<RegExp> _patronesDestino = [
     RegExp(
@@ -95,6 +133,105 @@ class RaiDestinoDesdeVoz {
     'direccion ',
     'buscar ',
   ];
+
+  static String _normalizarPreguntaUsuario(String raw) {
+    var t = raw.trim();
+    t = t.replaceFirst(RegExp(r'^[¿¡\s]+'), '').trim();
+    if (t.endsWith('?')) t = t.substring(0, t.length - 1).trim();
+    return t;
+  }
+
+  /// Extrae destino en frases de cotización («¿cuánto cuesta ir a X?»).
+  static String? extraerDestinoCotizacion(String raw) {
+    final text = _normalizarPreguntaUsuario(raw);
+    if (text.isEmpty) return null;
+
+    for (final re in _patronesCotizacionPrecio) {
+      final m = re.firstMatch(text);
+      if (m == null) continue;
+      for (var i = 1; i <= m.groupCount; i++) {
+        final g = m.group(i)?.trim();
+        if (g != null && g.length >= 3) {
+          final limpio = _limpiarDestino(g);
+          if (limpio.length >= 3) return limpio;
+        }
+      }
+    }
+    return null;
+  }
+
+  /// True si el usuario pide otra cotización del último destino («¿y en jeepeta?»).
+  static bool esRecotizacionMismoDestino(String raw) {
+    if (extraerDestinoCotizacion(raw) != null) return false;
+    final limpio = _normalizarPreguntaUsuario(raw);
+    final q = _norm(limpio);
+    if (q.isEmpty) return false;
+    if (!_match(q, [
+      'jeepeta',
+      'jeep',
+      'motor',
+      'moto',
+      'minivan',
+      'minibus',
+      'minibús',
+      'carro',
+      '4x4',
+    ])) {
+      return false;
+    }
+    return RegExp(
+      r'^(?:y\s+)?(?:en|con|para)\s+',
+      caseSensitive: false,
+    ).hasMatch(limpio) ||
+        RegExp(
+          r'cu[aá]nto\s+(?:en|con|sale|vale|cuesta)',
+          caseSensitive: false,
+        ).hasMatch(limpio) ||
+        RegExp(r'^y\s+', caseSensitive: false).hasMatch(limpio);
+  }
+
+  /// Aeropuerto sin código ni nombre específico («llevarme al aeropuerto»).
+  static bool esAeropuertoGenerico(String destinoNormalizado) {
+    final cleaned = _limpiarDestino(destinoNormalizado).trim();
+    if (cleaned.isEmpty) return false;
+
+    final n = _norm(cleaned);
+    const tokensEspecificos = <String>[
+      'americas',
+      'américa',
+      'america',
+      'punta cana',
+      'puj',
+      'sdq',
+      'jbq',
+      'aila',
+      'isabela',
+      'las americas',
+      'internacional de las',
+      'internacional de punta',
+    ];
+    for (final t in tokensEspecificos) {
+      if (n.contains(t)) return false;
+    }
+
+    if (n == 'aeropuerto' || n == 'el aeropuerto' || n == 'un aeropuerto') {
+      return true;
+    }
+    return n.contains('aeropuerto') &&
+        n.length <= 22 &&
+        !n.contains('internacional');
+  }
+
+  static String consultaAeropuertoDesambiguado(RaiAeropuertoRd opcion) {
+    switch (opcion) {
+      case RaiAeropuertoRd.lasAmericas:
+        return 'Aeropuerto Internacional de las Américas';
+      case RaiAeropuertoRd.puntaCana:
+        return 'Aeropuerto Internacional de Punta Cana';
+      case RaiAeropuertoRd.laIsabela:
+        return 'Aeropuerto La Isabela';
+    }
+  }
 
   static RaiDestinoDesdeVozAnalisis analizar(String raw) {
     final text = raw.trim();
@@ -219,6 +356,14 @@ class RaiDestinoDesdeVoz {
     if (out.endsWith('?')) out = out.substring(0, out.length - 1).trim();
 
     var lower = out.toLowerCase();
+    final aliasKey = _norm(lower);
+    final alias = raiAliasDestinos[aliasKey] ?? raiAliasDestinos[lower];
+    if (alias != null) return alias;
+
+    for (final e in raiAliasDestinos.entries) {
+      if (aliasKey == _norm(e.key) || lower == e.key) return e.value;
+    }
+
     for (final s in _sufijosRuido) {
       if (lower.endsWith(s)) {
         out = out.substring(0, out.length - s.length).trim();
@@ -228,15 +373,34 @@ class RaiDestinoDesdeVoz {
 
     // Aeropuertos frecuentes en RD
     if (lower.contains('aeropuerto') && lower.contains('punta')) {
-      return 'Aeropuerto Punta Cana PUJ';
+      return 'Aeropuerto Internacional de Punta Cana';
+    }
+    if (lower.contains('aeropuerto') &&
+        (lower.contains('isabela') || lower.contains('jbq'))) {
+      return 'Aeropuerto La Isabela';
     }
     if (lower.contains('las americas') ||
         lower.contains('las américas') ||
-        lower.contains(' sdq')) {
-      return 'Aeropuerto Las Américas SDQ Santo Domingo';
+        lower.contains(' sdq') ||
+        (lower.contains('aeropuerto') &&
+            (lower.contains('aila') || lower.contains('américa') ||
+                lower.contains('america')))) {
+      return 'Aeropuerto Internacional de las Américas';
     }
     if (lower.contains('zona colonial')) {
       return 'Zona Colonial Santo Domingo';
+    }
+    if (lower.contains('yamasa') || lower == 'yamasa') {
+      return 'Yamasa, Monte Plata, República Dominicana';
+    }
+    if (lower.contains('bani') || lower.contains('baní')) {
+      return 'Baní, Peravia, República Dominicana';
+    }
+    if (lower.contains('jarabacoa')) {
+      return 'Jarabacoa, La Vega, República Dominicana';
+    }
+    if (lower.contains('constanza')) {
+      return 'Constanza, La Vega, República Dominicana';
     }
 
     return out.length >= 3 ? out : '';

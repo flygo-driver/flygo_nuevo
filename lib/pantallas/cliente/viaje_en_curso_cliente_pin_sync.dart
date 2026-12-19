@@ -81,6 +81,7 @@ mixin _ViajeEnCursoClientePinSync on State<ViajeEnCursoCliente> {
       }
     } catch (_) {}
 
+    d = await ViajesRepo.refrescarDocViajeEspejoBola(viajeId: vid, hint: d);
     d = await ViajesRepo.fetchViajeDocClienteAutoritativo(vid, base: d);
     if (!mounted) return;
     if (d == null || d.isEmpty) {

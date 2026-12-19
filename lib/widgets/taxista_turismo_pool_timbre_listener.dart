@@ -12,7 +12,7 @@ import 'package:flygo_nuevo/servicios/taxista_pool_timbre_dedupe.dart';
 import 'package:flygo_nuevo/utils/calculos/estados.dart';
 import 'package:flygo_nuevo/utils/viaje_pool_taxista_gate.dart';
 
-/// Timbre global del pool turístico mientras el taxista usa la app (aunque no esté en la pantalla del pool).
+/// Timbre pool turístico solo con [PoolTurismoTaxista] abierta ([PoolTimbreSessionGuard]).
 class TaxistaTurismoPoolTimbreListener extends StatefulWidget {
   const TaxistaTurismoPoolTimbreListener({super.key, required this.child});
 
@@ -125,7 +125,9 @@ class _TaxistaTurismoPoolTimbreListenerState
       if (!_appEnForeground || !_turismoAprobado) return;
       if (_ignorarPrimeraAhora) {
         _ignorarPrimeraAhora = false;
-        _sembrarSnapSinTimbre(snap);
+        if (PoolTimbreSessionGuard.timbreTurismoPoolPermitido) {
+          _sembrarSnapSinTimbre(snap);
+        }
         return;
       }
       await _procesarSnap(snap);
@@ -135,7 +137,9 @@ class _TaxistaTurismoPoolTimbreListenerState
       if (!_appEnForeground || !_turismoAprobado) return;
       if (_ignorarPrimeraProg) {
         _ignorarPrimeraProg = false;
-        _sembrarSnapSinTimbre(snap);
+        if (PoolTimbreSessionGuard.timbreTurismoPoolPermitido) {
+          _sembrarSnapSinTimbre(snap);
+        }
         return;
       }
       await _procesarSnap(snap);
@@ -150,12 +154,18 @@ class _TaxistaTurismoPoolTimbreListenerState
     }
   }
 
+  Future<bool> _taxistaDisponibleParaTimbre(String myUid) async {
+    if (myUid.isEmpty) return false;
+    if (_appEnForeground) return true;
+    return RolesService.getDisponibilidad(myUid);
+  }
+
   Future<void> _procesarSnap(fs.QuerySnapshot<Map<String, dynamic>> snap) async {
-    if (!PoolTimbreSessionGuard.timbrePoolPermitido) return;
+    if (!PoolTimbreSessionGuard.timbreTurismoPoolPermitido) return;
     final String myUid = FirebaseAuth.instance.currentUser?.uid ?? '';
     if (myUid.isEmpty) return;
     if (!_appEnForeground) return;
-    if (!await RolesService.getDisponibilidad(myUid)) return;
+    if (!await _taxistaDisponibleParaTimbre(myUid)) return;
 
     final List<fs.QueryDocumentSnapshot<Map<String, dynamic>>> nuevas =
         <fs.QueryDocumentSnapshot<Map<String, dynamic>>>[];

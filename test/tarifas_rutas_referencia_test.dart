@@ -20,7 +20,7 @@ void main() {
     );
   }
 
-  test('luperon a km 9 duarte dia claro cerca uber 249-309', () {
+  test('luperon a km 9 duarte dia claro cerca mercado 249-309', () {
     const recargoClaro = RecargoCondicionesCotizacion(
       horaPico: false,
       lluvia: false,
@@ -135,8 +135,8 @@ void main() {
       porKmVehiculo: 22,
       incluirFactorDistancia: false,
     );
-    expect(inteligente.precioRd, greaterThan(960));
-    expect(inteligente.precioRd, lessThan(1020));
+    expect(inteligente.precioRd, greaterThan(1020));
+    expect(inteligente.precioRd, lessThan(1120));
 
     final minibus = TarifaInteligenteService.aplicar(
       precioRd: 120 + 28 * 35,
@@ -151,6 +151,6 @@ void main() {
       porKmVehiculo: 35,
     );
     expect(minibus.precioRd, greaterThan(1680));
-    expect(minibus.precioRd, lessThan(1800));
+    expect(minibus.precioRd, lessThan(1870));
   });
 }

@@ -15,6 +15,9 @@ import 'package:flygo_nuevo/pantallas/taxista/detalle_viaje.dart';
 import 'package:flygo_nuevo/servicios/asignacion_turismo_repo.dart';
 import 'package:flygo_nuevo/servicios/distancia_service.dart';
 import 'package:flygo_nuevo/servicios/notification_service.dart';
+import 'package:flygo_nuevo/servicios/pool_timbre_reentrada_guard.dart';
+import 'package:flygo_nuevo/servicios/pool_timbre_session_guard.dart';
+import 'package:flygo_nuevo/servicios/corporativo_taxista_service.dart';
 import 'package:flygo_nuevo/widgets/shell_tab_nav.dart';
 import 'package:flygo_nuevo/servicios/active_trip_service.dart';
 import 'package:flygo_nuevo/servicios/roles_service.dart';
@@ -144,8 +147,14 @@ class _PoolTurismoTaxistaState extends State<PoolTurismoTaxista>
   bool _appEnForeground = true;
   bool _flushTimbreReentradaPendiente = false;
 
-  StreamSubscription<fs.QuerySnapshot<Map<String, dynamic>>>?
+  StreamSubscription<fs.DocumentSnapshot<Map<String, dynamic>>>?
+      _activeUserListener;
+  StreamSubscription<fs.DocumentSnapshot<Map<String, dynamic>>>?
       _activeTripListener;
+  String? _activeTripListeningId;
+  int _timbreEscuchaPoolDesdeMs = 0;
+
+  static const Duration _kViajeRecienteEnPoolParaTimbre = Duration(minutes: 3);
 
   bool _usarFallbackSinIndiceAhora = false;
   bool _usarFallbackSinIndiceProg = false;
@@ -167,6 +176,7 @@ class _PoolTurismoTaxistaState extends State<PoolTurismoTaxista>
   @override
   void initState() {
     super.initState();
+    PoolTimbreSessionGuard.marcarPoolTurismoAbierto(true);
     WidgetsBinding.instance.addObserver(this);
     _tabPool = TabController(length: 2, vsync: this);
     _tabPool.addListener(_onPoolTabChanged);
@@ -179,6 +189,9 @@ class _PoolTurismoTaxistaState extends State<PoolTurismoTaxista>
       await _probarIndices();
       _arrancarTimbres();
       if (mounted) setState(() {});
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(_timbreFlushTrasAbrirPoolSiAplica());
+      });
     });
     _cargarUbicacionCache();
     unawaited(_refrescarEstadoGps());
@@ -222,11 +235,12 @@ class _PoolTurismoTaxistaState extends State<PoolTurismoTaxista>
       final estado = (data['estado'] ?? '').toString();
       if (estado == 'cancelado' || estado == 'completado') return;
       if ((data['uidTaxista'] ?? '').toString() != uid) return;
+      if (!_esViajeActivoReal(data, uid)) return;
       if (ViajePoolTaxistaGate.debeUsarFlujoBolaPuebloEnLugarDeViajeEnCurso(data)) {
         return;
       }
       _navegandoAViajeActivo = false;
-      _redirectToActiveTrip();
+      await _redirectToActiveTrip();
     } catch (e, st) {
       print('[TURISMO_POOL] resume reconcile error $e $st');
     }
@@ -286,22 +300,71 @@ class _PoolTurismoTaxistaState extends State<PoolTurismoTaxista>
     );
   }
 
+  /// Igual que [ViajeDisponible]: solo redirige con viaje operativo real (`activo` + estado).
+  bool _esViajeActivoReal(Map<String, dynamic> data, String uid) {
+    if (CorporativoTaxistaService.esViajeCorporativoAsignado(data, uid)) {
+      return false;
+    }
+    final String uidTaxista =
+        (data['uidTaxista'] ?? data['taxistaId'] ?? '').toString();
+    if (uidTaxista != uid) return false;
+
+    final String estado =
+        EstadosViaje.normalizar((data['estado'] ?? '').toString());
+    final bool estadoActivo = estado == EstadosViaje.aceptado ||
+        estado == EstadosViaje.enCaminoPickup ||
+        estado == EstadosViaje.aBordo ||
+        estado == EstadosViaje.enCurso;
+    final bool activo = data['activo'] == true;
+    return estadoActivo && activo;
+  }
+
   Future<void> _checkExistingActiveTrip() async {
     final uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid == null) return;
 
-    _activeTripListener = fs.FirebaseFirestore.instance
-        .collection('viajes')
-        .where('uidTaxista', isEqualTo: uid)
-        .where('completado', isEqualTo: false)
-        .snapshots()
-        .listen((snapshot) {
+    final fs.DocumentReference<Map<String, dynamic>> userRef =
+        fs.FirebaseFirestore.instance.collection('usuarios').doc(uid);
+    _activeUserListener?.cancel();
+    _activeUserListener = userRef.snapshots().listen((uSnap) async {
       if (!mounted) return;
-      if (snapshot.docs.isEmpty) return;
-      final estado = snapshot.docs.first.data()['estado'] ?? '';
-      if (estado != 'cancelado' && estado != 'completado') {
-        _redirectToActiveTrip();
+      final uData = uSnap.data() ?? <String, dynamic>{};
+      final String viajeActivoId =
+          (uData['viajeActivoId'] ?? '').toString().trim();
+
+      if (viajeActivoId.isEmpty) {
+        await _activeTripListener?.cancel();
+        _activeTripListener = null;
+        _activeTripListeningId = null;
+        return;
       }
+
+      if (_activeTripListeningId == viajeActivoId &&
+          _activeTripListener != null) {
+        return;
+      }
+
+      await _activeTripListener?.cancel();
+      _activeTripListeningId = viajeActivoId;
+      _activeTripListener = fs.FirebaseFirestore.instance
+          .collection('viajes')
+          .doc(viajeActivoId)
+          .snapshots()
+          .listen((vSnap) async {
+        if (!mounted) return;
+        if (!vSnap.exists) return;
+        final data = vSnap.data() ?? <String, dynamic>{};
+        if (!_esViajeActivoReal(data, uid)) return;
+        if (ViajePoolTaxistaGate.debeUsarFlujoBolaPuebloEnLugarDeViajeEnCurso(
+            data)) {
+          return;
+        }
+        if (_navegandoAViajeActivo) return;
+        _navegandoAViajeActivo = true;
+        await Future.delayed(const Duration(milliseconds: 450));
+        if (!mounted) return;
+        await _redirectToActiveTrip();
+      });
     });
   }
 
@@ -391,6 +454,7 @@ class _PoolTurismoTaxistaState extends State<PoolTurismoTaxista>
 
   @override
   void dispose() {
+    PoolTimbreSessionGuard.marcarPoolTurismoAbierto(false);
     _reintentoIndiceTimer?.cancel();
     _subTimbreAhora?.cancel();
     _subTimbreProg?.cancel();
@@ -398,6 +462,7 @@ class _PoolTurismoTaxistaState extends State<PoolTurismoTaxista>
     ShellTabController.taxistaPoolSembrarSinTimbreTick
         .removeListener(_onSembrarPoolSinTimbreTrasFinalizar);
     _tabPool.dispose();
+    _activeUserListener?.cancel();
     _activeTripListener?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -420,6 +485,7 @@ class _PoolTurismoTaxistaState extends State<PoolTurismoTaxista>
     _appEnForeground = state == AppLifecycleState.resumed ||
         state == AppLifecycleState.inactive;
     if (state == AppLifecycleState.resumed && mounted) {
+      PoolTimbreSessionGuard.marcarPoolTurismoAbierto(true);
       unawaited(_refrescarEstadoGps());
       unawaited(_reconciliarViajeActivoAlResume());
       _arrancarTimbres();
@@ -572,6 +638,7 @@ class _PoolTurismoTaxistaState extends State<PoolTurismoTaxista>
   }
 
   void _arrancarTimbres() {
+    _timbreEscuchaPoolDesdeMs = DateTime.now().millisecondsSinceEpoch;
     _asegurarStreamsPoolUi();
     _subTimbreAhora?.cancel();
     _subTimbreProg?.cancel();
@@ -599,7 +666,7 @@ class _PoolTurismoTaxistaState extends State<PoolTurismoTaxista>
         return;
       }
 
-      final nuevas = _idsOfertasNoVistasAhora(myUid);
+      final nuevas = _idsOfertasCandidatasAhora(myUid);
       await _procesarNuevasOfertasEnTabActivo(0, myUid, nuevas);
     });
 
@@ -619,7 +686,7 @@ class _PoolTurismoTaxistaState extends State<PoolTurismoTaxista>
         return;
       }
 
-      final nuevas = _idsOfertasNoVistasProg(myUid);
+      final nuevas = _idsOfertasCandidatasProg(myUid);
       await _procesarNuevasOfertasEnTabActivo(1, myUid, nuevas);
     });
   }
@@ -657,6 +724,52 @@ class _PoolTurismoTaxistaState extends State<PoolTurismoTaxista>
     }
   }
 
+  DateTime? _fechaCreacionViajeDoc(Map<String, dynamic>? data) {
+    if (data == null) return null;
+    for (final String key in <String>[
+      'publishAt',
+      'fechaHora',
+      'creadoEn',
+      'createdAt',
+      'actualizadoEn',
+    ]) {
+      final dynamic raw = data[key];
+      if (raw is fs.Timestamp) return raw.toDate();
+      if (raw is DateTime) return raw;
+      if (raw is String) {
+        final DateTime? p = DateTime.tryParse(raw);
+        if (p != null) return p;
+      }
+    }
+    return null;
+  }
+
+  /// Ofertas publicadas hace poco sí timbran al abrir el pool (misma regla que Recibir).
+  bool _viajeIngresoPoolRecienteParaTimbre(Map<String, dynamic>? data) {
+    final DateTime? creado = _fechaCreacionViajeDoc(data);
+    if (creado == null) return true;
+    final DateTime now = DateTime.now();
+    if (now.difference(creado) <= _kViajeRecienteEnPoolParaTimbre) {
+      return true;
+    }
+    if (_timbreEscuchaPoolDesdeMs > 0 &&
+        creado.millisecondsSinceEpoch >= _timbreEscuchaPoolDesdeMs - 8000) {
+      return true;
+    }
+    return false;
+  }
+
+  bool _silenciarTimbreReentradaTrasFinalizar(
+    List<_OfertaTurismoPendiente> pendientes,
+  ) {
+    if (!PoolTimbreReentradaGuard.activo) return false;
+    for (final _OfertaTurismoPendiente item in pendientes) {
+      _vistosParaTimbre.add(item.id);
+      TaxistaPoolTimbreDedupe.instance.marcarVisto('turismo_${item.id}');
+    }
+    return true;
+  }
+
   void _marcarTodasLasOfertasInicialesSinTimbre(String myUid) {
     for (final int tab in const <int>[0, 1]) {
       for (final item in _idsOfertasNoVistasEnTab(tab, myUid)) {
@@ -666,11 +779,17 @@ class _PoolTurismoTaxistaState extends State<PoolTurismoTaxista>
     }
   }
 
+  /// Misma regla que [ViajeDisponible]: en primer plano timbra aunque el toggle esté off.
+  Future<bool> _taxistaDisponibleParaTimbre(String myUid) async {
+    if (myUid.isEmpty) return false;
+    if (_appEnForeground) return true;
+    return RolesService.getDisponibilidad(myUid);
+  }
+
   Future<void> _flushTimbreOfertasAlReentrarPool(String myUid) async {
+    if (!PoolTimbreSessionGuard.timbrePoolPermitido) return;
     if (!_appEnForeground) return;
-    if (myUid.isNotEmpty && !await RolesService.getDisponibilidad(myUid)) {
-      return;
-    }
+    if (!await _taxistaDisponibleParaTimbre(myUid)) return;
     final pendientes =
         _idsOfertasNoVistasEnTab(_tabPool.index, myUid);
     if (pendientes.isEmpty) return;
@@ -701,9 +820,9 @@ class _PoolTurismoTaxistaState extends State<PoolTurismoTaxista>
 
   Future<void> _intentarEntradaInicialPool() async {
     if (_entradaInicialProcesada || !_appEnForeground) return;
-    if (_ignorarPrimeraEmisionTimbreAhora || _ignorarPrimeraEmisionTimbreProg) {
-      return;
-    }
+    final bool algunoListo = !_ignorarPrimeraEmisionTimbreAhora ||
+        !_ignorarPrimeraEmisionTimbreProg;
+    if (!algunoListo) return;
     await _procesarEntradaInicialPool();
   }
 
@@ -712,7 +831,43 @@ class _PoolTurismoTaxistaState extends State<PoolTurismoTaxista>
     _entradaInicialProcesada = true;
 
     final myUid = FirebaseAuth.instance.currentUser?.uid ?? '';
-    _marcarTodasLasOfertasInicialesSinTimbre(myUid);
+    final List<_OfertaTurismoPendiente> recientesAhora =
+        <_OfertaTurismoPendiente>[];
+    final List<_OfertaTurismoPendiente> recientesProg =
+        <_OfertaTurismoPendiente>[];
+
+    for (final _OfertaTurismoPendiente item
+        in _idsOfertasCandidatasTimbreEnTab(0, myUid, ignorarDedupeGlobal: true)) {
+      if (_viajeIngresoPoolRecienteParaTimbre(item.data)) {
+        recientesAhora.add(item);
+      } else {
+        _vistosParaTimbre.add(item.id);
+        TaxistaPoolTimbreDedupe.instance.marcarVisto('turismo_${item.id}');
+      }
+    }
+    for (final _OfertaTurismoPendiente item
+        in _idsOfertasCandidatasTimbreEnTab(1, myUid, ignorarDedupeGlobal: true)) {
+      if (_viajeIngresoPoolRecienteParaTimbre(item.data)) {
+        recientesProg.add(item);
+      } else {
+        _vistosParaTimbre.add(item.id);
+        TaxistaPoolTimbreDedupe.instance.marcarVisto('turismo_${item.id}');
+      }
+    }
+
+    final List<_OfertaTurismoPendiente> todosRecientes =
+        <_OfertaTurismoPendiente>[...recientesAhora, ...recientesProg];
+    if (_silenciarTimbreReentradaTrasFinalizar(todosRecientes)) return;
+
+    if (todosRecientes.isEmpty) return;
+    if (!await _taxistaDisponibleParaTimbre(myUid)) return;
+
+    if (recientesAhora.isNotEmpty) {
+      await _procesarNuevasOfertasEnTabActivo(0, myUid, recientesAhora);
+    }
+    if (recientesProg.isNotEmpty) {
+      await _procesarNuevasOfertasEnTabActivo(1, myUid, recientesProg);
+    }
   }
 
   Future<void> _procesarNuevasOfertasEnTabActivo(
@@ -720,11 +875,10 @@ class _PoolTurismoTaxistaState extends State<PoolTurismoTaxista>
     String myUid,
     List<_OfertaTurismoPendiente> nuevas,
   ) async {
+    if (!PoolTimbreSessionGuard.timbrePoolPermitido) return;
     if (!_entradaInicialProcesada || !_appEnForeground) return;
     if (nuevas.isEmpty) return;
-    if (myUid.isNotEmpty && !await RolesService.getDisponibilidad(myUid)) {
-      return;
-    }
+    if (!await _taxistaDisponibleParaTimbre(myUid)) return;
 
     final List<_OfertaTurismoPendiente> fresh = nuevas
         .where((item) => !_vistosParaTimbre.contains(item.id))
@@ -752,12 +906,64 @@ class _PoolTurismoTaxistaState extends State<PoolTurismoTaxista>
     int tabIndex,
     String myUid,
   ) {
-    if (tabIndex == 0) return _idsOfertasNoVistasAhora(myUid);
-    if (tabIndex == 1) return _idsOfertasNoVistasProg(myUid);
+    return _idsOfertasCandidatasTimbreEnTab(tabIndex, myUid);
+  }
+
+  List<_OfertaTurismoPendiente> _idsOfertasCandidatasTimbreEnTab(
+    int tabIndex,
+    String myUid, {
+    bool ignorarDedupeGlobal = false,
+  }) {
+    if (tabIndex == 0) {
+      return _idsOfertasCandidatasAhora(
+        myUid,
+        ignorarDedupeGlobal: ignorarDedupeGlobal,
+      );
+    }
+    if (tabIndex == 1) {
+      return _idsOfertasCandidatasProg(
+        myUid,
+        ignorarDedupeGlobal: ignorarDedupeGlobal,
+      );
+    }
     return const <_OfertaTurismoPendiente>[];
   }
 
-  List<_OfertaTurismoPendiente> _idsOfertasNoVistasAhora(String myUid) {
+  Future<void> _timbreFlushTrasAbrirPoolSiAplica() async {
+    if (!mounted || !_appEnForeground) return;
+  final String myUid = FirebaseAuth.instance.currentUser?.uid ?? '';
+    if (myUid.isEmpty) return;
+
+    for (int intento = 0; intento < 4; intento++) {
+      if (!mounted) return;
+      if (!_entradaInicialProcesada ||
+          (_snapTimbreAhora == null && _snapTimbreProg == null)) {
+        await Future.delayed(const Duration(milliseconds: 350));
+        continue;
+      }
+      if (!await _taxistaDisponibleParaTimbre(myUid)) return;
+
+      final List<_OfertaTurismoPendiente> candidatos =
+          _idsOfertasCandidatasTimbreEnTab(
+        _tabPool.index,
+        myUid,
+        ignorarDedupeGlobal: true,
+      ).where((item) => _viajeIngresoPoolRecienteParaTimbre(item.data)).toList();
+      if (candidatos.isEmpty) return;
+
+      await _procesarNuevasOfertasEnTabActivo(
+        _tabPool.index,
+        myUid,
+        candidatos,
+      );
+      return;
+    }
+  }
+
+  List<_OfertaTurismoPendiente> _idsOfertasCandidatasAhora(
+    String myUid, {
+    bool ignorarDedupeGlobal = false,
+  }) {
     final snap = _snapTimbreAhora;
     if (snap == null) return const <_OfertaTurismoPendiente>[];
     final out = <_OfertaTurismoPendiente>[];
@@ -767,7 +973,10 @@ class _PoolTurismoTaxistaState extends State<PoolTurismoTaxista>
       if (!_timbreMeInteresaTurismoPool(data, myUid)) continue;
       if (_vistosParaTimbre.contains(d.id)) continue;
       final String clave = 'turismo_${d.id}';
-      if (TaxistaPoolTimbreDedupe.instance.yaVisto(clave)) continue;
+      if (!ignorarDedupeGlobal &&
+          TaxistaPoolTimbreDedupe.instance.yaVisto(clave)) {
+        continue;
+      }
       out.add(
         _OfertaTurismoPendiente(
           id: d.id,
@@ -781,7 +990,10 @@ class _PoolTurismoTaxistaState extends State<PoolTurismoTaxista>
     return out;
   }
 
-  List<_OfertaTurismoPendiente> _idsOfertasNoVistasProg(String myUid) {
+  List<_OfertaTurismoPendiente> _idsOfertasCandidatasProg(
+    String myUid, {
+    bool ignorarDedupeGlobal = false,
+  }) {
     final snap = _snapTimbreProg;
     if (snap == null) return const <_OfertaTurismoPendiente>[];
     final out = <_OfertaTurismoPendiente>[];
@@ -791,7 +1003,10 @@ class _PoolTurismoTaxistaState extends State<PoolTurismoTaxista>
       if (!_timbreMeInteresaTurismoPool(data, myUid)) continue;
       if (_vistosParaTimbre.contains(d.id)) continue;
       final String clave = 'turismo_${d.id}';
-      if (TaxistaPoolTimbreDedupe.instance.yaVisto(clave)) continue;
+      if (!ignorarDedupeGlobal &&
+          TaxistaPoolTimbreDedupe.instance.yaVisto(clave)) {
+        continue;
+      }
       out.add(
         _OfertaTurismoPendiente(
           id: d.id,
@@ -958,6 +1173,9 @@ class _PoolTurismoTaxistaState extends State<PoolTurismoTaxista>
           backgroundColor: cs.tertiaryContainer,
         ),
       );
+      return;
+    }
+    if (await TaxistaOperacionNav.bloquearSiPostViajePendiente(context)) {
       return;
     }
     if (_aceptandoIds.contains(v.id)) return;

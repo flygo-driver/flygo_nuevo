@@ -1,4 +1,5 @@
 import '../modelo/contexto_demanda_tarifa.dart';
+import '../modelo/tarifa_modelo_nacional_rd.dart';
 import '../modelo/tarifas_tramos_config.dart';
 import '../modelo/franjas_horarias_tarifa.dart';
 import '../modelo/recargo_condiciones_cotizacion.dart';
@@ -8,6 +9,7 @@ import '../modelo/zonas_dificiles_rd.dart';
 import '../modelo/zonas_premium_rd.dart';
 import 'recargo_zona_dificil_service.dart';
 import 'tarifa_inteligente_service.dart';
+import 'tarifa_mercado_rd_service.dart';
 
 /// Motor unificado de demanda: hora + distancia + lluvia + tapón + zonas + clase.
 class TarifaDemandaResult {
@@ -129,6 +131,7 @@ abstract final class TarifaDemandaService {
   static double factorDemandaUnificado(
     ContextoDemandaTarifa ctx, {
     bool urbanoTiempo = false,
+    double distanciaKm = 0,
   }) {
     // Base accesible: solo sube con señales reales (pico, lluvia, tapón, zona).
     var factor = 1.0;
@@ -192,7 +195,16 @@ abstract final class TarifaDemandaService {
     }
 
     if (factor > tope) factor = tope;
-    if (factor < 1.0) factor = 1.0;
+
+    final comp = TarifaMercadoRdService.factorValleCompetitivo(
+      ctx: ctx,
+      urbanoTiempo: urbanoTiempo,
+      distanciaKm: distanciaKm,
+      factorDemandaAntesTope: factor,
+    );
+    if (comp < 1.0) factor *= comp;
+
+    if (factor < 0.93) factor = 0.93;
     return factor;
   }
 
@@ -217,6 +229,8 @@ abstract final class TarifaDemandaService {
     double minimoLocalRd = 200,
     /// Tope para motor interurbano: precio final carro (misma ruta/hora).
     double? precioReferenciaCarroLargaRd,
+    /// Cortes km activos en la cotización (alinear umbral con tramos).
+    List<double>? tramosKmCortes,
   }) {
     if (!TarifasDinamicasConfigService.demandaAutomaticaActiva) {
       return TarifaDemandaResult(
@@ -264,12 +278,14 @@ abstract final class TarifaDemandaService {
       );
     }
 
+    final List<double> cortesDemanda = tramosKmCortes != null &&
+            tramosKmCortes.isNotEmpty
+        ? tramosKmCortes
+        : TarifasTramosConfig.tramosKmDefault;
     final bool modoInterurbanoDemanda = esLargaDistancia ||
         (!urbanoTiempo &&
             distanciaKm >
-                TarifasTramosConfig.umbralInterurbanoKm(
-                  TarifasTramosConfig.tramosKmDefault,
-                ));
+                TarifasTramosConfig.umbralInterurbanoKm(cortesDemanda));
 
     if (modoInterurbanoDemanda) {
       final ctx = construirContexto(
@@ -299,12 +315,18 @@ abstract final class TarifaDemandaService {
       var precioFinalLarga = soloClase.precioRd;
       final claveNorm =
           TarifasTramosConfig.normalizarClaveVehiculo(claveVehiculo);
-      if (claveNorm == 'motor' &&
-          precioReferenciaCarroLargaRd != null &&
+      if (precioReferenciaCarroLargaRd != null &&
           precioReferenciaCarroLargaRd.isFinite &&
           precioReferenciaCarroLargaRd > 0) {
-        if (precioFinalLarga > precioReferenciaCarroLargaRd) {
-          precioFinalLarga = precioReferenciaCarroLargaRd;
+        final ratioTope = TarifaModeloNacionalRd
+                .ratioTopeFinalVsCarroInterurbano[claveNorm] ??
+            TarifaModeloNacionalRd.ratioTopeFinalVsCarroInterurbano[
+                claveNorm.toLowerCase()];
+        if (ratioTope != null && ratioTope.isFinite && ratioTope > 0) {
+          final tope = precioReferenciaCarroLargaRd * ratioTope;
+          if (precioFinalLarga > tope + 0.5) {
+            precioFinalLarga = double.parse(tope.toStringAsFixed(2));
+          }
         }
       }
 
@@ -326,7 +348,7 @@ abstract final class TarifaDemandaService {
           if (precioReferenciaCarroLargaRd != null)
             'precioTopeCarroLargaRd': precioReferenciaCarroLargaRd,
           if (precioFinalLarga < soloClase.precioRd - 0.5)
-            'motorTopeCarroAplicado': true,
+            'topeRatioVsCarroAplicado': true,
         },
         recargo: recargoBase,
       );
@@ -344,7 +366,11 @@ abstract final class TarifaDemandaService {
       incluirFactorDistancia: incluirFactorDistancia,
     );
 
-    final factorDemanda = factorDemandaUnificado(ctx, urbanoTiempo: urbanoTiempo);
+    final factorDemanda = factorDemandaUnificado(
+      ctx,
+      urbanoTiempo: urbanoTiempo,
+      distanciaKm: distanciaKm,
+    );
     final ratioBase = TarifaInteligenteService.ratioLinealVehiculoVsCarro(
       distanciaKm: distanciaKm,
       claveVehiculo: claveVehiculo,

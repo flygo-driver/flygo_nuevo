@@ -44,6 +44,7 @@ import 'package:flygo_nuevo/servicios/theme_mode_service.dart';
 import 'package:flygo_nuevo/servicios/custom_theme_service.dart';
 import 'package:flygo_nuevo/servicios/text_scale_service.dart';
 import 'package:flygo_nuevo/servicios/comision_viaje_pct_service.dart';
+import 'package:flygo_nuevo/servicios/azul_acceso_service.dart';
 import 'package:flygo_nuevo/servicios/finance_config_service.dart';
 import 'package:flygo_nuevo/servicios/tarifas_dinamicas_config_service.dart';
 import 'package:flygo_nuevo/servicios/google_auth.dart';
@@ -54,6 +55,7 @@ import 'package:flygo_nuevo/servicios/negocio_referido_bootstrap.dart';
 import 'package:flygo_nuevo/servicios/negocio_referido_service.dart';
 import 'package:flygo_nuevo/app_flavor.dart';
 import 'package:flygo_nuevo/utils/release_build_flags.dart';
+import 'package:flygo_nuevo/utils/rai_web_path.dart';
 // 🔐 Auth / Gates
 import 'package:flygo_nuevo/auth/seleccion_usuario.dart';
 import 'package:flygo_nuevo/auth/login_admin.dart';
@@ -74,7 +76,6 @@ import 'package:flygo_nuevo/widgets/cliente_verificacion_identidad_gate.dart';
 import 'package:flygo_nuevo/widgets/cliente_pantalla_viaje_activo.dart';
 import 'package:flygo_nuevo/pantallas/cliente/historial_viajes_cliente.dart';
 import 'package:flygo_nuevo/pantallas/cliente/metodos_pago.dart';
-import 'package:flygo_nuevo/pantallas/cliente/espera_asignacion_turismo.dart';
 import 'package:flygo_nuevo/pantallas/cliente/historial_pagos_cliente.dart';
 import 'package:flygo_nuevo/pantallas/cliente/pago_metodo.dart';
 import 'package:flygo_nuevo/pantallas/cliente/bola_conductores_en_ruta_cliente.dart';
@@ -406,6 +407,7 @@ class _RaiBootstrapState extends State<RaiBootstrap> {
       unawaited(ComisionViajePctService.refresh(force: true));
       ComisionViajePctService.startPeriodicRefresh();
       unawaited(FinanceConfigService.ensureStarted());
+      unawaited(AzulAccesoService.ensureStarted());
       unawaited(ProductosConfigService.ensureStarted());
       unawaited(TarifasDinamicasConfigService.ensureStarted());
 
@@ -518,9 +520,21 @@ void main() {
 }
 
 // ================== APP ==================
+String _normalizarPathWeb(String raw) {
+  var path = raw.trim();
+  if (path.isEmpty) return '/';
+  if (!path.startsWith('/')) path = '/$path';
+  return path.replaceAll(RegExp(r'/+$'), '');
+}
+
+String _pathWebActual() {
+  if (!kIsWeb) return '/';
+  return _normalizarPathWeb(raiWebBrowserPath());
+}
+
 Widget _raizWebSegunUrl() {
   if (!kIsWeb) return const AuthGatePublic();
-  final path = Uri.base.path.replaceAll(RegExp(r'/+$'), '');
+  final path = _pathWebActual();
   // Admin ANTES que /login… (evita confundir /login_admin con pasajero).
   if (path == '/login_admin' || path == '/admin-login') {
     return const LoginAdmin();
@@ -541,6 +555,29 @@ Widget _raizWebSegunUrl() {
     return const SeleccionUsuario();
   }
   return const AuthGatePublic();
+}
+
+/// En web, re-evalúa la raíz cuando cambia la URL (p. ej. /login_admin).
+class _RaiWebHome extends StatefulWidget {
+  const _RaiWebHome();
+
+  @override
+  State<_RaiWebHome> createState() => _RaiWebHomeState();
+}
+
+class _RaiWebHomeState extends State<_RaiWebHome> {
+  @override
+  void initState() {
+    super.initState();
+    if (kIsWeb) {
+      raiWebOnPathChange(() {
+        if (mounted) setState(() {});
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => _raizWebSegunUrl();
 }
 
 class RaiApp extends StatefulWidget {
@@ -742,17 +779,8 @@ class _RaiAppState extends State<RaiApp> {
                 const ClientePantallaViajeActivo(),
             '/historial_viajes_cliente': (_) => const HistorialViajesCliente(),
             '/metodos_pago': (_) => const MetodosPago(),
-            '/espera_asignacion_turismo': (context) {
-              final Object? args = ModalRoute.of(context)?.settings.arguments;
-              String viajeId = '';
-              if (args is String) {
-                viajeId = args.trim();
-              } else if (args is Map) {
-                viajeId =
-                    (args['viajeId'] ?? args['id'] ?? '').toString().trim();
-              }
-              return EsperaAsignacionTurismo(viajeId: viajeId);
-            },
+            '/espera_asignacion_turismo': (_) =>
+                const ClientePantallaViajeActivo(),
             '/historial_pagos': (_) => const HistorialPagosCliente(),
             '/pago_metodo': (_) => const PagoMetodo(),
 
@@ -807,7 +835,7 @@ class _RaiAppState extends State<RaiApp> {
               settings: settings,
             );
           },
-          home: _raizWebSegunUrl(),
+          home: kIsWeb ? const _RaiWebHome() : _raizWebSegunUrl(),
         );
       },
     );

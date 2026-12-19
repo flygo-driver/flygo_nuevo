@@ -32,6 +32,15 @@ class CuentaLegalTiles extends StatelessWidget {
           },
         ),
         ListTile(
+          leading: Icon(Icons.undo_outlined, color: cs.primary),
+          title: const Text('Reembolsos y cancelaciones'),
+          subtitle: const Text(
+            'Cómo cancelar, solicitar devolución y plazos (RD\$)',
+          ),
+          trailing: Icon(Icons.open_in_new, color: cs.outline, size: 20),
+          onTap: () => abrirReembolsosCancelacionesWeb(context),
+        ),
+        ListTile(
           leading: Icon(Icons.person_remove_outlined, color: cs.error),
           title: Text('Eliminar cuenta', style: TextStyle(color: cs.error)),
           subtitle: const Text('Solicitar borrado de tu cuenta y datos'),

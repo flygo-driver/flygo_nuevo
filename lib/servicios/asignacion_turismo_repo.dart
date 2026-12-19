@@ -560,7 +560,12 @@ class AsignacionTurismoRepo {
     if (canal != 'admin') return false;
     final String estado = (vData['estado'] ?? '').toString();
     if (estado == 'pendiente_admin') return true;
-    return estado == EstadosViaje.pendiente && vData['republicado'] == true;
+    if (estado == EstadosViaje.pendiente) {
+      if (vData['republicado'] == true) return true;
+      // Viaje «ahora» atascado en canal admin (sin liberar al pool).
+      if (vData['esAhora'] == true) return true;
+    }
+    return false;
   }
 
   /// Vehículo del chofer que cumple subtipo y capacidad para un viaje turístico.

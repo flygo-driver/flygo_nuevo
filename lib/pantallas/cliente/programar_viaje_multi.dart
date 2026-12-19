@@ -199,9 +199,10 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
     // Padding fijo según fase (no escuchar cada frame del sheet → evita
     // reconstruir GoogleMap al tocar/arrastrar el mapa).
     final double sheetFrac = _mostrarResumenMulti ? 0.56 : 0.38;
+    final double shellBottom = _insetBarraInferiorShell(context);
     return EdgeInsets.only(
       top: mq.padding.top + 8,
-      bottom: h * sheetFrac + 12,
+      bottom: h * sheetFrac + 12 + shellBottom,
       left: 40,
       right: 40,
     );
@@ -645,9 +646,27 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
     super.dispose();
   }
 
+  /// Reserva espacio cuando la pantalla está en el navigator del tab
+  /// ([NavigationService.pushEnTabShell]) y la barra inferior del shell sigue visible.
+  double _insetBarraInferiorShell(BuildContext context) {
+    final NavigatorState tab = Navigator.of(context);
+    final NavigatorState root = Navigator.of(context, rootNavigator: true);
+    if (identical(tab, root)) return 0;
+    final double navH =
+        MediaQuery.textScalerOf(context).scale(58).clamp(58.0, 76.0);
+    return navH + MediaQuery.paddingOf(context).bottom;
+  }
+
   void _snack(String m) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
+    final double shellBottom = _insetBarraInferiorShell(context);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(m),
+        behavior: SnackBarBehavior.floating,
+        margin: EdgeInsets.fromLTRB(16, 0, 16, 12 + shellBottom),
+      ),
+    );
   }
 
   Future<int> _obtenerContadorViajes(String uidCliente) async {
@@ -1403,19 +1422,19 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
         _distKm > 0;
   }
 
-  /// RAI: solo confirmar con cotización cerrada y ruta alineada (paridad viaje simple).
+  /// Paridad [ProgramarViaje._puedeConfirmarViaje]: con precio listo se puede confirmar;
+  /// `_confirmar` recalcula/alinea la ruta si la cotización estaba desfasada.
   bool get _puedeConfirmarViajeMulti {
     if (RaiOfflineCotizacionService.estaOffline) return false;
     if (_confirmandoCreacionViajeMulti) return false;
-    final bool cotizacionCerrada = _cotizacionMultiCerrada;
-    if (_cargando && !cotizacionCerrada) return false;
-    if ((_calculoDebounce?.isActive ?? false) && !cotizacionCerrada) {
-      return false;
-    }
+    final bool precioListo =
+        _precioCotizadoValidoParaValor(_precio) && _distKm > 0;
+    if (_cargando && !precioListo) return false;
+    if ((_calculoDebounce?.isActive ?? false) && !precioListo) return false;
     if (_origen == null || _destino == null) return false;
     if (!_paradasIntermediasCoherentes()) return false;
     if (_validarRutaMultiParaGuardar() != null) return false;
-    return cotizacionCerrada;
+    return precioListo;
   }
 
   VoidCallback? get _onConfirmarViajeMulti =>
@@ -1791,8 +1810,6 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
 
   Future<void> _confirmar() async {
     if (_confirmandoCreacionViajeMulti) return;
-    _confirmandoCreacionViajeMulti = true;
-    if (mounted) setState(() {});
 
     bool navegoFuera = false;
     try {
@@ -1846,6 +1863,9 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
         return;
       }
     }
+
+    _confirmandoCreacionViajeMulti = true;
+    if (mounted) setState(() {});
 
     setState(() {
       _cargando = true;
@@ -2335,6 +2355,7 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
               ClienteViajeCtaPrimary(
                 label: 'Confirmar viaje',
                 onPressed: _onConfirmarViajeMulti,
+                loading: _confirmandoCreacionViajeMulti,
               ),
               _botonVolverSinConfirmar(),
             ],
@@ -2809,6 +2830,7 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
                     builder: (BuildContext ctx, ScrollController scrollController) {
                       final double safeBottom =
                           MediaQuery.paddingOf(ctx).bottom;
+                      final double shellBottom = _insetBarraInferiorShell(ctx);
                       final double kbInset =
                           MediaQuery.viewInsetsOf(ctx).bottom;
                       final Color sheetBg =
@@ -2845,7 +2867,10 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
                                   16,
                                   4,
                                   16,
-                                  16 + safeBottom + kbInset,
+                                  20 +
+                                      safeBottom +
+                                      shellBottom +
+                                      kbInset,
                                 ),
                                 children: <Widget>[
               if (_cargando)
@@ -3129,6 +3154,7 @@ class _ProgramarViajeMultiState extends State<ProgramarViajeMulti> {
                         ClienteViajeCtaPrimary(
                           label: 'Confirmar viaje',
                           onPressed: _onConfirmarViajeMulti,
+                          loading: _confirmandoCreacionViajeMulti,
                         ),
                         const SizedBox(height: 8),
                         _botonVolverSinConfirmar(),

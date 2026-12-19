@@ -1,0 +1,51 @@
+---
+description: CANDADO producción — AZUL cobro viaje (dinero / policy / coordinator / CF).
+alwaysApply: true
+---
+
+# ZONA CONGELADA — AZUL PAGO EN VIAJE
+
+**Estado:** Dinero en producción. Tratar como **read-only** en refactors ajenos (viaje en curso, fiscal, Bola, cola, multiparada, corporativo).
+
+**Cerebro (contrato):** `docs/AZUL_VIAJE_PAGO_CONTRATO.md` — leer antes de cualquier cambio cercano.
+
+## Desbloqueo
+
+Solo modificar archivos o comportamientos de esta tabla si el usuario escribe explícitamente, por ejemplo:
+
+- **`Desbloqueo autorizado`**
+- **`desbloqueo azul`** / `desbloqueo azul viaje`
+- pide un cambio **concreto** en cobro AZUL viaje (sin arrastrar refactors colaterales)
+
+Si la tarea **no** menciona AZUL / tarjeta / pasarela, **no edites** nada de la lista.
+
+## Archivos protegidos (núcleo)
+
+| Área | Rutas |
+|------|--------|
+| Policy / fases | `lib/servicios/azul_viaje_pago_policy.dart` |
+| Coordinator | `lib/servicios/azul_viaje_pago_coordinator.dart` |
+| Callables cliente | `lib/servicios/pagos/azul_payment_service.dart` |
+| Deep link / resume | `lib/servicios/azul_deep_link.dart` |
+| Acceso sesión | `lib/servicios/azul_acceso_service.dart`, `lib/utils/pago_tarjeta_cliente_gate.dart` |
+| Panel cobro UI | `lib/widgets/rai_pago_tarjeta_panel.dart` |
+| CF sesión / verify / captura | `functions/src/azul.ts` |
+| CF launch / return | `functions/src/azul_return.ts`, `functions/src/azul_access.js` |
+| Tests contrato | `test/azul_viaje_pago_policy_test.dart`, `functions/test/azul_*.test.mjs` |
+
+## No mezclar
+
+- **Viaje en curso** congelado: solo wiring mínimo del panel AZUL si el usuario pide fix AZUL explícito.
+- **Fiscal / billetera / comisiones**: zona congelada aparte; captura AZUL solo marca `estadoPago` vía flujo existente.
+- **Recarga taxista** y **pool gira AZUL**: dominios distintos; no unificar en refactors del coordinator de viaje.
+
+## Qué sí está permitido sin desbloqueo
+
+- Leer estos archivos para contexto.
+- Cambios en **otros** módulos que no alteren contratos de policy ni llamen `createSession` directo.
+
+## Si dudás
+
+Asumir **no tocar**. Preguntar antes de editar cualquier archivo de la tabla.
+
+**NO generar AAB** sin OK explícito del usuario.

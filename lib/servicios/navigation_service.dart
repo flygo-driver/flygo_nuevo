@@ -177,6 +177,46 @@ class NavigationService {
     return topName == rutaBolaPueblo;
   }
 
+  /// Navigator que tiene el tablero arriba (anidado en pestaña o raíz).
+  static NavigatorState navigatorConTableroBola(BuildContext context) {
+    final NavigatorState local = Navigator.of(context);
+    if (raizEnRutaBolaTablero(local)) return local;
+    final NavigatorState root = Navigator.of(context, rootNavigator: true);
+    if (raizEnRutaBolaTablero(root)) return root;
+    return local;
+  }
+
+  /// Cierra el tablero antes de abrir viaje en curso (evita quedar «debajo» del mapa).
+  static Future<void> cerrarTableroBolaParaViajeOperativo({
+    required NavigatorState nav,
+    required bool esTaxista,
+  }) async {
+    if (!nav.mounted) return;
+    if (raizEnRutaBolaTablero(nav)) {
+      await descubrirShellTrasTableroBola(
+        nav: nav,
+        shell: esTaxista ? const TaxistaShell() : const ClienteShellWithDeepLink(),
+      );
+      ActiveTripService.notificarRebuildShell();
+      return;
+    }
+    final NavigatorState? root = navigatorKey.currentState;
+    if (root != null &&
+        root.mounted &&
+        raizEnRutaBolaTablero(root)) {
+      await descubrirShellTrasTableroBola(
+        nav: root,
+        shell: esTaxista ? const TaxistaShell() : const ClienteShellWithDeepLink(),
+      );
+      ActiveTripService.notificarRebuildShell();
+      return;
+    }
+    if (nav.canPop()) {
+      nav.pop<void>();
+      ActiveTripService.notificarRebuildShell();
+    }
+  }
+
   /// Tras «Continuar mi bola»: si el tablero quedó como **única** ruta (p. ej.
   /// `pushNamedAndRemoveUntil`), un `pop` deja el navigator vacío → pantalla negra.
   /// Si hay shell debajo, solo hace pop; si no, remonta [shell].

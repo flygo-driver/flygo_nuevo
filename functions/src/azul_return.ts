@@ -25,7 +25,7 @@ import {
   verifyAzulAuthHashResponse,
   azulReturnIsoAprobado,
 } from "./azul_payment_page.js";
-import { extraerMetadatosReciboAzul } from "./azul_webhook_logic.js";
+import { extraerMetadatosReciboAzul, normalizarEstadoAzul } from "./azul_webhook_logic.js";
 import { azulRuntimeSecrets, getAzulAuthKey, getAzulMerchantName } from "./azul_secrets.js";
 import {
   AZUL_DEMO_CERT_URL,
@@ -148,6 +148,22 @@ async function azulPagoPermitido(data: AnyMap | undefined, coleccion?: string): 
     );
     return isPoolPagoTarjetaAzulHabilitado();
   }
+  const uidCliente = String(data?.uidCliente ?? "").trim();
+  if (uidCliente) {
+    const { azulPagosViajeHabilitadosParaUid } = await import("./azul_access.js");
+    if (await azulPagosViajeHabilitadosParaUid(uidCliente)) return true;
+  }
+  if (esPagoAzulRecargaTaxista(data)) {
+    const uidTaxista = String(
+      data?.uidTaxista ?? data?.taxistaId ?? data?.uid ?? "",
+    ).trim();
+    if (uidTaxista) {
+      const { azulRecargaHabilitadosParaUid } = await import("./azul_access.js");
+      if (await azulRecargaHabilitadosParaUid(uidTaxista)) return true;
+    }
+  }
+  const { azulEcommerceValidacionActiva } = await import("./azul_access.js");
+  if (await azulEcommerceValidacionActiva()) return true;
   const financeCfg = await getFinanceConfig();
   if (esPagoAzulRecargaTaxista(data)) {
     return financeCfg.recargaPrepagoAzulHabilitados;
@@ -156,16 +172,8 @@ async function azulPagoPermitido(data: AnyMap | undefined, coleccion?: string): 
 }
 
 async function assertAzulHabilitado(): Promise<boolean> {
-  const financeCfg = await getFinanceConfig();
-  const { isPoolPagoTarjetaAzulHabilitado } = await import(
-    "./giras_agencia/agencia_comision_config.js"
-  );
-  const poolGira = await isPoolPagoTarjetaAzulHabilitado();
-  return (
-    financeCfg.pagosConTarjetaAzulHabilitados ||
-    financeCfg.recargaPrepagoAzulHabilitados ||
-    poolGira
-  );
+  const { azulInfraestructuraHabilitada } = await import("./azul_access.js");
+  return azulInfraestructuraHabilitada();
 }
 
 const DEMO_BANCO_MONTO_CENTS = 15000;
@@ -193,6 +201,43 @@ async function responderAzulPaymentLaunchHtml(
   if (!(await azulPagoPermitido(pago.data, pago.coleccion))) {
     res.status(403).send("Este tipo de pago AZUL está deshabilitado.");
     return false;
+  }
+
+  const pEstadoLaunch = normalizarEstadoAzul(pago.data.estado);
+  if (pEstadoLaunch === "captured") {
+    const esGiraPoolCaptured =
+      pago.coleccion === "pagos_azul_gira" ||
+      String(pago.data.dominio ?? "") === "pool_reserva";
+    const esRecargaCaptured = esPagoAzulRecargaTaxista(pago.data);
+    const viajeIdCaptured = String(pago.data.viajeId ?? "").trim();
+    if (!esGiraPoolCaptured && !esRecargaCaptured && viajeIdCaptured && pago.pagoAzulId) {
+      try {
+        await aplicarCapturaAzulEnViaje({
+          viajeId: viajeIdCaptured,
+          pagoAzulId: pago.pagoAzulId,
+          azulOrderId,
+          actorUid: "azul_payment_launch_captured",
+        });
+      } catch (e) {
+        logger.warn("[azulPaymentLaunch] reconcile captured falló", {
+          azulOrderId,
+          viajeId: viajeIdCaptured,
+          err: e,
+        });
+      }
+    }
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.setHeader("Cache-Control", "no-store");
+    res.status(200).send(
+      redirectResultadoHtml({
+        titulo: "Pago ya confirmado",
+        mensaje:
+          "Este cobro con tarjeta ya fue procesado. Volvé a RAI Driver para continuar.",
+        viajeId: viajeIdCaptured || undefined,
+        estado: "aprobado",
+      }),
+    );
+    return true;
   }
 
   const esGiraPool =

@@ -52,6 +52,12 @@
         ]
       },
       {
+        "source": "/rai-spa-index.html",
+        "headers": [
+          { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
+        ]
+      },
+      {
         "source": "/404.html",
         "headers": [
           { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
@@ -159,6 +165,18 @@
     ],
     "rewrites": [
       {
+        "source": "/",
+        "destination": "/ecommerce/index.html"
+      },
+      {
+        "source": "/legal/reembolsos",
+        "destination": "/legal/reembolsos/index.html"
+      },
+      {
+        "source": "/legal/reembolsos/**",
+        "destination": "/legal/reembolsos/index.html"
+      },
+      {
         "source": "/pool",
         "function": "poolShareLanding"
       },
@@ -236,11 +254,11 @@
       },
       {
         "source": "/empresas",
-        "destination": "/index.html"
+        "destination": "/rai-spa-index.html"
       },
       {
         "source": "/empresas/**",
-        "destination": "/index.html"
+        "destination": "/rai-spa-index.html"
       },
       {
         "source": "/manifest.json",
@@ -248,43 +266,43 @@
       },
       {
         "source": "/corporativo",
-        "destination": "/index.html"
+        "destination": "/rai-spa-index.html"
       },
       {
         "source": "/corporativo/**",
-        "destination": "/index.html"
+        "destination": "/rai-spa-index.html"
       },
       {
         "source": "/login/corporativo",
-        "destination": "/index.html"
+        "destination": "/rai-spa-index.html"
       },
       {
         "source": "/login/corporativo/**",
-        "destination": "/index.html"
+        "destination": "/rai-spa-index.html"
       },
       {
         "source": "/login",
-        "destination": "/index.html"
+        "destination": "/rai-spa-index.html"
       },
       {
         "source": "/login_admin",
-        "destination": "/index.html"
+        "destination": "/rai-spa-index.html"
       },
       {
         "source": "/admin",
-        "destination": "/index.html"
+        "destination": "/rai-spa-index.html"
       },
       {
         "source": "/admin/**",
-        "destination": "/index.html"
+        "destination": "/rai-spa-index.html"
       },
       {
         "source": "/auth_check",
-        "destination": "/index.html"
+        "destination": "/rai-spa-index.html"
       },
       {
         "source": "**",
-        "destination": "/index.html"
+        "destination": "/rai-spa-index.html"
       }
     ]
   },

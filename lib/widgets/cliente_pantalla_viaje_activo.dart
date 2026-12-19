@@ -1,9 +1,8 @@
-// Enruta al shell del cliente: espera turismo o viaje en curso.
+// Enruta al shell del cliente: viaje en curso (turismo y pool usan la misma pantalla).
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flygo_nuevo/pantallas/cliente/espera_asignacion_turismo.dart';
 import 'package:flygo_nuevo/pantallas/cliente/viaje_en_curso_cliente.dart';
 import 'package:flygo_nuevo/servicios/active_trip_service.dart';
 import 'package:flygo_nuevo/servicios/asignacion_turismo_repo.dart';
@@ -49,7 +48,7 @@ class ClientePantallaViajeActivo extends StatelessWidget {
       case ClienteModoPantalla.postViaje:
         return ClienteShellViajeActivoDestino.ocultarReservaLejana;
       case ClienteModoPantalla.turismoEspera:
-        return ClienteShellViajeActivoDestino.esperaTurismo;
+        return ClienteShellViajeActivoDestino.enCurso;
       case ClienteModoPantalla.operativoEnCurso:
         return ClienteShellViajeActivoDestino.enCurso;
     }
@@ -69,16 +68,15 @@ class ClientePantallaViajeActivo extends StatelessWidget {
           key: Key('cliente_shell_ocultar_reserva_lejana'),
         );
       case ClienteShellViajeActivoDestino.esperaTurismo:
+        // Rama legada: turismo espera chofer → misma UX que pool (viaje en curso).
         if (liteForTests) {
           return SizedBox(
-            key:
-                viajeEnCursoKey ?? ValueKey<String>('espera_turismo_$viajeId'),
+            key: viajeEnCursoKey ?? ValueKey<String>('viaje_curso_$viajeId'),
           );
         }
-        return EsperaAsignacionTurismo(
-          key: viajeEnCursoKey ?? ValueKey<String>('espera_turismo_$viajeId'),
-          viajeId: viajeId,
-          delegarTransicionEnCursoAlRouter: true,
+        return ViajeEnCursoCliente(
+          key: viajeEnCursoKey ?? ValueKey<String>('viaje_curso_$viajeId'),
+          delegarEsperaTurismoAlRouter: true,
         );
       case ClienteShellViajeActivoDestino.enCurso:
         if (liteForTests) {

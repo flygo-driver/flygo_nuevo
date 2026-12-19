@@ -38,6 +38,10 @@ const String kCardPaymentsPublicUrl =
 const String kCardSecurityPolicyPublicUrl =
     '$kLegalPublicBaseUrl/legal/seguridad-tarjetas';
 
+/// Reembolsos y cancelaciones (validación AZUL E-Commerce).
+const String kRefundsPolicyPublicUrl =
+    '$kLegalPublicBaseUrl/legal/reembolsos';
+
 const String kTermsLastUpdate = '18/11/2026';
 const String kTermsContactEmail = 'ventasopenask@gmail.com';
 const String kTermsContactPhone = '18094201481';

@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flygo_nuevo/config/plataforma_economia.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flygo_nuevo/servicios/active_trip_service.dart';
+import 'package:flygo_nuevo/widgets/shell_tab_nav.dart';
 import 'package:flygo_nuevo/servicios/bola_entrada_viaje_coordinator.dart';
 import 'package:flygo_nuevo/servicios/bola_modo_operativo_policy.dart';
 import 'package:flygo_nuevo/servicios/bola_nav_coordination_guard.dart';
@@ -821,10 +822,11 @@ class BolaPuebloDialogs {
     final String bid = bolaId.trim();
     if (bid.isEmpty) return;
 
-    NavigatorState? nav = preNav ?? NavigationService.navigatorKey.currentState;
+    NavigatorState? nav = preNav;
     if ((nav == null || !nav.mounted) && context.mounted) {
-      nav = Navigator.of(context, rootNavigator: true);
+      nav = NavigationService.navigatorConTableroBola(context);
     }
+    nav ??= NavigationService.navigatorKey.currentState;
     if (nav == null || !nav.mounted) return;
     final NavigatorState navigator = nav;
 
@@ -2016,6 +2018,13 @@ class BolaPuebloDialogs {
         role: 'taxista',
         uid: FirebaseAuth.instance.currentUser?.uid,
       );
+      if (vid.isNotEmpty) {
+        await ActiveTripService.prepararSalidaTaxistaAlInicio(
+          viajeIdCompletado: vid,
+        );
+        ShellTabController.taxistaIrARecibir();
+        ActiveTripService.notificarRebuildShell();
+      }
       if (context.mounted) {
         await NavigationService.salirModoViajeBola(context);
       }
@@ -3825,6 +3834,7 @@ class _BolaPuebloAcuerdoLiveNavListenerState
         BolaEntradaViajeCoordinator.navegarPorBolaId(
           bolaId: widget.bolaId,
           context: context,
+          desdeAccionUsuario: true,
         ),
       );
     });

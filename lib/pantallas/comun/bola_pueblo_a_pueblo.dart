@@ -8,6 +8,7 @@ import 'package:flygo_nuevo/pantallas/cliente/bola_conductores_en_ruta_cliente.d
 import 'package:flygo_nuevo/pantallas/comun/bola_pueblo_actions.dart';
 import 'package:flygo_nuevo/servicios/bola_pueblo_repo.dart';
 import 'package:flygo_nuevo/servicios/navigation_service.dart';
+import 'package:flygo_nuevo/servicios/pool_timbre_session_guard.dart';
 import 'package:flygo_nuevo/utilidades/constante.dart' show etiquetaBolaAhorroUi;
 import 'package:flygo_nuevo/servicios/pagos_taxista_repo.dart';
 import 'package:flygo_nuevo/navegacion/taxista_finanzas_nav.dart';
@@ -31,6 +32,7 @@ class _BolaPuebloAPuebloPageState extends State<BolaPuebloAPuebloPage> {
   @override
   void initState() {
     super.initState();
+    PoolTimbreSessionGuard.marcarTableroBolaAbierto(true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(BolaPuebloRepo.reconciliarSesionBolaAtascada());
     });
@@ -97,10 +99,13 @@ class _BolaPuebloAPuebloPageState extends State<BolaPuebloAPuebloPage> {
 
   void _abrirModoViajeBola(String bolaId) {
     if (!mounted) return;
+    final NavigatorState nav =
+        NavigationService.navigatorConTableroBola(context);
     unawaited(
       BolaPuebloDialogs.abrirModoViajeBolaPorId(
         context: context,
         bolaId: bolaId,
+        preNav: nav,
         desdeAccionUsuario: true,
       ),
     );
@@ -108,6 +113,7 @@ class _BolaPuebloAPuebloPageState extends State<BolaPuebloAPuebloPage> {
 
   @override
   void dispose() {
+    PoolTimbreSessionGuard.marcarTableroBolaAbierto(false);
     _bolaBoardSheetCtrl.dispose();
     super.dispose();
   }

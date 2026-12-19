@@ -1,10 +1,9 @@
-import 'dart:async';
-
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flygo_nuevo/pantallas/cliente/seleccion_servicio.dart';
 import 'package:flygo_nuevo/pantallas/comun/configuracion_perfil.dart';
+import 'package:flygo_nuevo/widgets/comun/soporte_boton_flotante.dart';
 
 class ClienteHome extends StatefulWidget {
   const ClienteHome({super.key});
@@ -27,7 +26,13 @@ class _ClienteHomeState extends State<ClienteHome> {
   Widget build(BuildContext context) {
     final uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid == null) {
-      return const SeleccionServicio();
+      return const Stack(
+        fit: StackFit.expand,
+        children: [
+          SeleccionServicio(),
+          SoporteBotonFlotante(),
+        ],
+      );
     }
 
     return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
@@ -81,7 +86,13 @@ class _ClienteHomeState extends State<ClienteHome> {
               )
             : null;
 
-        return SeleccionServicio(bannerEncabezado: banner);
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            SeleccionServicio(bannerEncabezado: banner),
+            const SoporteBotonFlotante(),
+          ],
+        );
       },
     );
   }

@@ -14,6 +14,7 @@ import '../../modelo/liquidacion_semanal.dart';
 import '../../modelo/recarga_comision_taxista.dart';
 import '../../modelo/pago_taxista.dart';
 import '../../servicios/analytics_rai.dart';
+import '../../servicios/azul_acceso_service.dart';
 import '../../servicios/finance_config_service.dart';
 import '../../servicios/liquidacion_semanal_repo.dart';
 import '../../navegacion/taxista_recarga_azul_nav.dart';
@@ -1319,7 +1320,7 @@ class _PanelRecargaComisionEfectivoState
   Future<void> _verificarRecargaAzulAlVolver([String? recargaId]) async {
     final id = recargaId ?? _recargaAzulPendienteId;
     if (id == null || id.isEmpty || _verificandoAzul) return;
-    if (!FinanceConfigService.recargaPrepagoAzulHabilitados) return;
+    if (!AzulAccesoService.recargaPrepagoHabilitadaParaSesionActual()) return;
 
     _verificandoAzul = true;
     try {

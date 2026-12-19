@@ -75,7 +75,7 @@ void main() {
     expect(res.nucleoRd, greaterThanOrEqualTo(200));
   });
 
-  test('luperon a km 9 duarte sin tapón cerca de mercado uber', () {
+  test('luperon a km 9 duarte sin tapón cerca de mercado referencia', () {
     final res = TarifaUrbanaTiempo.calcular(
       directions: ruta(km: 9.0, minLibre: 16, minTrafico: 18),
       baseRd: 50,

@@ -10,8 +10,10 @@ import 'package:flutter/scheduler.dart';
 
 import 'package:flygo_nuevo/navegacion/post_viaje_taxista_nav.dart';
 import 'package:flygo_nuevo/servicios/active_trip_service.dart';
+import 'package:flygo_nuevo/servicios/taxista_recibo_pendiente_store.dart';
 import 'package:flygo_nuevo/utils/calculos/estados.dart';
 import 'package:flygo_nuevo/utils/firebase_auth_resolve.dart';
+import 'package:flygo_nuevo/utils/metodo_pago_viaje.dart';
 
 class TaxistaPostViajeListener extends StatefulWidget {
   const TaxistaPostViajeListener({super.key, required this.child});
@@ -59,7 +61,7 @@ class _TaxistaPostViajeListenerState extends State<TaxistaPostViajeListener> {
     return st == EstadosViaje.completado || d['completado'] == true;
   }
 
-  bool _finalizacionHaceSegundos(Map<String, dynamic> d, {int segundos = 90}) {
+  bool _finalizacionHaceSegundos(Map<String, dynamic> d, {int segundos = 1800}) {
     final dynamic fin = d['finalizadoEn'] ?? d['updatedAt'];
     DateTime? dt;
     if (fin is Timestamp) dt = fin.toDate();
@@ -102,8 +104,8 @@ class _TaxistaPostViajeListenerState extends State<TaxistaPostViajeListener> {
     String uid,
   ) {
     if (!mounted) return;
-    if (_ultimoViajeOfrecido == id || _flujoPostViajeEnCurso) return;
-    _ultimoViajeOfrecido = id;
+    if (_flujoPostViajeEnCurso) return;
+    if (_ultimoViajeOfrecido == id) return;
     _flujoPostViajeEnCurso = true;
     SchedulerBinding.instance.addPostFrameCallback((_) {
       unawaited(_abrirPostViaje(id, d, uid));
@@ -122,6 +124,21 @@ class _TaxistaPostViajeListenerState extends State<TaxistaPostViajeListener> {
         viajeId: viajeId,
         uidTaxista: uidTaxista,
         viajeDataSemilla: Map<String, dynamic>.from(data),
+        evitarOverlayViajeEnCurso: true,
+      );
+      if (PostViajeTaxistaNav.flujoPostViajeCompletadoEnSesion(viajeId)) {
+        _ultimoViajeOfrecido = viajeId;
+        await TaxistaReciboPendienteStore.instance.clear(viajeId: viajeId);
+      }
+    } catch (_) {
+      final String destino = (data['destino'] ?? data['destinoLabel'] ?? '')
+          .toString()
+          .trim();
+      await TaxistaReciboPendienteStore.instance.markPending(
+        viajeId: viajeId,
+        destino: destino.isEmpty ? null : destino,
+        cobroManualPendiente:
+            MetodoPagoViaje.taxistaDebeResolverCobroEnFactura(data),
       );
     } finally {
       ActiveTripService.cancelarMantenimientoOverlayViaje();

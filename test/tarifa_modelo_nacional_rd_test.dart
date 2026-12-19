@@ -315,6 +315,40 @@ void main() {
     expect(d.precioRd, greaterThan(7000));
   });
 
+  test('230 km Dajabón: guagua y minibús no duplican carro en núcleo', () {
+    const km = 230.0;
+    final tramos = tramosNacional;
+    final carro = TarifasTramosCalculo.calcular(
+      distanciaKm: km,
+      baseRd: TarifaModeloNacionalRd.baseCarroRd,
+      porKmLocal: 27,
+      minimoLocalRd: 180,
+      tramos: tramos,
+      claveVehiculo: 'Carro',
+    );
+    final mini = TarifasTramosCalculo.calcular(
+      distanciaKm: km,
+      baseRd: 85,
+      porKmLocal: 32,
+      minimoLocalRd: 280,
+      tramos: tramos,
+      claveVehiculo: 'Minibús',
+    );
+    final guagua = TarifasTramosCalculo.calcular(
+      distanciaKm: km,
+      baseRd: 95,
+      porKmLocal: 34,
+      minimoLocalRd: 320,
+      tramos: tramos,
+      claveVehiculo: 'AutobusGuagua',
+    );
+    expect(mini.nucleoRd, lessThan(carro.nucleoRd * 1.36));
+    expect(guagua.nucleoRd, lessThan(carro.nucleoRd * 1.5));
+    expect(mini.nucleoRd, greaterThan(carro.nucleoRd * 1.15));
+    expect(guagua.nucleoRd, lessThan(11000));
+    expect(mini.nucleoRd, lessThan(9500));
+  });
+
   test('230 km Dajabón: tramos activos no usan lineal 27×km (evita ~9876)', () {
     const km = 230.0;
     final activos = TarifasTramosConfig.defaultsPrueba().copyWithActivo(

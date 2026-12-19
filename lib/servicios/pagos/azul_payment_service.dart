@@ -19,7 +19,8 @@ class AzulPaymentService {
     final String url = res.launchUrl ?? '';
     final Uri? uri = url.isNotEmpty ? Uri.tryParse(url) : null;
     _logDebug(
-      '$etapa ok=${res.ok} omitido=${res.omitido} notConfigured=${res.notConfigured} '
+      '$etapa ok=${res.ok} alreadyPaid=${res.alreadyPaid} omitido=${res.omitido} '
+      'notConfigured=${res.notConfigured} '
       'useStub=${res.useStub} viajeId=${res.viajeId ?? '-'} '
       'launchUrlLen=${url.length} launchHost=${uri?.host ?? '-'} '
       'orderQuery=${uri?.queryParameters['order'] ?? uri?.queryParameters['viajeId'] ?? '-'} '
@@ -188,6 +189,12 @@ class AzulPaymentService {
     }
   }
 
+  /// Evita reconciliar un viaje AZUL de otra cuenta tras cambiar de usuario.
+  static void limpiarTodoPagoEnCursoAlCambiarCuenta() {
+    _viajePagoEnCursoId = null;
+    _recargaPagoEnCursoId = null;
+  }
+
   static String? get recargaPagoEnCursoId => _recargaPagoEnCursoId;
 
   static String? _recargaPagoEnCursoId;
@@ -215,6 +222,7 @@ class AzulPaymentService {
 class AzulPaymentSessionResult {
   const AzulPaymentSessionResult({
     required this.ok,
+    this.alreadyPaid = false,
     this.omitido = false,
     this.notConfigured = false,
     this.failedPrecondition = false,
@@ -228,6 +236,7 @@ class AzulPaymentSessionResult {
   });
 
   final bool ok;
+  final bool alreadyPaid;
   final bool omitido;
   final bool notConfigured;
   final bool failedPrecondition;
@@ -251,6 +260,7 @@ class AzulPaymentSessionResult {
   factory AzulPaymentSessionResult.fromMap(Map<String, dynamic> m) {
     return AzulPaymentSessionResult(
       ok: m['ok'] == true,
+      alreadyPaid: m['alreadyPaid'] == true,
       omitido: m['omitido'] == true,
       reused: m['reused'] == true,
       viajeId: m['viajeId']?.toString(),

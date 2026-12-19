@@ -3,7 +3,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
 import 'package:flygo_nuevo/pantallas/comun/configuracion_perfil.dart';
-import 'package:flygo_nuevo/pantallas/comun/soporte.dart';
+import 'package:flygo_nuevo/pantallas/comun/soporte_screen.dart';
 import 'package:flygo_nuevo/servicios/rai_cambio_modo_sesion.dart';
 import 'package:flygo_nuevo/servicios/rai_modo_sesion_service.dart';
 import 'package:flygo_nuevo/servicios/theme_mode_service.dart';
@@ -195,12 +195,12 @@ class ClienteCuentaTab extends StatelessWidget {
                   onTap: () => RaiAsistenteLauncher.abrirAsistente(context),
                 ),
                 _ClienteCuentaMenuRow(
-                  icon: Icons.headset_mic_rounded,
+                  icon: Icons.support_agent,
                   iconBg: const Color(0xFFDB2777).withValues(alpha: 0.14),
                   iconFg: const Color(0xFFDB2777),
-                  title: 'Soporte',
-                  subtitle: 'Ayuda y contacto',
-                  onTap: () => _openPage(context, const Soporte()),
+                  title: 'Soporte y ayuda',
+                  subtitle: 'WhatsApp, correo y llamada',
+                  onTap: () => _openPage(context, const SoporteScreen()),
                   showDivider: false,
                 ),
               ],

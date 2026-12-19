@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 
 import 'package:flygo_nuevo/servicios/active_trip_service.dart';
+import 'package:flygo_nuevo/servicios/taxista_recibo_pendiente_store.dart';
 import 'package:flygo_nuevo/servicios/corporativo_taxista_service.dart';
 import 'package:flygo_nuevo/servicios/viajes_repo.dart';
 import 'package:flygo_nuevo/utils/metodo_pago_viaje.dart';
@@ -143,6 +144,8 @@ class _ClienteNoPagoButtonState extends State<_ClienteNoPagoButton> {
         motivo: 'Taxista: el cliente no pagó (factura post-viaje)',
       );
       ActiveTripService.liberarBloqueoCobroEfectivoTaxista();
+      await TaxistaReciboPendienteStore.instance
+          .marcarCobroManualResuelto(widget.viajeId);
       if (!mounted) return;
       messenger.showSnackBar(
         const SnackBar(
@@ -201,6 +204,8 @@ class _ConfirmarEfectivoButtonState extends State<_ConfirmarEfectivoButton> {
     try {
       await ViajesRepo.confirmarCobroEfectivoPorTaxista(viajeId: widget.viajeId);
       ActiveTripService.liberarBloqueoCobroEfectivoTaxista();
+      await TaxistaReciboPendienteStore.instance
+          .marcarCobroManualResuelto(widget.viajeId);
       if (!mounted) return;
       messenger.showSnackBar(
         const SnackBar(
@@ -311,6 +316,8 @@ class _ConfirmarTransferenciaButtonState
     try {
       await ViajesRepo.confirmarTransferenciaPorTaxista(viajeId: widget.viajeId);
       ActiveTripService.liberarBloqueoCobroEfectivoTaxista();
+      await TaxistaReciboPendienteStore.instance
+          .marcarCobroManualResuelto(widget.viajeId);
       if (!mounted) return;
       messenger.showSnackBar(
         const SnackBar(

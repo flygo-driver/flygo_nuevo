@@ -14,6 +14,7 @@ import 'package:flygo_nuevo/navegacion/taxista_recarga_azul_nav.dart';
 import 'package:flygo_nuevo/servicios/navigation_service.dart';
 import 'package:flygo_nuevo/giras_agencia/azul_pool_reserva_service.dart';
 import 'package:flygo_nuevo/giras_agencia/azul_pool_return_handler.dart';
+import 'package:flygo_nuevo/servicios/azul_viaje_pago_coordinator.dart';
 import 'package:flygo_nuevo/servicios/pagos/azul_payment_service.dart';
 import 'package:flygo_nuevo/utils/metodo_pago_viaje.dart';
 
@@ -142,7 +143,7 @@ class AzulDeepLink {
     if (nav == null || !nav.mounted) return;
 
     try {
-      await AzulPaymentService.verifyPayment(viajeId: viajeId);
+      await AzulViajePagoCoordinator.reconciliarViaje(viajeId);
     } catch (_) {}
 
     final Map<String, dynamic>? data = await _leerViajeConReintentos(viajeId);
@@ -291,7 +292,7 @@ class AzulDeepLink {
     if (viajeId.isEmpty) return;
 
     try {
-      await AzulPaymentService.verifyPayment(viajeId: viajeId);
+      await AzulViajePagoCoordinator.reconciliarViaje(viajeId);
     } catch (_) {}
 
     Map<String, dynamic>? data = await _leerViajeConReintentos(viajeId);

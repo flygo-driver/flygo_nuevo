@@ -170,6 +170,8 @@ class ProgramarViaje extends StatefulWidget {
   final String? destinoPrecargado;
   final double? latDestinoPrecargado;
   final double? lonDestinoPrecargado;
+  /// Desde asistente RAI (voz): Carro, Jeepeta, Minivan, etc.
+  final String? tipoVehiculoPrecargado;
 
   const ProgramarViaje({
     super.key,
@@ -180,6 +182,7 @@ class ProgramarViaje extends StatefulWidget {
     this.destinoPrecargado,
     this.latDestinoPrecargado,
     this.lonDestinoPrecargado,
+    this.tipoVehiculoPrecargado,
   });
 
   @override
@@ -444,6 +447,13 @@ class _ProgramarViajeState extends State<ProgramarViaje>
       fechaHora = DateTime.now();
     } else {
       fechaHora = DateTime.now().add(const Duration(minutes: 20));
+    }
+
+    final String? vehAsistente = widget.tipoVehiculoPrecargado?.trim();
+    if (vehAsistente != null &&
+        vehAsistente.isNotEmpty &&
+        tipoServicio != 'motor') {
+      tipoVehiculo = vehAsistente;
     }
 
     // 🔥 Si viene con destino precargado (desde catálogo turismo)
@@ -764,6 +774,64 @@ class _ProgramarViajeState extends State<ProgramarViaje>
   }
 
   void _alConfirmarMotorDesdeLista() {
+    _onConfirmarViaje?.call();
+  }
+
+  String _etiquetaUiDesdeTurismoClave(String clave) {
+    switch (clave) {
+      case 'jeepeta':
+        return 'Jeepeta';
+      case 'minivan':
+        return 'Minivan';
+      case 'bus':
+        return 'AutobusGuagua';
+      default:
+        return 'Carro';
+    }
+  }
+
+  /// Clave Firestore/tarifa turismo desde etiqueta de la lista pool.
+  String _turismoClaveDesdeEtiquetaUi(String etiqueta) {
+    switch (etiqueta) {
+      case 'Jeepeta':
+        return 'jeepeta';
+      case 'Minivan':
+        return 'minivan';
+      case 'Minibús':
+        return 'minivan';
+      case 'AutobusGuagua':
+        return 'bus';
+      default:
+        return 'carro';
+    }
+  }
+
+  bool get _mostrarListaVehiculosConPrecios =>
+      (tipoServicio == 'normal' ||
+          tipoServicio == 'motor' ||
+          tipoServicio == 'turismo') &&
+      distanciaKm > 0 &&
+      _precioCotizadoValidoParaValor(precioCalculado);
+
+  void _alConfirmarVehiculoTurismoDesdeLista({
+    required String tipo,
+    double? precioRd,
+  }) {
+    final String clave = _turismoClaveDesdeEtiquetaUi(tipo);
+    if (_tipoVehiculoTurismo != clave) {
+      setState(() => _tipoVehiculoTurismo = clave);
+      if (precioRd == null || precioRd <= 0) {
+        unawaited(_cotizarTurismoTrasElegirDestino(forzar: true));
+        return;
+      }
+      setState(() => precioCalculado = precioRd);
+    } else if (precioRd != null && precioRd > 0) {
+      setState(() => precioCalculado = precioRd);
+    } else {
+      unawaited(_cotizarTurismoTrasElegirDestino(forzar: true));
+      return;
+    }
+    if (!_precioCotizadoValidoParaValor(precioCalculado)) return;
     _onConfirmarViaje?.call();
   }
 
@@ -1439,7 +1507,9 @@ class _ProgramarViajeState extends State<ProgramarViaje>
           );
         }
         if (servicioCot == 'turismo') {
-          final String vehiculo = _tipoVehiculoTurismo;
+          final String vehiculo = cotizarTipoVehiculo != null
+              ? _turismoClaveDesdeEtiquetaUi(cotizarTipoVehiculo)
+              : _tipoVehiculoTurismo;
           final String subtipo =
               _destinoTurismoSeleccionado?.subtipo ?? 'CIUDAD';
           return servicio.calcularPrecioConDesglose(
@@ -2728,10 +2798,15 @@ class _ProgramarViajeState extends State<ProgramarViaje>
       /// excluía casos que antes entraban bien (p. ej. turismo tab Ahora).
       final bool viajeOverlayInmediato = widget.modoAhora || viajeInmediato;
 
+      /// Turismo tab Ahora: choferes ven el pool al confirmar aunque la recogida
+      /// elegida sea después de T-45 (mismo criterio que `forzarEsAhora`).
+      final bool turismoTabAhora =
+          tipoServicio == 'turismo' && widget.modoAhora;
+
       DateTime publishAt;
       DateTime acceptAfter;
 
-      if (viajeInmediato) {
+      if (viajeInmediato || turismoTabAhora) {
         publishAt = nowUtc;
         acceptAfter = nowUtc;
       } else {
@@ -3804,6 +3879,55 @@ class _ProgramarViajeState extends State<ProgramarViaje>
     );
   }
 
+  Widget _listaVehiculosPrecioResumenTurismo({
+    required Color textPrimary,
+    required Color textMuted,
+    required Color accent,
+    required bool mapFloating,
+  }) {
+    return ProgramarViajeListaVehiculosPrecio(
+      key: ValueKey<String>(
+        'resumen_turismo_${distanciaKm}_'
+        '${precioCalculado}_${_tipoVehiculoTurismo}_$_metodoPagoCategoria',
+      ),
+      tipoSeleccionado: _etiquetaUiDesdeTurismoClave(_tipoVehiculoTurismo),
+      tiposVehiculoOverride: TarifaServiceUnificado.tiposVehiculoNormal,
+      onSeleccionar: (String etiqueta) {
+        final String clave = _turismoClaveDesdeEtiquetaUi(etiqueta);
+        if (_tipoVehiculoTurismo == clave) return;
+        setState(() => _tipoVehiculoTurismo = clave);
+        unawaited(_cotizarTurismoTrasElegirDestino(forzar: true));
+      },
+      distanciaKm: distanciaKm,
+      precioCalculado: precioCalculado,
+      metodoPagoCategoria: _metodoPagoCategoria,
+      idaYVuelta: idaYVuelta,
+      peaje: _peaje,
+      textPrimary: textPrimary,
+      textMuted: textMuted,
+      accent: accent,
+      mapFloating: mapFloating,
+      incluirMotor: false,
+      onConfirmarVehiculo: _alConfirmarVehiculoTurismoDesdeLista,
+      cotizarOpcion: ({required bool esMotor, String? tipoVehiculo}) async {
+        if (esMotor || distanciaKm <= 0) return 0;
+        return _calcularPrecioPorTipo(
+          distanciaKm,
+          idaYVuelta,
+          peaje: _peaje,
+          directions: _ultimaDirectionsCotizacion,
+          latOrigen: latCliente,
+          lonOrigen: lonCliente,
+          latDestinoCot: latDestino,
+          lonDestinoCot: lonDestino,
+          cotizarTipoServicio: 'turismo',
+          cotizarTipoVehiculo: tipoVehiculo,
+          aplicarPromoAliado: true,
+        );
+      },
+    );
+  }
+
   /// Panel compacto: origen, destino, precio grande, confirmar y acceso al buscador / formulario completo.
   Widget _tarjetaResumenCotizacion() {
     final bool isDark = ThemeData.estimateBrightnessForColor(
@@ -3837,11 +3961,6 @@ class _ProgramarViajeState extends State<ProgramarViaje>
             ? Color.alphaBlend(Colors.white.withValues(alpha: 0.55), c)
             : c;
     final Color accent = mapFloating ? cBright : (fondoClaro ? cLegible : c);
-    final Color precioColor = _colorPrecioResumenCotizacion(
-      themedBg: themedBg,
-      mapFloating: mapFloating,
-      accent: accent,
-    );
     final Color cardBorder = _bordeTarjetaResumenCotizacion(
       mapFloating: mapFloating,
       fondoClaro: fondoClaro,
@@ -3924,16 +4043,6 @@ class _ProgramarViajeState extends State<ProgramarViaje>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (tipoServicio == 'turismo') ...[
-                  Text(
-                    'Vehículo: ${_mapTipoVehiculoTurismo(_tipoVehiculoTurismo)}',
-                    textAlign: TextAlign.center,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: textMuted, fontSize: 12),
-                  ),
-                  const SizedBox(height: 10),
-                ],
                 ClienteMetodoPagoSolicitudTiles(
                   categoriaSeleccionada: _metodoPagoCategoria,
                   onCategoriaChanged: _onMetodoPagoCategoriaChanged,
@@ -3944,11 +4053,11 @@ class _ProgramarViajeState extends State<ProgramarViaje>
                   controller: _rncCreditoFiscalCtrl,
                   fondoOscuro: mapFloating,
                 ),
-                if (tipoServicio == 'normal' || tipoServicio == 'motor') ...[
-                const SizedBox(height: 14),
-                      Text(
+                if (_mostrarListaVehiculosConPrecios) ...[
+                  const SizedBox(height: 14),
+                  Text(
                     'Elige tu vehículo',
-                        style: TextStyle(
+                    style: TextStyle(
                       color: textPrimary,
                       fontSize: 15,
                       fontWeight: FontWeight.w800,
@@ -3957,19 +4066,27 @@ class _ProgramarViajeState extends State<ProgramarViaje>
                   const SizedBox(height: 4),
                   Text(
                     'Tocá el precio o el vehículo para confirmar el viaje',
-                            style: TextStyle(
+                    style: TextStyle(
                       color: textMuted,
                       fontSize: 12.5,
                       height: 1.3,
                     ),
                   ),
                   const SizedBox(height: 8),
-                  _listaVehiculosPrecioResumen(
-                    textPrimary: textPrimary,
-                    textMuted: textMuted,
-                    accent: accent,
-                    mapFloating: mapFloating,
-                  ),
+                  if (tipoServicio == 'turismo')
+                    _listaVehiculosPrecioResumenTurismo(
+                      textPrimary: textPrimary,
+                      textMuted: textMuted,
+                      accent: accent,
+                      mapFloating: mapFloating,
+                    )
+                  else
+                    _listaVehiculosPrecioResumen(
+                      textPrimary: textPrimary,
+                      textMuted: textMuted,
+                      accent: accent,
+                      mapFloating: mapFloating,
+                    ),
                 ],
                 PromoMxKClientePanel(
                   promoSnapshot: _promoSnapshotCotizacion,
@@ -3979,81 +4096,6 @@ class _ProgramarViajeState extends State<ProgramarViaje>
                   mutedColor: textMuted,
                 ),
                 ClienteNegocioAliadoCotizacionBanner(eval: _negocioPromoEval),
-                if (tipoServicio == 'turismo') ...[
-                const SizedBox(height: 4),
-                Text(
-                  'TOTAL A PAGAR',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: fondoClaro ? textPrimary : textMuted,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 1.1,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                  Material(
-                    color: Colors.transparent,
-                    child: InkWell(
-                      onTap: _onConfirmarViaje,
-                      borderRadius: BorderRadius.circular(16),
-                      child: Container(
-                  width: double.infinity,
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 16, vertical: 12),
-                  decoration: BoxDecoration(
-                    color: mapFloating
-                        ? Colors.white.withValues(alpha: 0.08)
-                              : precioColor.withValues(
-                                  alpha: fondoClaro ? 0.10 : 0.14),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(
-                            color: precioColor.withValues(
-                                alpha: fondoClaro ? 0.42 : 0.55),
-                      width: fondoClaro ? 2 : 1.5,
-                    ),
-                  ),
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    alignment: Alignment.center,
-                    child: Text(
-                      FormatosMoneda.rd(_totalMostradoCliente),
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: precioColor,
-                        fontSize: 52,
-                        fontWeight: FontWeight.w900,
-                        height: 1.05,
-                        letterSpacing: -0.5,
-                      ),
-                    ),
-                  ),
-                ),
-                    ),
-                  ),
-                  if (CalculadoraCostosService.aplicaFeeTarjeta(
-                    _metodoPagoCategoria,
-                  )) ...[
-                    const SizedBox(height: 6),
-                    Text(
-                      'Tarifa ${FormatosMoneda.rd(precioCalculado)} '
-                      '+ cargo tarjeta '
-                      '${FormatosMoneda.rd(CalculadoraCostosService.serviceFeeTarjeta(precioCalculado))}',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: textMuted,
-                        fontSize: 12,
-                        height: 1.3,
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 4),
-                  Text(
-                    'Tocá el total para confirmar el viaje',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: textMuted, fontSize: 12),
-                  ),
-                ],
                 RaiCotizacionOfflineHint(visible: _precioEsEstimadoOffline),
                 _buildRecargoCondicionesHint(textSecondary, textMuted),
                 if (distanciaKm > 0)
@@ -6077,9 +6119,7 @@ class _ProgramarViajeState extends State<ProgramarViaje>
                                                   : 'Viaje programado',
                                             ),
                                             const SizedBox(height: 12),
-                                            if ((tipoServicio == 'normal' ||
-                                                    tipoServicio == 'motor') &&
-                                                precioCalculado > 0) ...[
+                                            if (_mostrarListaVehiculosConPrecios) ...[
                                               ClienteMetodoPagoSolicitudTiles(
                                                 categoriaSeleccionada:
                                                     _metodoPagoCategoria,
@@ -6106,12 +6146,20 @@ class _ProgramarViajeState extends State<ProgramarViaje>
                                                 ),
                                               ),
                                               const SizedBox(height: 8),
-                                              _listaVehiculosPrecioResumen(
-                                                textPrimary: textPrimary,
-                                                textMuted: textMuted,
-                                                accent: _colorServicio,
-                                                mapFloating: mapFloating,
-                                              ),
+                                              if (tipoServicio == 'turismo')
+                                                _listaVehiculosPrecioResumenTurismo(
+                                                  textPrimary: textPrimary,
+                                                  textMuted: textMuted,
+                                                  accent: _colorServicio,
+                                                  mapFloating: mapFloating,
+                                                )
+                                              else
+                                                _listaVehiculosPrecioResumen(
+                                                  textPrimary: textPrimary,
+                                                  textMuted: textMuted,
+                                                  accent: _colorServicio,
+                                                  mapFloating: mapFloating,
+                                                ),
                                             const SizedBox(height: 12),
                                             ] else ...[
                                               ClienteMetodoPagoSolicitudTiles(
@@ -6124,7 +6172,8 @@ class _ProgramarViajeState extends State<ProgramarViaje>
                                             const SizedBox(height: 12),
                                             ],
                                             if (!(_layoutDestinoPrimero &&
-                                                tipoServicio == 'normal')) ...[
+                                                    tipoServicio == 'normal') &&
+                                                !_mostrarListaVehiculosConPrecios) ...[
                                             const SizedBox(height: 12),
                                             Text(
                                               'TOTAL',

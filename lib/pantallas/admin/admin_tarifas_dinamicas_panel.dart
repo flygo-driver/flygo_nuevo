@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flygo_nuevo/pantallas/admin/admin_ui_theme.dart';
 import 'package:flygo_nuevo/servicios/admin_config_service.dart';
+import 'package:flygo_nuevo/modelo/tarifas_premium_overrides.dart';
 import 'package:flygo_nuevo/servicios/tarifas_dinamicas_config_service.dart';
 
 /// Panel admin: demanda automática (lluvia, pico, tapón) en `config/tarifas_dinamicas`.
@@ -32,6 +33,7 @@ class _AdminTarifasDinamicasPanelState extends State<AdminTarifasDinamicasPanel>
   late TextEditingController _pctZonaCtrl;
   late TextEditingController _pisoSdqCtrl;
   late TextEditingController _pctPremiumSdqCtrl;
+  late TextEditingController _radioSdqKmCtrl;
   late TextEditingController _mmLluviaCtrl;
   late TextEditingController _descFluidoCtrl;
   late TextEditingController _picoMananaIniCtrl;
@@ -50,6 +52,7 @@ class _AdminTarifasDinamicasPanelState extends State<AdminTarifasDinamicasPanel>
     _pctZonaCtrl = TextEditingController();
     _pisoSdqCtrl = TextEditingController();
     _pctPremiumSdqCtrl = TextEditingController();
+    _radioSdqKmCtrl = TextEditingController();
     _mmLluviaCtrl = TextEditingController();
     _descFluidoCtrl = TextEditingController();
     _picoMananaIniCtrl = TextEditingController();
@@ -70,6 +73,7 @@ class _AdminTarifasDinamicasPanelState extends State<AdminTarifasDinamicasPanel>
     _pctZonaCtrl.dispose();
     _pisoSdqCtrl.dispose();
     _pctPremiumSdqCtrl.dispose();
+    _radioSdqKmCtrl.dispose();
     _mmLluviaCtrl.dispose();
     _descFluidoCtrl.dispose();
     _picoMananaIniCtrl.dispose();
@@ -135,6 +139,8 @@ class _AdminTarifasDinamicasPanelState extends State<AdminTarifasDinamicasPanel>
         TarifasDinamicasConfigService.factorPremiumSdq,
       ),
     );
+    _radioSdqKmCtrl.text = TarifasDinamicasConfigService.radioPremiumSdqKm
+        .toStringAsFixed(1);
     _mmLluviaCtrl.text =
         TarifasDinamicasConfigService.precipitacionLluviaMm.toString();
     _descFluidoCtrl.text =
@@ -178,6 +184,10 @@ class _AdminTarifasDinamicasPanelState extends State<AdminTarifasDinamicasPanel>
           double.parse(_pisoSdqCtrl.text.trim());
       TarifasDinamicasConfigService.factorPremiumSdq =
           _factor(_pctPremiumSdqCtrl.text);
+      TarifasDinamicasConfigService.radioPremiumSdqKm =
+          double.parse(_radioSdqKmCtrl.text.trim());
+      TarifasPremiumOverrides.radioSdqKm =
+          TarifasDinamicasConfigService.radioPremiumSdqKm;
       TarifasDinamicasConfigService.precipitacionLluviaMm =
           double.parse(_mmLluviaCtrl.text.trim());
       TarifasDinamicasConfigService.descuentoTraficoFluidoPct =
@@ -324,7 +334,7 @@ class _AdminTarifasDinamicasPanelState extends State<AdminTarifasDinamicasPanel>
                 Expanded(
                   child: Text(
                     'DEMANDA AUTOMÁTICA\n'
-                    'Lluvia, hora pico y tapón (estilo Uber). '
+                    'Lluvia, hora pico y tapón según tráfico real. '
                     'Normal = tarifa base; mal tiempo sube solo.',
                     style: TextStyle(
                       color: Colors.white,
@@ -437,12 +447,23 @@ class _AdminTarifasDinamicasPanelState extends State<AdminTarifasDinamicasPanel>
                       ),
                     ],
                   ),
+                  Text(
+                    'Aeropuerto Las Américas (AILA) — referencia mercado ~1.050 RD\$ '
+                    'carro (noche). Piso = mínimo carro; % premium multiplica '
+                    'demanda cuando el pin cae en el radio.',
+                    style: TextStyle(
+                      color: AdminUi.onCard(context).withValues(alpha: 0.85),
+                      fontSize: 12,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
                   Row(
                     children: [
                       Expanded(
                         child: _campo(
                           label: 'Piso SDQ carro (RD\$)',
                           controller: _pisoSdqCtrl,
+                          hint: '1055',
                         ),
                       ),
                       const SizedBox(width: 8),
@@ -450,7 +471,18 @@ class _AdminTarifasDinamicasPanelState extends State<AdminTarifasDinamicasPanel>
                         child: _campo(
                           label: '% Premium SDQ',
                           controller: _pctPremiumSdqCtrl,
-                          hint: '22',
+                          hint: '24',
+                        ),
+                      ),
+                    ],
+                  ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _campo(
+                          label: 'Radio SDQ (km)',
+                          controller: _radioSdqKmCtrl,
+                          hint: '7.5',
                         ),
                       ),
                     ],

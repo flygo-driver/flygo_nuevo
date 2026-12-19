@@ -26,8 +26,13 @@ const patchGeneral = {
   Carro: { base: 55, porKm: 27, minimo: 180 },
   Jeepeta: { base: 80, porKm: 29, minimo: 200 },
   Minivan: { base: 100, porKm: 31, minimo: 250 },
+  "Minibús": { base: 85, porKm: 32, minimo: 280 },
+  AutobusGuagua: { base: 95, porKm: 34, minimo: 320 },
   motor: { base: 30, porKm: 14, minimo: 80 },
 };
+
+const porKmCarro = [27, 25, 23, 26, 31];
+const escalar = (f) => porKmCarro.map((x) => Math.round(x * f * 100) / 100);
 
 const patchTramos = {
   activo: true,
@@ -36,9 +41,11 @@ const patchTramos = {
   promoAplicaSoloTramoLocal: true,
   distanciaMaximaCotizableKm: 800,
   porVehiculo: {
-    Carro: [27, 25, 23, 26, 31],
-    Jeepeta: [29, 27, 25, 29, 35],
-    Minivan: [31, 29, 27, 32, 38],
+    Carro: porKmCarro,
+    Jeepeta: escalar(1.1),
+    Minivan: escalar(1.14),
+    "Minibús": escalar(1.32),
+    AutobusGuagua: escalar(1.42),
     motor: [14, 13, 12, 14, 17],
   },
 };
@@ -54,7 +61,7 @@ const patchDinamicas = {
   porMinutoFuerteCarro: 5.2,
   factorMaximoDemandaUrbano: 1.92,
   factorMaximoDemandaLargaDistancia: 1.35,
-  nota: "Semilla tarifas Uber-competitivo (2026-11)",
+  nota: "Semilla tarifas mercado competitivo (2026-11)",
 };
 
 async function run() {

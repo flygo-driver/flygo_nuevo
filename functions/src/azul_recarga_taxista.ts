@@ -14,7 +14,7 @@ import {
   type AzulReciboMetadatos,
 } from "./azul_webhook_logic.js";
 import { buildAzulPaymentLaunchUrl } from "./azul_payment_page.js";
-import { getFinanceConfig } from "./finance.js";
+import { azulRecargaHabilitadosParaUid } from "./azul_access.js";
 import { syncTaxistaBloqueoOperativo } from "./finance.js";
 import { acreditarRecargaPrepagoEnTx } from "./recarga_prepago_credit.js";
 import { emitirFiscalRecargaPrepagoSiAplica } from "./taxista_prepago_ledger.js";
@@ -52,16 +52,6 @@ function paymentUrlsForRecarga(azulOrderId: string, useStub: boolean): {
   }
   const launch = buildAzulPaymentLaunchUrl(azulOrderId);
   return { paymentPageUrl: launch, paymentLaunchUrl: launch };
-}
-
-async function assertRecargaAzulHabilitada(): Promise<void> {
-  const financeCfg = await getFinanceConfig();
-  if (!financeCfg.recargaPrepagoAzulHabilitados) {
-    throw new HttpsError(
-      "failed-precondition",
-      "recargaPrepagoAzulHabilitados=false",
-    );
-  }
 }
 
 async function buscarRecargaPorAzulOrderId(azulOrderId: string): Promise<{
@@ -106,12 +96,11 @@ export const azulCreateRecargaTaxistaSession = onCall({ secrets: azulRuntimeSecr
   const uid = request.auth.uid;
   await assertTaxista(uid);
 
-  const financeCfg = await getFinanceConfig();
-  if (!financeCfg.recargaPrepagoAzulHabilitados) {
+  if (!(await azulRecargaHabilitadosParaUid(uid))) {
     return {
       ok: true,
       omitido: true,
-      motivo: "recargaPrepagoAzulHabilitados=false",
+      motivo: "azul_recarga_no_habilitada_para_usuario",
       wired: true,
     };
   }
@@ -269,8 +258,6 @@ export async function aplicarCapturaAzulRecargaTaxista(input: {
   actorUid: string;
   reciboMeta?: AzulReciboMetadatos;
 }): Promise<{ uidTaxista: string; yaEstabaPagada: boolean }> {
-  await assertRecargaAzulHabilitada();
-
   const pagoRef = db().collection("pagos_azul").doc(input.pagoAzulId);
   let uidTaxista = "";
   let yaEstabaPagada = false;
@@ -478,9 +465,8 @@ export const azulVerifyRecargaTaxista = onCall({ secrets: azulRuntimeSecrets }, 
     typeof request.data?.recargaId === "string" ? request.data.recargaId.trim() : "";
   if (!recargaId) throw new HttpsError("invalid-argument", "Falta recargaId");
 
-  const financeCfg = await getFinanceConfig();
-  if (!financeCfg.recargaPrepagoAzulHabilitados) {
-    return { ok: true, omitido: true, motivo: "recargaPrepagoAzulHabilitados=false" };
+  if (!(await azulRecargaHabilitadosParaUid(uid))) {
+    return { ok: true, omitido: true, motivo: "azul_recarga_no_habilitada_para_usuario" };
   }
 
   const recSnap = await db().collection("recargas_comision_taxista").doc(recargaId).get();

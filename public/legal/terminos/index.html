@@ -36,7 +36,7 @@
     </footer>
   </main>
   <script>
-    fetch('terms-v2.0.txt', { cache: 'no-store' })
+    fetch('/legal/terminos/terms-v2.0.txt', { cache: 'no-store' })
       .then(function (r) { return r.text(); })
       .then(function (t) {
         document.getElementById('terms-body').textContent = t;

@@ -46,8 +46,8 @@ void main() {
       latDestino: 18.4297,
       lonDestino: -69.6689,
     );
-    expect(res.precioRd, greaterThan(960));
-    expect(res.precioRd, lessThan(1020));
+    expect(res.precioRd, greaterThan(1020));
+    expect(res.precioRd, lessThan(1120));
   });
 
   test('lluvia y tapon suben mas que dia claro', () {
@@ -106,6 +106,6 @@ void main() {
       porKmVehiculo: 35,
     );
     expect(res.precioRd, greaterThan(1680));
-    expect(res.precioRd, lessThan(1800));
+    expect(res.precioRd, lessThan(1870));
   });
 }

@@ -20,6 +20,10 @@ import {
 } from "./azul_webhook_logic.js";
 import { getFinanceConfig } from "./finance.js";
 import {
+  azulEcommerceValidacionActiva,
+  azulPagosViajeHabilitadosParaUid,
+} from "./azul_access.js";
+import {
   elegibleLiquidacionSemanalCache,
   metodoPagoNormalizadoDesde,
 } from "./liquidacion_semanal_viaje.js";
@@ -217,12 +221,11 @@ export const azulCreatePaymentSession = onCall({ secrets: azulRuntimeSecrets }, 
     typeof request.data?.viajeId === "string" ? request.data.viajeId.trim() : "";
   if (!viajeId) throw new HttpsError("invalid-argument", "Falta viajeId");
 
-  const financeCfg = await getFinanceConfig();
-  if (!financeCfg.pagosConTarjetaAzulHabilitados) {
+  if (!(await azulPagosViajeHabilitadosParaUid(uid))) {
     return {
       ok: true,
       omitido: true,
-      motivo: "pagosConTarjetaAzulHabilitados=false",
+      motivo: "azul_pagos_no_habilitados_para_usuario",
       wired: true,
     };
   }
@@ -236,6 +239,22 @@ export const azulCreatePaymentSession = onCall({ secrets: azulRuntimeSecrets }, 
   const paymentObj = (viaje.payment ?? {}) as AnyMap;
   if (ep === "verificado" || String(paymentObj.status ?? "") === "captured") {
     return { ok: true, alreadyPaid: true, viajeId };
+  }
+
+  const pagoAzulIdEarly = String(viaje.pagoAzulId ?? "").trim();
+  if (pagoAzulIdEarly) {
+    const pagoEarlySnap = await db().collection("pagos_azul").doc(pagoAzulIdEarly).get();
+    if (pagoEarlySnap.exists) {
+      const reconciled = await reconciliarViajeDesdePagoAzulCapturado({
+        viajeId,
+        pagoAzulId: pagoAzulIdEarly,
+        pagoData: (pagoEarlySnap.data() ?? {}) as AnyMap,
+        actorUid: uid,
+      });
+      if (reconciled) {
+        return { ok: true, alreadyPaid: true, viajeId, pagoAzulId: pagoAzulIdEarly };
+      }
+    }
   }
 
   const azul = readAzulRuntimeConfig();
@@ -259,6 +278,12 @@ export const azulCreatePaymentSession = onCall({ secrets: azulRuntimeSecrets }, 
     const estadoPago = p.estado;
     const captured = normalizarEstadoAzul(estadoPago) === "captured";
     if (captured) {
+      await reconciliarViajeDesdePagoAzulCapturado({
+        viajeId,
+        pagoAzulId,
+        pagoData: p,
+        actorUid: uid,
+      });
       return { ok: true, alreadyPaid: true, viajeId, pagoAzulId };
     }
     if (sesionAzulReutilizable(estadoPago)) {
@@ -348,20 +373,21 @@ export const azulVerifyPayment = onCall({ secrets: azulRuntimeSecrets }, async (
     typeof request.data?.viajeId === "string" ? request.data.viajeId.trim() : "";
   if (!viajeId) throw new HttpsError("invalid-argument", "Falta viajeId");
 
-  const financeCfg = await getFinanceConfig();
-  if (!financeCfg.pagosConTarjetaAzulHabilitados) {
-    return { ok: true, omitido: true, motivo: "pagosConTarjetaAzulHabilitados=false" };
-  }
+  const uid = request.auth.uid;
 
   const viajeSnap = await db().collection("viajes").doc(viajeId).get();
   if (!viajeSnap.exists) throw new HttpsError("not-found", "Viaje no encontrado");
   const v = (viajeSnap.data() ?? {}) as AnyMap;
-  const uid = request.auth.uid;
   const role = await getRole(uid);
   const uidCliente = String(v.uidCliente ?? v.clienteId ?? "").trim();
   const uidTaxista = String(v.uidTaxista ?? v.taxistaId ?? "").trim();
   if (role !== "admin" && uid !== uidCliente && uid !== uidTaxista) {
     throw new HttpsError("permission-denied", "No autorizado");
+  }
+
+  const canUseAzulPay = await azulPagosViajeHabilitadosParaUid(uid);
+  if (!canUseAzulPay && uid === uidCliente) {
+    return { ok: true, omitido: true, motivo: "azul_pagos_no_habilitados_para_usuario" };
   }
 
   const pagoAzulId = String(v.pagoAzulId ?? "").trim();
@@ -518,10 +544,12 @@ export const azulWebhook = onRequest({ secrets: azulRuntimeSecrets }, async (req
     "./giras_agencia/agencia_comision_config.js"
   );
   const poolTarjetaGiraOn = await isPoolPagoTarjetaAzulHabilitado();
+  const validacionOn = await azulEcommerceValidacionActiva();
   if (
     !financeCfg.pagosConTarjetaAzulHabilitados &&
     !financeCfg.recargaPrepagoAzulHabilitados &&
-    !poolTarjetaGiraOn
+    !poolTarjetaGiraOn &&
+    !validacionOn
   ) {
     res.status(200).json({ ok: true, omitido: true });
     return;
@@ -625,7 +653,11 @@ export const azulWebhook = onRequest({ secrets: azulRuntimeSecrets }, async (req
   const esRecarga = esPagoAzulRecargaTaxista(pago.data);
   const pagoAzulId = pago.pagoAzulId;
 
-  if (esRecarga && !financeCfg.recargaPrepagoAzulHabilitados) {
+  if (
+    esRecarga &&
+    !financeCfg.recargaPrepagoAzulHabilitados &&
+    !validacionOn
+  ) {
     await registrarEventoWebhookAzul({
       eventId,
       azulOrderId,
@@ -639,7 +671,11 @@ export const azulWebhook = onRequest({ secrets: azulRuntimeSecrets }, async (req
     res.status(200).json({ ok: true, ignored: true, motivo: "recarga_prepago_azul_off" });
     return;
   }
-  if (!esRecarga && !financeCfg.pagosConTarjetaAzulHabilitados) {
+  if (
+    !esRecarga &&
+    !financeCfg.pagosConTarjetaAzulHabilitados &&
+    !validacionOn
+  ) {
     await registrarEventoWebhookAzul({
       eventId,
       azulOrderId,
@@ -723,6 +759,38 @@ export const azulWebhook = onRequest({ secrets: azulRuntimeSecrets }, async (req
   logger.info("[azulWebhook] procesado", { azulOrderId, eventId, estado: estadoNuevo });
   res.status(200).json({ ok: true, processed: true, estado: estadoNuevo, azulOrderId });
 });
+
+/** Si `pagos_azul` ya está captured pero el viaje aún no dice verificado, alinea Firestore. */
+export async function reconciliarViajeDesdePagoAzulCapturado(input: {
+  viajeId: string;
+  pagoAzulId: string;
+  pagoData: AnyMap;
+  actorUid: string;
+}): Promise<boolean> {
+  if (normalizarEstadoAzul(input.pagoData.estado) !== "captured") return false;
+  const viajeSnap = await db().collection("viajes").doc(input.viajeId).get();
+  if (!viajeSnap.exists) return false;
+  const v = (viajeSnap.data() ?? {}) as AnyMap;
+  const ep = String(v.estadoPago ?? "").trim().toLowerCase();
+  const ps = String(((v.payment ?? {}) as AnyMap).status ?? "").trim().toLowerCase();
+  if (ep === "verificado" || ps === "captured") return true;
+  try {
+    await aplicarCapturaAzulEnViaje({
+      viajeId: input.viajeId,
+      pagoAzulId: input.pagoAzulId,
+      azulOrderId: String(input.pagoData.azulOrderId ?? ""),
+      actorUid: input.actorUid,
+    });
+    return true;
+  } catch (e) {
+    logger.warn("[reconciliarViajeDesdePagoAzulCapturado] falló", {
+      viajeId: input.viajeId,
+      pagoAzulId: input.pagoAzulId,
+      err: e,
+    });
+    return false;
+  }
+}
 
 /** Aplica captura AZUL confirmada (webhook o stub admin). */
 export async function aplicarCapturaAzulEnViaje(input: {

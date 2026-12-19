@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <script>
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.getRegistrations().then(function (r) {
+        r.forEach(function (x) { x.unregister(); });
+      });
+    }
+  </script>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RAI DRIVER — Transporte digital en República Dominicana</title>
+  <meta name="description" content="RAI DRIVER: solicitud de viajes, conductores verificados y pagos digitales. Tarifas en pesos dominicanos (DOP). Operado por OPEN ASK SERVICE, S.R.L." />
+  <link rel="icon" type="image/png" href="/pool/rai-logo.png" />
+  <link rel="stylesheet" href="/legal/_legal.css" />
+  <link rel="stylesheet" href="/legal/_azul.css" />
+  <style>
+    .hero-cta { margin: 1.25rem 0; }
+    .hero-cta a {
+      display: inline-block;
+      background: #0f9d58;
+      color: #fff;
+      font-weight: 700;
+      padding: 0.85rem 1.4rem;
+      border-radius: 12px;
+      text-decoration: none;
+      margin-right: 0.5rem;
+      margin-bottom: 0.5rem;
+    }
+    .hero-cta a.secondary {
+      background: transparent;
+      color: inherit;
+      border: 2px solid rgba(0,201,167,.5);
+    }
+    .tarifas-table { width: 100%; border-collapse: collapse; margin: 1rem 0; font-size: 0.92rem; }
+    .tarifas-table th, .tarifas-table td { border: 1px solid rgba(128,128,128,.25); padding: 0.5rem 0.65rem; text-align: left; }
+    .tarifas-table th { background: rgba(0,201,167,.12); }
+    footer.site-footer {
+      margin-top: 2.5rem;
+      padding-top: 1.25rem;
+      border-top: 1px solid rgba(128,128,128,.25);
+      font-size: 0.88rem;
+      line-height: 1.55;
+    }
+    .footer-legal-nav {
+      margin: 1rem 0 0.75rem;
+      font-size: 0.95rem;
+      line-height: 1.6;
+    }
+    .footer-legal-nav a { font-weight: 600; }
+    .brand-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 1rem 0; }
+    .brand-row img { height: 32px; width: auto; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>RAI DRIVER</h1>
+    <p class="meta">Plataforma digital de movilidad · República Dominicana · Moneda: <strong>DOP (RD$)</strong></p>
+
+    <p>
+      <strong>RAI DRIVER</strong> conecta pasajeros y conductores para viajes urbanos e interurbanos,
+      reservas programadas, servicios turísticos y corporativos. Los precios se calculan en la app según
+      distancia, tiempo y condiciones del trayecto; todos los montos cobrados con tarjeta se muestran y
+      confirman en <strong>pesos dominicanos (RD$)</strong> antes del pago en la pasarela <strong>AZUL</strong>.
+    </p>
+
+    <h2>Tarifas referenciales (DOP)</h2>
+    <p>Valores orientativos; el total final lo confirma la app al solicitar el viaje:</p>
+    <table class="tarifas-table" aria-label="Tarifas referenciales">
+      <thead>
+        <tr><th>Concepto</th><th>Referencia</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Tarifa base urbana</td><td>Desde RD$ 150 (según zona y hora)</td></tr>
+        <tr><td>Kilómetro adicional</td><td>Según tabla vigente en la app / motor tarifario</td></tr>
+        <tr><td>Tiempo en espera</td><td>Según tarifa dinámica publicada en cotización</td></tr>
+        <tr><td>Pago con tarjeta</td><td>Mismo total RD$ cotizado + procesamiento AZUL (sin almacenar datos de tarjeta en RAI)</td></tr>
+      </tbody>
+    </table>
+
+    <div class="hero-cta">
+      <a id="playBtn" href="https://play.google.com/store/apps/details?id=com.flygo.rd2&amp;hl=es">Descargar en Google Play</a>
+      <a class="secondary" href="/legal/pagos-tarjeta">Pagos con tarjeta</a>
+    </div>
+
+    <h2>Políticas y documentos legales</h2>
+    <p class="nav">
+      <a href="/legal/terminos">Términos y Condiciones</a> ·
+      <a href="/legal/privacidad">Política de Privacidad</a> ·
+      <a href="/legal/reembolsos">Reembolsos y Cancelaciones</a> ·
+      <a href="/legal/pagos-tarjeta">Pagos con tarjeta</a> ·
+      <a href="/legal/seguridad-tarjetas">Seguridad de tarjetas</a>
+    </p>
+
+    <h2>Marcas de pago aceptadas</h2>
+    <p>Procesamiento seguro vía <strong>AZUL E-Commerce</strong> (Servicios Digitales Popular):</p>
+    <div class="card-brands-official">
+      <img src="/pagos/logos/marcas-pasarela-azul-oficial.png" alt="Visa, Mastercard y otras marcas AZUL" width="520" height="40" />
+    </div>
+    <div class="brand-row">
+      <img src="/pagos/logos/visa.svg" alt="Visa" width="96" height="32" />
+      <img src="/pagos/logos/mastercard.svg" alt="Mastercard" width="96" height="32" />
+    </div>
+
+    <footer class="site-footer">
+      <p class="footer-legal-nav" aria-label="Enlaces legales">
+        <a href="/legal/reembolsos">Reembolsos y cancelaciones</a> ·
+        <a href="/legal/terminos">Términos</a> ·
+        <a href="/legal/privacidad">Privacidad</a> ·
+        <a href="/legal/pagos-tarjeta">Pagos con tarjeta</a>
+      </p>
+      <p>
+        <strong>Devoluciones:</strong> cancelá en la app antes del viaje; para reembolsos de tarjeta (AZUL) o cobros indebidos,
+        escribí a <a href="mailto:ventasopenask@gmail.com">ventasopenask@gmail.com</a> o usá soporte en la app con el ID del viaje y monto en
+        <strong>RD$ (DOP)</strong>. Los plazos dependen de AZUL y del banco emisor (habitualmente varios días hábiles).
+      </p>
+      <strong>OPEN ASK SERVICE, S.R.L.</strong> (marca comercial: RAI DRIVER)<br />
+      <strong>RNC:</strong> 1-32-01176-7<br />
+      <strong>Teléfono:</strong> <a href="tel:+18293792133">829-379-2133</a><br />
+      <strong>Correo:</strong> <a href="mailto:ventasopenask@gmail.com">ventasopenask@gmail.com</a><br />
+      <strong>Dirección:</strong> Calle 23 Este No. 39, Ensanche Luperón, Santo Domingo, Distrito Nacional, República Dominicana<br />
+      <span class="meta">Sitio: https://flygo-rd.web.app · Hosting Firebase · Soporte comercial y validación E-Commerce</span>
+    </footer>
+  </main>
+  <script>
+    (function () {
+      var PLAY = 'https://play.google.com/store/apps/details?id=com.flygo.rd2&hl=es';
+      document.getElementById('playBtn').addEventListener('click', function (e) {
+        if (/Android/i.test(navigator.userAgent)) {
+          e.preventDefault();
+          window.location.href = 'market://details?id=com.flygo.rd2';
+          setTimeout(function () { window.location.href = PLAY; }, 800);
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

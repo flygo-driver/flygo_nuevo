@@ -158,17 +158,72 @@ function ensureDescargaStatic(out) {
   console.log("[prepare-hosting] descarga/index.html listo para móvil.");
 }
 
-/** SPA: Firebase sirve 404.html en rutas sin archivo; copiar index evita página rota. */
+/**
+ * AZUL / validación: la raíz debe ser la landing estática (ecommerce), no el shell Flutter.
+ * Firebase Hosting sirve index.html antes que rewrites; preservamos Flutter en rai-spa-index.html.
+ */
+function promoteEcommerceRootLanding(out, hadFlutterBuild) {
+  const ecommerceIndex = path.join(out, "ecommerce", "index.html");
+  const rootIndex = path.join(out, "index.html");
+  const spaIndex = path.join(out, "rai-spa-index.html");
+  if (!fs.existsSync(ecommerceIndex)) return;
+
+  if (fs.existsSync(rootIndex)) {
+    const html = fs.readFileSync(rootIndex, "utf8");
+    const isFlutterShell =
+      html.includes("flutter_bootstrap") || html.includes("main.dart.js");
+    if (isFlutterShell && !fs.existsSync(spaIndex)) {
+      fs.copyFileSync(rootIndex, spaIndex);
+      console.log(
+        "[prepare-hosting] Flutter admin/web preservado en rai-spa-index.html.",
+      );
+    }
+  }
+
+  fs.copyFileSync(ecommerceIndex, rootIndex);
+  console.log("[prepare-hosting] Raíz / ← ecommerce/index.html (actualizado).");
+}
+
+/** SPA: Firebase sirve 404.html en rutas sin archivo; copiar shell Flutter si existe. */
 function ensureSpa404Fallback(out) {
+  const spaPath = path.join(out, "rai-spa-index.html");
   const indexPath = path.join(out, "index.html");
   const notFoundPath = path.join(out, "404.html");
-  if (!fs.existsSync(indexPath)) return;
-  fs.copyFileSync(indexPath, notFoundPath);
-  console.log("[prepare-hosting] 404.html ← index.html (SPA admin/web).");
+  const src = fs.existsSync(spaPath) ? spaPath : indexPath;
+  if (!fs.existsSync(src)) return;
+  fs.copyFileSync(src, notFoundPath);
+  console.log(
+    `[prepare-hosting] 404.html ← ${fs.existsSync(spaPath) ? "rai-spa-index.html" : "index.html"} (SPA).`,
+  );
+}
+
+/** Términos: texto completo en HTML (sin depender de fetch / service worker Flutter). */
+function inlineTerminosLegales(out) {
+  const termsTxt = path.join(out, "legal", "terminos", "terms-v2.0.txt");
+  const termsHtml = path.join(out, "legal", "terminos", "index.html");
+  if (!fs.existsSync(termsTxt) || !fs.existsSync(termsHtml)) return;
+  const text = fs.readFileSync(termsTxt, "utf8");
+  let html = fs.readFileSync(termsHtml, "utf8");
+  const escaped = text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+  html = html.replace(
+    /<pre id="terms-body"[^>]*>[\s\S]*?<\/pre>/,
+    `<pre id="terms-body" class="terms-pre" aria-label="Texto completo de términos">${escaped}</pre>`,
+  );
+  html = html.replace(
+    /<script>\s*\n?\s*fetch\('\/legal\/terminos\/terms-v2\.0\.txt'[\s\S]*?<\/script>\s*/m,
+    "",
+  );
+  fs.writeFileSync(termsHtml, html);
+  console.log("[prepare-hosting] Términos inline en legal/terminos/index.html.");
 }
 
 removeEmpresasStub(outDir);
 ensureDescargaStatic(outDir);
+inlineTerminosLegales(outDir);
+promoteEcommerceRootLanding(outDir, hadFlutterBuild);
 ensureSpa404Fallback(outDir);
 
 if (hadFlutterBuild) {
